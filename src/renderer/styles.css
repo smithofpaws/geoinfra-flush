@@ -1,0 +1,2045 @@
+/* Todas as cores da interface saem dos tokens: este :root é o tema escuro (de fábrica) e o bloco :root[data-theme="light"] logo abaixo troca os valores pelos do tema claro. O palco usa a cor do documento. */
+:root {
+  --app-bar: #262626;
+  --bg: #1e1e1e;
+  --panel: #2d2d2d;
+  --panel-header: #353535;
+  --panel-border: #161616;
+  --control: #3a3a3a;
+  --control-hover: #454545;
+  --control-active: #1f1f1f;
+  --text: #d4d4d4;
+  --text-dim: #8c8c8c;
+  --text-disabled: #5e5e5e;
+  --accent: #3b7ddd;
+  --link: #6fa8ff;
+  /* O controle das setas do Color (geometria do original, cores do tema escuro). */
+  --color-slider-bg: #3a3a3a;
+  --color-slider-edge-light: #6a6a6a;
+  --color-slider-edge-dark: #161616;
+  --color-slider-track: #232323;
+  --color-slider-track-edge: #4a4a4a;
+  --color-slider-thumb: #a8a8a8;
+  /* Amostra "No color": quadrado branco cortado por um traço vermelho. */
+  --no-color-bg: #ffffff;
+  --no-color-slash: #e0262b;
+  /* Grade sob as cores com alfa: células de 4x4 px e linhas de 1 px, período de 5 px; a faixa de prévia do Color usa células brancas. Como o original. */
+  --alpha-grid-cell: #d6d6d6;
+  --alpha-grid-line: #bfbfbf;
+  --alpha-preview-cell: #ffffff;
+  --spectrum-border: #111111;
+  --spectrum-marker-light: #ffffff;
+  --spectrum-marker-dark: #000000;
+  --alpha-preview-line: #c0c0c0;
+  /* Barra do gradiente do Color: a borda da barra e os ponteiros (o triângulo, o corpo com a cor do ponteiro e o selecionado). */
+  --gradient-bar-border: #111111;
+  --gradient-stop-edge: #8c8c8c;
+  --gradient-stop-selected: #000000;
+  /* Borda de 1 px das amostras do Swatches e do seletor de cor (preta, como no original). */
+  --swatch-border: #000000;
+  /* A moldura da amostra selecionada do Swatches (branca no original). */
+  --swatch-selected: #ffffff;
+  --pasteboard: #3c3c3c;
+  /* O cinza fora do palco com o Pasteboard desligado e a linha em volta dele: a cor do original, igual nos dois temas. */
+  --pasteboard-off: #c0c0c0;
+  --pasteboard-off-edge: #000000;
+  /* As réguas da vista (fundo, a linha da borda de fora e as marcas com os números); o original usa #f0f0f0 e preto, aqui seguem o tema escuro. */
+  --ruler-bg: #2f2f2f;
+  --ruler-edge: #4a4a4a;
+  --ruler-tick: #c8c8c8;
+  --frame-cell: #262626;
+  --frame-line: #333333;
+  --frame-fifth: #2c2c2c;
+  /* Quadros: o trecho com conteúdo e o vazio, as linhas e a bolinha que os fecham, o fim de trecho, o selecionado (dentro da camada e
+     além do fim, com as divisões) e o contorno do arraste. O original é claro; os elementos, posições e estados são os dele. */
+  --frame-span: #6b6b6b;
+  --frame-blank: #484848;
+  --frame-edge: #0a0a0a;
+  --frame-dot: #0a0a0a;
+  --frame-end-fill: #d4d4d4;
+  --frame-sel: #3f78b8;
+  --frame-sel-dot: #0b2a4d;
+  --frame-sel-beyond: #1f66b8;
+  --frame-sel-line: #2d5f98;
+  --frame-drop: #ffffff;
+  /* Rótulos de quadro: o ícone de cada tipo (bandeira, "//", âncora) e o texto, no canto de cima à esquerda do keyframe. */
+  --frame-label-name: #e0262b;
+  --frame-label-comment: #3fb54a;
+  --frame-label-anchor: #d9a521;
+  --frame-label-text: #f0f0f0;
+  --classic-tween: #4a3f6b;
+  /* Shape Tween: o verde do trecho, a seta e o pontilhado do tween quebrado, e o ícone de aviso ao lado do Ease. */
+  --shape-tween: #3f6b45;
+  --tween-line: #0a0a0a;
+  /* Com Tinted Frames desligado a seta do Classic Tween fica vermelha e a do Shape Tween verde. */
+  --tween-arrow-classic-plain: #d82020;
+  --tween-arrow-shape-plain: #20a038;
+  --tween-warning: #f2c230;
+  --tween-warning-mark: #3a2a00;
+  /* Janela Custom Ease do Classic Tween: o plano do gráfico, a grade, a curva, os pontos e as alças. */
+  --ease-plot-bg: #1a1a1a;
+  --ease-grid: #3a3a3a;
+  --ease-label: #8c8c8c;
+  --ease-curve: #6fa8ff;
+  --ease-point: #d4d4d4;
+  --ease-point-edge: #0a0a0a;
+  --ease-handle: #d4d4d4;
+  --playhead: #e0262b;
+  /* A moldura do lugar escolhido no desenho da janela Customize Tools Panel (o vermelho do original, o mesmo da cabeça de leitura). */
+  --ctp-slot-selected: #e0262b;
+  --ksh-warning: #f2c230;
+  --ksh-warning-edge: #3a2a00;
+  --ksh-forbidden: #e0262b;
+  --keyframe: #d4d4d4;
+  /* Onion skin: a faixa escura da régua entre os marcadores, o colchete e o puxador redondo dos marcadores. */
+  --onion-band: #1c1c1c;
+  --onion-marker: #d4d4d4;
+  --onion-marker-knob: #8c8c8c;
+  /* Timeline: o X da camada escondida, a linha do arraste de camadas, a faixa da pasta nos quadros e o fundo do campo de renomear. */
+  --layer-hidden: #e0262b;
+  /* A estrela acesa do Rating da File Info. */
+  --rating-star: #e6b422;
+  --layer-drop: #d4d4d4;
+  --frame-folder: #3d3d3d;
+  --layer-field: #1f1f1f;
+  --modal-backdrop: rgb(0 0 0 / 45%);
+  --shadow: rgb(0 0 0 / 50%);
+  /* O destaque azul do encaixe (contorno e linhas, #419de8 no original) e a faixa escurecida do documento durante o arraste. */
+  --dock-drop: #419de8;
+  --dock-shade: rgb(0 0 0 / 55%);
+  --dock-ghost: rgb(120 120 120 / 35%);
+  /* Painel History: texto sobre a linha azul, fundo da lista, fundo da linha desfeita e o × do passo que o Replay não repete. */
+  --text-on-accent: #ffffff;
+  /* A linha de estado do servidor MCP na página Flush das Preferences (abriu, erro). */
+  --mcp-status-ok: #6fbf73;
+  --mcp-status-error: #e0746a;
+  --history-list: #1e1e1e;
+  /* Painel Scene: a linha da cena atual (mais escura que as outras) e a marca do vão do arraste (verde, com o circulinho). */
+  --scene-row-current: #151515;
+  --scene-drop-marker: #3fb54a;
+  --history-undone: #2a2a2a;
+  --history-no-replay: #e0262b;
+  --library-preview-bg: #ffffff;
+  /* A onda do preview de um som na Library. */
+  --library-wave: #9c9cff;
+
+  /* Fontes do original: menus e abas em Segoe UI, o resto em Tahoma; no Linux, as de métricas parecidas. */
+  --font-menu: "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
+  --font-tab: "Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif;
+  --font-panel: Tahoma, "DejaVu Sans Condensed", "Liberation Sans", sans-serif;
+  --font-section: Tahoma, "DejaVu Sans Condensed", "Liberation Sans", sans-serif;
+  --font-small: Tahoma, "DejaVu Sans Condensed", "Liberation Sans", sans-serif;
+  /* Barras de rolagem desenhadas por CSS (sempre visíveis onde o original as mostra). */
+  --scroll-track: #2a2a2a;
+  --scroll-thumb: #4a4a4a;
+  --frame-w: 8px;
+  --row-h: 18px;
+  /* A área do documento sem documento e a tela inicial (o arranjo é o do original; as cores seguem o tema escuro). */
+  --no-document-bg: #5c5c5c;
+  --welcome-card: #2b2b2b;
+  --welcome-header-bg: #23282D;
+  --welcome-header-text: #E9ECEF;
+  --welcome-heading: #e6e6e6;
+  --welcome-text: #d4d4d4;
+  --welcome-text-disabled: #6a6a6a;
+  --welcome-divider: #3d3d3d;
+  --welcome-hover-bg: #3c3c3c;
+  --welcome-hover-border: #5a5a5a;
+  --welcome-footer-bg: #242424;
+  --welcome-banner-bg: #303030;
+  --welcome-check-bg: #1f1f1f;
+  --welcome-check-border: #6a6a6a;
+  --welcome-check-mark: #d4d4d4;
+  --welcome-icon-fla: #00A04E;
+  --welcome-icon-fla-mark: #E9ECEF;
+  --welcome-icon-page: #E9ECEF;
+  --welcome-icon-line: #9AA0A6;
+  --welcome-icon-folder: #B8742A;
+  --welcome-icon-extend: #9AA0A6;
+  /* As cores que ainda estavam fixas nas regras, um token por papel (o valor é o da cor de antes: a tela não mudou). O menu da barra e o menu do Tools: o fundo, a borda e a linha entre grupos. */
+  --menu-bg: #2a2a2a;
+  --menu-border: #111111;
+  --menu-separator: #3e3e3e;
+  /* A alça de arrastar a divisória de um painel, a borda das caixas de cor, os traços da régua de quadros, o corpo translúcido da cabeça de leitura e a borda da prévia do Color. */
+  --panel-grip: #444444;
+  --chip-border: #777777;
+  --frame-ruler-tick: #555555;
+  --playhead-head: rgb(224 38 43 / 55%);
+  --mixer-preview-border: #111111;
+  /* O filete dos botões marcados (Color, Tools), a borda dos campos de número e das listas do Properties, e a dos botões pequenos e da lista da Library. */
+  --control-active-edge: #555555;
+  --field-border: #1a1a1a;
+  --button-border: #222222;
+  /* Os ícones desenhados com cor própria: o papel branco do Black and white, a borda do No color (o fundo e o traço dele já são as cores da amostra) e as quatro cores do Color e do Swatches. */
+  --icon-paper: #ffffff;
+  --no-color-edge: #888888;
+  --icon-red: #e04848;
+  --icon-green: #48a848;
+  --icon-blue: #4878e0;
+  --icon-yellow: #e0c048;
+  /* Os papéis que o tema claro separa. Cada um usava no escuro o valor de outro token (o do comentário); o valor é o de antes, então a tela escura não mudou. As cores do claro
+     ficam no bloco :root[data-theme="light"] logo abaixo. */
+  /* Campo de texto (era --control) e campo afundado de edição e lista (era --control-active). */
+  --field: #3a3a3a;
+  --field-sunken: #1f1f1f;
+  /* Botão das janelas (era --control); borda de campo, lista e botão (era --panel-border: as divisórias de área ficam nele); linha selecionada da Library sem foco (era --control-active). */
+  --dialog-button: #3a3a3a;
+  --control-border: #161616;
+  --list-row-selected: #1f1f1f;
+  /* Título de menu aberto e botão nativo da barra de ferramentas com o mouse (eram --control-hover). */
+  --menu-title-hover: #454545;
+  --native-hover: #454545;
+  /* Seleção de lista, item de menu com o mouse e o texto dele, anel de foco e botão padrão (eram --accent e --text-on-accent). */
+  --selection: #3b7ddd;
+  /* O Screen Outline: linha atual sem o foco do painel, borda da miniatura e a linha pontilhada do recuo. */
+  --screen-row-current-blur: #4d4d4d;
+  --screen-thumb-border: #5a5a5a;
+  --screen-outline-line: #6a6a6a;
+  --menu-hover: #3b7ddd;
+  --menu-hover-text: #ffffff;
+  --focus: #3b7ddd;
+  --default-button: #3b7ddd;
+  /* A cor das caixas de marcar e dos rádios (auto = a do sistema, o que eles já eram no escuro). */
+  --check-accent: auto;
+  /* Aba da frente (era --panel); corpo das janelas (era --panel); página com abas das janelas (era --panel-header); menu e lista aberta (era --panel). */
+  --tab-active: #2d2d2d;
+  --dialog-bg: #2d2d2d;
+  --dialog-page: #353535;
+  --popup-bg: #2d2d2d;
+  /* Faixa de recolher da doca e do painel flutuante (era --panel-header e --app-bar); título das janelas, cabeçalho de colunas e faixa de seção (eram --panel-header). */
+  --dock-header: #353535;
+  --floating-header: #262626;
+  --dialog-title: #353535;
+  --list-header: #353535;
+  --section-header: #353535;
+  /* A lista do Scene (era --history-list), a rolagem da Timeline (eram --scroll-track e --scroll-thumb) e a Timeline abaixo das camadas (o --panel que já aparecia ali). */
+  --scene-list: #1e1e1e;
+  --timeline-scroll-track: #2a2a2a;
+  --timeline-scroll-thumb: #4a4a4a;
+  --timeline-empty: #2d2d2d;
+  color-scheme: dark;
+}
+
+/* Tema claro, com as cores do original medidas nos prints (guarda o arquivo e o ponto de cada cor; os 26 tokens do fim do:root).
+   Os mesmos tokens do :root, na mesma ordem; o atributo data-theme da raiz escolhe o bloco. */
+:root[data-theme="light"] {
+  --app-bar: #d6d6d6;
+  --bg: #dddddd;
+  --panel: #d6d6d6;
+  --panel-header: #929292;
+  --panel-border: #333333;
+  --control: #dadada;
+  --control-hover: #e2e2e2;
+  --control-active: #b4b4b4;
+  --text: #262626;
+  --text-dim: #4d4d4d;
+  --text-disabled: #939393;
+  --accent: #569ed7;
+  --link: #0071bc;
+  --color-slider-bg: #f0f0f0;
+  --color-slider-edge-light: #ffffff;
+  --color-slider-edge-dark: #a0a0a0;
+  --color-slider-track: #e7eaea;
+  --color-slider-track-edge: #d6d6d6;
+  --color-slider-thumb: #cccccc;
+  --no-color-bg: #ffffff;
+  --no-color-slash: #e0262b;
+  --alpha-grid-cell: #d6d6d6;
+  --alpha-grid-line: #bfbfbf;
+  --alpha-preview-cell: #ffffff;
+  --spectrum-border: #a0a0a0;
+  --spectrum-marker-light: #ffffff;
+  --spectrum-marker-dark: #000000;
+  --alpha-preview-line: #c0c0c0;
+  --gradient-bar-border: #111111;
+  --gradient-stop-edge: #8c8c8c;
+  --gradient-stop-selected: #000000;
+  --swatch-border: #000000;
+  --swatch-selected: #ffffff;
+  --pasteboard: #d4d4d4;
+  --pasteboard-off: #c0c0c0;
+  --pasteboard-off-edge: #000000;
+  --ruler-bg: #f0f0f0;
+  --ruler-edge: #a0a0a0;
+  --ruler-tick: #000000;
+  --frame-cell: #ffffff;
+  --frame-line: #d6d6d6;
+  --frame-fifth: #ebebeb;
+  --frame-span: #cccccc;
+  --frame-blank: #ffffff;
+  --frame-edge: #000000;
+  --frame-dot: #000000;
+  --frame-end-fill: #ffffff;
+  --frame-sel: #529ad3;
+  --frame-sel-dot: #004881;
+  --frame-sel-beyond: #0078d7;
+  --frame-sel-line: #d6d6d6;
+  --frame-drop: #000000;
+  --frame-label-name: #ff0000;
+  --frame-label-comment: #008000;
+  --frame-label-anchor: #cc9900;
+  --frame-label-text: #000000;
+  --classic-tween: #ccccff;
+  --shape-tween: #ccffcc;
+  --tween-line: #000000;
+  --tween-arrow-classic-plain: #d82020;
+  --tween-arrow-shape-plain: #20a038;
+  --tween-warning: #ffcc33;
+  --tween-warning-mark: #663300;
+  --ease-plot-bg: #ffffff;
+  --ease-grid: #ebebeb;
+  --ease-label: #969696;
+  --ease-curve: #000000;
+  --ease-point: #000000;
+  --ease-point-edge: #000000;
+  --ease-handle: #000000;
+  --playhead: #cc0000;
+  --ctp-slot-selected: #ff0000;
+  --ksh-warning: #ffcc33;
+  --ksh-warning-edge: #663300;
+  --ksh-forbidden: #ff0000;
+  --keyframe: #000000;
+  --onion-band: #a0a0a0;
+  --onion-marker: #646464;
+  --onion-marker-knob: #646464;
+  --layer-hidden: #c00000;
+  --rating-star: #f38f34;
+  --layer-drop: #000000;
+  --frame-folder: #ebebeb;
+  --layer-field: #ffffff;
+  --modal-backdrop: transparent;
+  --shadow: rgb(0 0 0 / 16%);
+  --dock-drop: #419de8;
+  --dock-shade: rgb(0 0 0 / 16%);
+  --dock-ghost: rgb(214 214 214 / 50%);
+  --text-on-accent: #ffffff;
+  --mcp-status-ok: #008000;
+  --mcp-status-error: #c00000;
+  --history-list: #ffffff;
+  --scene-row-current: #cccccc;
+  --scene-drop-marker: #6ed47b;
+  --history-undone: #f0f0f0;
+  --history-no-replay: #ff0000;
+  --library-preview-bg: #ffffff;
+  --library-wave: #9c9cff;
+  --scroll-track: #f0f0f0;
+  --scroll-thumb: #858585;
+  --no-document-bg: #7f7f7f;
+  --welcome-card: #f9f9f9;
+  --welcome-header-bg: #23282D;
+  --welcome-header-text: #E9ECEF;
+  --welcome-heading: #555555;
+  --welcome-text: #000000;
+  --welcome-text-disabled: #9f9f9f;
+  --welcome-divider: #d7d7d7;
+  --welcome-hover-bg: #e3e3e3;
+  --welcome-hover-border: #999999;
+  --welcome-footer-bg: #eeeeee;
+  --welcome-banner-bg: #ffffff;
+  --welcome-check-bg: #f0f0f0;
+  --welcome-check-border: #888b8c;
+  --welcome-check-mark: #000000;
+  --welcome-icon-fla: #00A04E;
+  --welcome-icon-fla-mark: #E9ECEF;
+  --welcome-icon-page: #E9ECEF;
+  --welcome-icon-line: #3A4047;
+  --welcome-icon-folder: #B8742A;
+  --welcome-icon-extend: #9AA0A6;
+  --menu-bg: #f9f9f9;
+  --menu-border: #e5e5e5;
+  --menu-separator: #d7d7d7;
+  --panel-grip: #323232;
+  --chip-border: #4d4d4d;
+  --frame-ruler-tick: #a0a0a0;
+  --playhead-head: #ff9999;
+  --mixer-preview-border: #a0a0a0;
+  --control-active-edge: #808080;
+  --field-border: #737373;
+  --button-border: #737373;
+  --icon-paper: #ffffff;
+  --no-color-edge: #888888;
+  --icon-red: #e04848;
+  --icon-green: #48a848;
+  --icon-blue: #4878e0;
+  --icon-yellow: #e0c048;
+  --field: #ffffff;
+  --field-sunken: #ffffff;
+  --dialog-button: #fdfdfd;
+  --control-border: #828790;
+  --list-row-selected: #cccccc;
+  --menu-title-hover: #a0a0a0;
+  --native-hover: #e5f3ff;
+  --selection: #0078d7;
+  --screen-row-current-blur: #6d6d6d;
+  --screen-thumb-border: #c0c0c0;
+  --screen-outline-line: #a0a0a0;
+  --menu-hover: #f0f0f0;
+  --menu-hover-text: #000000;
+  --focus: #0067c0;
+  --default-button: #0078d4;
+  --check-accent: #005fb8;
+  --tab-active: #e0e0e0;
+  --dialog-bg: #f0f0f0;
+  --dialog-page: #f0f0f0;
+  --popup-bg: #f9f9f9;
+  --dock-header: #4d4d4d;
+  --floating-header: #4d4d4d;
+  --dialog-title: #f0f4f9;
+  --list-header: #dadada;
+  --section-header: #cccccc;
+  --scene-list: #dddddd;
+  --timeline-scroll-track: #c4c4c4;
+  --timeline-scroll-thumb: #d9d9d9;
+  --timeline-empty: #e5e5e5;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; margin: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 11px/1.3 var(--font-panel);
+  user-select: none;
+  overflow: hidden;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: default;
+}
+button:disabled { color: var(--text-disabled); }
+/* As caixas de marcar e os rádios (as regras mais específicas, como .find-check input, continuam valendo). */
+input[type="checkbox"], input[type="radio"] { accent-color: var(--check-accent); }
+
+svg { display: block; flex: none; }
+
+.workspace { display: flex; flex-direction: column; height: 100%; background: var(--panel-border); }
+
+/* ---------- Barra do aplicativo e menus ---------- */
+/* 27 px (a altura do titleBarOverlay) e 2 px escuros embaixo, como a barra de aplicativo do original. */
+.app-bar {
+  height: 27px;
+  margin-bottom: 2px;
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  background: var(--app-bar);
+}
+/* Folga em volta (3 px em cima e embaixo, 8 à esquerda), centrado nos 27 px da barra; o File continua em x 37. */
+.brand {
+  width: 21px; height: 21px; margin: 3px 8px 0 8px; flex: none;
+  display: block; line-height: 0;
+}
+.prop-target-icon svg { display: block; width: 100%; height: 100%; }
+.brand-logo { display: block; }
+.menu-bar { display: flex; height: 24px; margin-top: 1px; }
+.menu-root { position: relative; }
+.menu-title { height: 100%; padding: 0 0 2px 8px; text-align: left; font: 12px var(--font-menu); }
+.menu-title:hover, .menu-title.open { background: var(--menu-title-hover); }
+.menu-dropdown {
+  position: absolute; top: 100%; left: 0; z-index: 100;
+  min-width: 230px; padding: 3px 0;
+  background: var(--menu-bg); border: 1px solid var(--menu-border); box-shadow: 2px 4px 10px var(--shadow);
+}
+.menu-item {
+  position: relative; display: flex; justify-content: space-between; gap: 24px; width: 100%;
+  padding: 3px 12px 3px 22px; text-align: left; font-size: 12px; white-space: nowrap;
+}
+/* Item marcado (Free Transform com a ferramenta ativa). */
+.menu-item.checked::before { content: "✓"; position: absolute; left: 8px; }
+/* Preview Mode marca o modo atual com uma bolinha (item rádio), não com o visto. */
+.menu-item.checked.radio::before { content: "●"; left: 9px; font-size: 7px; line-height: inherit; }
+.menu-item:not(:disabled):hover { background: var(--menu-hover); color: var(--menu-hover-text); }
+.menu-shortcut { color: var(--text-dim); }
+.menu-item:hover .menu-shortcut { color: inherit; }
+.menu-separator { height: 1px; margin: 3px 0; background: var(--menu-separator); }
+.menu-item-wrap { position: relative; }
+.menu-submenu { top: -4px; left: 100%; min-width: 200px; background: var(--popup-bg); border-color: var(--control-border); box-shadow: 2px 4px 10px var(--shadow); }
+
+/* ---------- Caixas modais (pergunta de alterações não salvas, avisos) ---------- */
+.modal-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: var(--modal-backdrop); }
+.modal { width: 380px; max-width: 90vw; max-height: 100vh; overflow: auto; padding: 16px; background: var(--dialog-bg); border: 1px solid var(--panel-border); box-shadow: 2px 4px 10px var(--shadow); }
+.modal-text { margin: 0 0 16px; font-size: 12px; line-height: 1.4; user-select: text; overflow-wrap: anywhere; }
+.modal-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+/* O aviso do que ficou de fora ao abrir um .fla (grupos com listas). */
+.modal-group { margin: 0 0 12px; }
+.modal-group-heading { margin: 0 0 4px; font-size: 12px; font-weight: 600; }
+.modal-list { margin: 0; padding-left: 20px; font-size: 12px; line-height: 1.4; user-select: text; }
+.modal-button { min-width: 72px; padding: 4px 12px; font-size: 12px; background: var(--dialog-button); border: 1px solid var(--control-border); }
+.modal-button:hover { background: var(--control-hover); }
+.modal-button.default { border-color: var(--default-button); }
+/* O aviso de atualização (não modal): canto de baixo à direita, acima dos painéis e abaixo de qualquer .modal-backdrop. */
+.update-notice { position: fixed; right: 12px; bottom: 12px; z-index: 900; max-width: 360px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--panel-border); box-shadow: 2px 4px 10px var(--shadow); color: var(--text); font-size: 12px; }
+.update-notice-text { margin: 0 0 8px; line-height: 1.4; user-select: text; overflow-wrap: anywhere; }
+.update-notice-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+.update-notice-buttons .modal-button[data-answer="open-release"] { color: var(--link); }
+/* A janela "Flush closed unexpectedly" (RecoveryDialog) e a linha do Auto-Recovery nas Preferences. */
+.recovery-modal { width: 560px; }
+.recovery-list { margin: 0 0 16px; max-height: 220px; overflow-y: auto; border: 1px solid var(--panel-border); background: var(--panel-header); font-size: 12px; user-select: text; }
+.recovery-row { display: grid; grid-template-columns: 130px minmax(0, 1fr) 118px; gap: 8px; padding: 3px 6px; line-height: 16px; }
+.recovery-row + .recovery-row { border-top: 1px solid var(--panel-border); }
+.recovery-head { position: sticky; top: 0; background: var(--control); color: var(--text-dim); font-weight: 600; }
+.recovery-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recovery-row.problem { color: var(--text-disabled); }
+.modal-button:disabled { color: var(--text-disabled); }
+.prefs-recovery { padding: 8px 0 0; }
+/* Workspace e busca ancorados à direita, nas distâncias do original; a busca termina 4 px antes dos botões nativos (decisão 2). */
+.app-bar-drag { flex: 1; align-self: stretch; -webkit-app-region: drag; }
+.app-sep { position: absolute; top: 2px; width: 1px; height: 20px; background: var(--panel-border); }
+.app-sep.after-menus { position: static; flex: none; margin: 2px 0 0 13px; }
+.workspace-wrap { position: absolute; top: 1px; right: 266px; height: 24px; -webkit-app-region: no-drag; } /* por cima da faixa .app-bar-drag; sem no-drag o Windows toma o clique para arrastar a janela */
+/* A borda direita fica parada e a largura acompanha o nome (rótulo + 30: 8 de padding, 9 até a seta de 7, 6 à direita). */
+.workspace-switcher { position: relative; height: 24px; padding: 0 6px 2px 8px; display: flex; align-items: center; gap: 9px; text-align: left; white-space: nowrap; font: 700 12px var(--font-menu); color: var(--text-dim); }
+.workspace-menu { position: absolute; top: 28px; left: 0; z-index: 900; min-width: 160px; }
+.workspace-switcher:hover { color: var(--text); background: var(--control); }
+.workspace-arrow { flex: none; }
+.help-search { position: absolute; top: 4px; left: calc(100vw - 251px); height: 18px; width: calc(env(titlebar-area-x, 0px) + env(titlebar-area-width, calc(100vw - 138px)) - 4px - 100vw + 251px); display: flex; align-items: center; background: var(--field); border: 1px solid var(--control-border); color: var(--text-dim); overflow: hidden; -webkit-app-region: no-drag; }
+.help-search svg { margin: 0 3px 0 4px; }
+.help-search input[type="search"] { position: absolute; left: 20px; top: 0; right: 0; border: none; height: 16px; padding: 0 2px; }
+
+/* ---------- Layout principal ---------- */
+/* A área é um quadro de caixas absolutas (dockBoxes, core/dockGeometry.ts): Timeline e documento à esquerda, a doca da direita, alças e ícones. */
+.workspace-main { flex: 1; min-height: 0; position: relative; overflow: hidden; background: var(--panel-border); }
+.dock { position: absolute; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.dock-strip { position: absolute; background: var(--panel-border); }
+.dock-divider { position: absolute; z-index: 40; touch-action: none; }
+.panel { background: var(--panel); }
+.panel-grip { height: 6px; background: repeating-linear-gradient(90deg, var(--panel-grip) 0 1px, transparent 1px 3px); opacity: .6; }
+.panel-tabs { display: flex; flex: none; height: 17px; background: var(--panel-header); }
+/* Aba = rótulo + 6 px de cada lado e 1 px de separador (a faixa do original tem 17 px). */
+.panel-tab { height: 17px; margin-right: 1px; padding: 0 6px; letter-spacing: .2px; font: 700 10px var(--font-tab); color: var(--text-dim); }
+.panel-tab.active { background: var(--tab-active); color: var(--text); }
+.icon-button { width: 22px; height: 20px; display: grid; place-items: center; border-radius: 2px; color: var(--text); }
+.icon-button:hover { background: var(--control-hover); }
+.icon-button.toggled { background: var(--control-active); }
+.chip {
+  display: inline-block; width: 18px; height: 14px; border: 1px solid var(--chip-border);
+  /* A cor (com alfa) em --chip-color por cima da grade; as caixas com `background` inline (Stage, contorno da camada) sobrescrevem tudo. */
+  background-color: var(--alpha-grid-cell);
+  background-image:
+    linear-gradient(var(--chip-color, transparent), var(--chip-color, transparent)),
+    repeating-linear-gradient(to right, var(--alpha-grid-line) 0 1px, transparent 1px 5px),
+    repeating-linear-gradient(to bottom, var(--alpha-grid-line) 0 1px, transparent 1px 5px);
+}
+/* Preenchimento ou traço misto na seleção: "---". */
+.chip.mixed { display: inline-grid; place-items: center; background: var(--control); color: var(--text); font-size: 9px; line-height: 1; }
+.no-color {
+  background: linear-gradient(to top right, var(--no-color-bg) calc(50% - 1px), var(--no-color-slash) calc(50% - 1px),
+    var(--no-color-slash) calc(50% + 1px), var(--no-color-bg) calc(50% + 1px));
+}
+
+/* ---------- Palco ---------- */
+.stage-area { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--panel); }
+/* Faixa da aba do documento: 20 px, aba de 19 px com o rótulo em x 9 (Tahoma 10 negrito) e o × 7 px depois do nome. */
+.document-tabs { height: 20px; flex: none; display: flex; align-items: flex-start; background: var(--panel-header); }
+.document-tab { height: 19px; flex: none; display: flex; align-items: center; padding: 0 0 0 9px; margin-right: 1px; box-shadow: 1px 0 0 var(--panel-border); font: 700 10px var(--font-panel); color: var(--text-dim); white-space: nowrap; cursor: default; user-select: none; }
+.document-tab.dragging { opacity: .85; }
+/* A faixa das abas (não encolhem; a faixa rola quando não cabem) e o botão >> de 38 px com o menu de todas as abas na ordem da barra. */
+.document-tab-strip { flex: none; min-width: 0; overflow: hidden; }
+.document-tab-track { display: flex; align-items: flex-start; }
+.tabs-more-wrap { position: relative; flex: none; margin-left: auto; }
+.tabs-more { width: 38px; height: 19px; display: flex; align-items: center; justify-content: flex-end; padding: 0 5px 0 0; color: var(--text-dim); border-radius: 0; }
+.tabs-more:hover { color: var(--text); background: var(--control-hover); }
+.tabs-more-menu { left: auto; right: 0; min-width: 160px; }
+.document-tab.active { background: var(--tab-active); color: var(--text); }
+.tab-close { width: 8px; height: 7px; margin: 1px 7px 0 7px; opacity: .6; }
+.tab-close svg { width: 8px; height: 8px; }
+.tab-close:hover { opacity: 1; }
+/* Barra de edição de 30 px: Back 24x24, a claquete e Scene 1 (Tahoma 12), Edit Scene e Edit Symbols 24x24 e o zoom 105x21 encostados à direita. */
+.edit-bar { height: 30px; flex: none; display: flex; align-items: flex-start; gap: 4px; padding: 0 1px 0 2px; }
+.edit-bar > .icon-button { width: 24px; height: 24px; margin-top: 3px; border-radius: 0; }
+.edit-bar-menu-anchor { margin-top: 1px; }
+.edit-bar-menu-anchor > .icon-button { width: 24px; height: 24px; border-radius: 0; }
+.scene-icon { align-self: center; margin: 0 -1px 0 1px; }
+.scene-label { display: flex; align-items: center; align-self: center; gap: 5px; font: 12px var(--font-panel); }
+/* Itens da barra de edição (Scene 1 e um por grupo editado): clicar volta até o nível; o último, o atual, não faz nada. */
+.edit-bar .crumb { padding: 0 4px; height: 20px; border-radius: 2px; cursor: default; }
+.edit-bar .crumb:hover { background: var(--control-hover); }
+.edit-bar-spacer { flex: 1; }
+/* A lista de zoom é um campo editável com a seta e a lista (ZoomCombo), do tamanho do <select> de antes (editbar.zoom). */
+.zoom-combo { position: relative; display: flex; margin: 3px 0 0; width: 105px; height: 21px; box-sizing: border-box; background: var(--field); border: 1px solid var(--control-border); }
+.zoom-input { flex: 1; min-width: 0; padding: 0 4px; background: transparent; color: var(--text); border: 0; font: inherit; outline: none; }
+.zoom-arrow { display: flex; align-items: center; justify-content: center; width: 17px; padding: 0; background: transparent; color: var(--text); border: 0; border-left: 1px solid var(--panel-border); }
+.zoom-list { position: absolute; top: 100%; left: -1px; z-index: 100; display: flex; flex-direction: column; min-width: 105px; padding: 2px 0; background: var(--popup-bg); border: 1px solid var(--control-border); box-shadow: 2px 4px 10px var(--shadow); }
+.zoom-list-item { padding: 3px 8px; text-align: left; font-size: 12px; white-space: nowrap; color: var(--text); background: transparent; border: 0; }
+.zoom-list-item:hover { background: var(--selection); color: var(--text-on-accent); }
+.zoom-list-item[aria-selected="true"] { background: var(--control-active); }
+/* Flex com margem automática: centraliza o palco e, quando ele é maior que a área (zoom), deixa rolar até as bordas. */
+/* O palco é posto por stageOffset (core/view.ts) e as barras de rolagem de 16 px (+ 1 px de linha) ficam sempre visíveis, como no original. */
+.pasteboard { flex: 1; min-height: 0; overflow: scroll; display: flex; align-items: flex-start; padding: 0; background: var(--pasteboard); }
+.pasteboard::-webkit-scrollbar { width: 17px; height: 17px; background: var(--scroll-track); }
+.pasteboard::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border: 1px solid var(--scroll-track); }
+.pasteboard::-webkit-scrollbar-corner { background: var(--scroll-track); }
+/* Sem linha nem sombra, como no original: o fundo do documento é pintado em pixels inteiros na .stage-paint. */
+.stage { flex: none; touch-action: none; }
+.stage.crosshair { cursor: crosshair; }
+/* O cinza fora do palco também é área de desenho (Pasteboard ligado): a mesma cruz. */
+.pasteboard.crosshair { cursor: crosshair; }
+/* A tela do desenho, do tamanho da vista e sem eventos; o .stage de cima só recebe o ponteiro. Sem Pasteboard a linha em volta do palco é desenhada nela. */
+.stage-paint { position: fixed; pointer-events: none; }
+/* A moldura da vista. Sem réguas ela não tem caixa (display: contents) e o .pasteboard é filho direto da área; com réguas é uma grade de 16 px com o canto, a régua
+   de cima (a largura da vista inteira, por cima da barra vertical), a da esquerda e a vista. */
+.stage-frame { display: contents; }
+.stage-frame.with-rulers { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: 16px minmax(0, 1fr); grid-template-rows: 16px minmax(0, 1fr); }
+.stage-frame.with-rulers > .pasteboard { grid-area: 2 / 2; min-width: 0; }
+.ruler-corner { grid-area: 1 / 1; background: var(--ruler-bg); box-shadow: inset 1px 1px 0 var(--ruler-edge); }
+.ruler { display: block; touch-action: none; }
+.ruler-top { grid-area: 1 / 2; cursor: default; }
+.ruler-left { grid-area: 2 / 1; cursor: default; }
+
+/* ---------- Timeline ---------- */
+/* Timeline do original: abas de 17 px; o palette de 177 px (cabeçalho 25, linhas 135, barra de baixo 17) a 2 px das bordas; coluna de camadas de 176 px com a divisória; rolagem vertical de 13 px. */
+.timeline-panel { width: 100%; height: calc(100% + 4px); flex: none; display: flex; flex-direction: column; position: relative; }
+.timeline-palette { flex: 1; min-height: 0; margin: 0; display: flex; flex-direction: column; position: relative; background: var(--panel); }
+.timeline-body { flex: none; height: calc(var(--tl-h, 197px) - 37px); display: flex; }
+.layer-column { width: var(--layer-col-w, 176px); flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--panel-border); }
+.layer-header, .layer-row {
+  height: var(--row-h); display: grid; grid-template-columns: 1fr 20px 20px 19px 19px; align-items: center;
+}
+.layer-header { height: 25px; border-bottom: 1px solid var(--panel-border); color: var(--text-dim); }
+.timeline-vscroll { width: 13px; height: calc(var(--tl-h, 197px) - 62px); flex: none; align-self: flex-end; overflow: hidden scroll; background: var(--timeline-scroll-track); }
+.timeline-vscroll::-webkit-scrollbar, .timeline-hscroll::-webkit-scrollbar { width: 13px; height: 13px; background: var(--timeline-scroll-track); }
+.timeline-vscroll::-webkit-scrollbar-thumb, .timeline-hscroll::-webkit-scrollbar-thumb { background: var(--timeline-scroll-thumb); }
+.timeline-bottombar { flex: none; height: 17px; display: flex; position: relative; border-top: 0; }
+.timeline-hscroll { position: absolute; left: calc(var(--layer-col-w, 176px) + 210px); top: 0; width: calc(100% - var(--layer-col-w, 176px) - 224px); height: 13px; overflow: scroll hidden; background: var(--timeline-scroll-track); }
+.timeline-grip { position: absolute; left: calc(var(--layer-col-w, 176px) - 13px); top: 2px; width: 6px; height: 11px; cursor: col-resize; touch-action: none; background: repeating-linear-gradient(0deg, var(--text-dim) 0 1px, transparent 1px 3px); }
+/* A divisória entre a coluna das camadas e os quadros também arrasta a largura da coluna (o mesmo cursor da alça). */
+.timeline-divider { position: absolute; top: 0; bottom: 0; left: calc(var(--layer-col-w, 176px) - 2px); width: 3px; z-index: 4; cursor: col-resize; touch-action: none; }
+.layer-toggle { display: grid; place-items: center; color: var(--text-dim); }
+/* As linhas da Timeline: a lista rola na vertical junto com a grade de quadros; a altura da linha vem do Layer height (100, 200 ou 300%). */
+/* O fundo abaixo das camadas (no original claro é mais claro que o corpo do painel; no escuro é o --panel que já aparecia). */
+.layer-rows, .frame-rows { position: relative; flex: none; height: calc(var(--tl-h, 197px) - 62px); overflow-y: auto; overflow-x: hidden; scrollbar-width: none; background: var(--timeline-empty); }
+.layer-row { border-bottom: 1px solid var(--frame-line); }
+/* A linha que separa duas linhas de um grupo de máscara (máscara/mascarada, mascarada/mascarada) é tracejada. */
+.layer-row.mask-link { border-bottom-style: dashed; }
+.layer-row.selected { background: var(--accent); color: var(--text-on-accent); }
+.layer-row.selected .layer-toggle, .layer-row.selected .layer-eye, .layer-row.selected .layer-lock { color: var(--text-on-accent); }
+.layer-name-cell { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.layer-triangle { width: 12px; height: 14px; display: grid; place-items: center; flex: none; }
+.layer-triangle svg { width: 9px; height: 9px; }
+.layer-triangle-gap { width: 12px; flex: none; }
+.layer-icon { display: grid; place-items: center; flex: none; }
+.layer-icon svg { width: 12px; height: 12px; }
+.layer-name { overflow: hidden; text-overflow: ellipsis; margin-left: 2px; }
+.layer-rename { width: 100%; min-width: 0; height: 16px; padding: 0 2px; font: inherit; color: var(--text); background: var(--layer-field); border: 1px solid var(--focus); outline: none; user-select: text; }
+.layer-eye, .layer-lock, .layer-outline { display: grid; place-items: center; align-self: stretch; color: var(--text-dim); }
+.layer-eye svg, .layer-lock svg { width: 12px; height: 12px; }
+.layer-eye.hidden, .layer-row.selected .layer-eye.hidden { color: var(--layer-hidden); }
+.layer-outline .outline-swatch { width: 11px; height: 11px; border: 1px solid var(--swatch-border); }
+.layer-outline .outline-swatch.hollow { background: transparent; border-width: 2px; }
+.layer-drop-indicator { position: absolute; right: 0; height: 2px; background: var(--layer-drop); pointer-events: none; z-index: 5; }
+.layer-drop-indicator::before { content: ""; position: absolute; left: -3px; top: -2px; width: 6px; height: 6px; border-radius: 50%; border: 1px solid var(--layer-drop); background: var(--panel); }
+.layer-menu { position: fixed; z-index: 900; }
+.onion-menu { position: fixed; z-index: 900; min-width: 160px; }
+.layer-menu .menu-item { padding-left: 14px; }
+.layer-footer { width: var(--layer-col-w, 176px); flex: none; height: 17px; display: flex; align-items: center; padding: 0 0 0 5px; border-right: 1px solid var(--panel-border); }
+.layer-footer .icon-button, .frame-footer .icon-button { height: 17px; border-radius: 0; }
+.layer-footer .icon-button { width: 18px; }
+.frame-footer .icon-button { width: 17px; }
+
+.frame-column { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.frame-scroll { flex: 1; min-height: 0; overflow: scroll hidden; scrollbar-width: none; position: relative; display: flex; flex-direction: column; }
+.frame-ruler {
+  height: 25px; flex: none; position: relative; border-bottom: 1px solid var(--panel-border);
+  background: repeating-linear-gradient(90deg, transparent 0 calc(var(--frame-w) - 1px), var(--frame-ruler-tick) calc(var(--frame-w) - 1px) var(--frame-w)) bottom / 100% 5px no-repeat;
+}
+/* O campo First do Looping (um número curto). */
+.prop-edit.first-field { width: 56px; }
+/* O número fica alinhado à esquerda do quadro (o original), em Tahoma 11. */
+.ruler-label { position: absolute; top: 5px; white-space: nowrap; text-align: left; font-size: 11px; line-height: 13px; color: var(--text-dim); }
+.frame-row {
+  height: var(--row-h); position: relative; border-bottom: 1px solid var(--frame-line);
+  background:
+    repeating-linear-gradient(90deg, transparent 0 calc(var(--frame-w) - 1px), var(--frame-line) calc(var(--frame-w) - 1px) var(--frame-w)),
+    repeating-linear-gradient(90deg, var(--frame-cell) 0 calc(var(--frame-w) * 4), var(--frame-fifth) calc(var(--frame-w) * 4) calc(var(--frame-w) * 5));
+}
+/* A linha de uma pasta não tem quadros: uma faixa cinza. */
+.frame-row.folder { background: var(--frame-folder); }
+/* Cada trecho é uma faixa sem divisões (cinza com conteúdo, mais clara no vazio); as linhas pretas fecham o trecho à direita e correm embaixo. */
+.frame-span { position: absolute; top: 0; bottom: 0; background: var(--frame-span); }
+.frame-span.empty { background: var(--frame-blank); }
+.frame-span.classic-tween { background: var(--classic-tween); }
+.frame-span.shape-tween { background: var(--shape-tween); }
+/* A seta do tween (Shape e Classic): linha de 1 px no meio, ">" depois da bolinha e ponta no último quadro. O quebrado: pontos de 2x2 a cada 6 px. */
+.tween-arrow { position: absolute; height: 1px; background: var(--arrow, var(--tween-line)); pointer-events: none; }
+.tween-arrow::before {
+  content: ''; position: absolute; left: 7px; top: -2px; width: 4px; height: 4px; box-sizing: border-box;
+  border-top: 1px solid var(--arrow, var(--tween-line)); border-right: 1px solid var(--arrow, var(--tween-line)); transform: rotate(45deg);
+}
+.tween-arrow::after {
+  content: ''; position: absolute; right: -3px; top: -3px; border-left: 4px solid var(--arrow, var(--tween-line));
+  border-top: 3.5px solid transparent; border-bottom: 3.5px solid transparent;
+}
+.tween-dots {
+  position: absolute; height: 2px; pointer-events: none;
+  background: repeating-linear-gradient(90deg, var(--tween-line) 0 2px, transparent 2px 6px);
+}
+.frame-sel { position: absolute; top: 0; bottom: 0; background: var(--frame-sel); }
+/* Célula vazia selecionada (além do fim ou de uma pasta): azul mais forte, com as divisões entre as células. */
+.frame-sel.beyond {
+  background:
+    repeating-linear-gradient(90deg, transparent 0 calc(var(--frame-w) - 1px), var(--frame-sel-line) calc(var(--frame-w) - 1px) var(--frame-w)),
+    var(--frame-sel-beyond);
+}
+.frame-line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--frame-edge); }
+.frame-floor { position: absolute; left: 0; bottom: 0; height: 1px; background: var(--frame-edge); }
+.frame-end { position: absolute; top: calc(var(--row-h) - 12px); width: 5px; height: 7px; margin-left: 0; background: var(--frame-end-fill); border: 1px solid var(--frame-edge); }
+.keyframe-dot {
+  position: absolute; top: calc(var(--row-h) - 9px); width: 6px; height: 6px; margin-left: 0;
+  border-radius: 50%; border: 1px solid var(--frame-dot);
+}
+.keyframe-dot.filled { background: var(--frame-dot); }
+.keyframe-dot.selected { border-color: var(--frame-sel-dot); }
+.keyframe-dot.filled.selected { background: var(--frame-sel-dot); }
+/* O rótulo do keyframe: o ícone e o nome no canto de cima à esquerda, cortado com reticências no fim do trecho; não pega o mouse. */
+.frame-label {
+  position: absolute; top: 0; height: 11px; display: flex; align-items: center; gap: 1px; overflow: hidden;
+  font-size: 9px; line-height: 11px; color: var(--frame-label-text); pointer-events: none; z-index: 2;
+}
+.frame-label svg { width: 10px; height: 10px; flex: none; }
+.frame-label[data-label-type='name'] svg { color: var(--frame-label-name); }
+.frame-label[data-label-type='comment'] svg { color: var(--frame-label-comment); }
+.frame-label[data-label-type='anchor'] svg { color: var(--frame-label-anchor); }
+.frame-label-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frame-menu { position: fixed; z-index: 900; }
+.frame-menu .menu-item { padding-left: 14px; }
+/* O menu do botão direito num marcador de shape hint (o mesmo PopupMenu dos outros menus soltos). */
+.hint-menu { position: fixed; z-index: 900; min-width: 160px; }
+.hint-menu .menu-item { padding-left: 14px; }
+/* O menu de contexto do palco (o mesmo PopupMenu, com submenus: Grid, Guides, Snapping, Arrange e Motion Path). O submenu abre em posição fixa ao lado do item. */
+.stage-menu { position: fixed; z-index: 900; min-width: 219px; }
+.popup-submenu { position: fixed; z-index: 901; min-width: 180px; }
+.menu-item.has-submenu.open { background: var(--menu-hover); color: var(--menu-hover-text); }
+.menu-item.has-submenu.open .menu-shortcut { color: inherit; }
+/* A prévia do arraste da seleção: o contorno de 1 px das células no lugar onde cairiam. */
+.frame-drop { position: absolute; border: 1px solid var(--frame-drop); pointer-events: none; z-index: 3; }
+/* Marcadores de onion: o centro da caixa fica na borda do quadro; quem decide o aperto é onionMarkerAt (a régua), não o elemento. */
+.onion-band { position: absolute; top: 0; height: 24px; background: var(--onion-band); pointer-events: none; }
+.onion-marker { position: absolute; top: 5px; width: 6px; height: 16px; margin-left: -3px; pointer-events: none; box-sizing: border-box; border: 0 solid var(--onion-marker); }
+.onion-marker.start { border-left-width: 2px; border-top-width: 2px; border-bottom-width: 2px; }
+.onion-marker.end { border-right-width: 2px; border-top-width: 2px; border-bottom-width: 2px; }
+.onion-marker::before { content: ""; position: absolute; top: 3px; left: 0; width: 6px; height: 6px; margin-left: -1px; border-radius: 50%; background: var(--onion-marker-knob); }
+.playhead-head { position: absolute; top: 2px; width: var(--frame-w); height: 22px; background: var(--playhead-head); border: 1px solid var(--playhead); }
+.playhead-line { position: absolute; top: 25px; bottom: 0; width: 1px; background: var(--playhead); pointer-events: none; }
+.frame-footer { flex: 1; min-width: 0; height: 17px; display: flex; align-items: center; padding: 0; }
+.timeline-status { position: relative; top: -2px; color: var(--text); font: 10px var(--font-small); white-space: nowrap; }
+.timeline-status.current { margin-left: 5px; width: 36px; }
+.timeline-status.rate { width: 50px; }
+/* O quadro, o fps e o tempo da barra de baixo são texto clicável e arrastável: sublinhado pontilhado. */
+.timeline-status.hot-text { color: var(--link); text-decoration: underline dotted; }
+.hot-text-unit { display: inline-block; text-decoration: none; color: var(--text); }
+/* Ctrl sobre a grade com o botão solto: seta dupla com barra no fim de um trecho, seta dupla no keyframe (Resize Span). */
+.frame-rows.resize-end { cursor: col-resize; }
+.frame-rows.resize-start { cursor: ew-resize; }
+/* Short (linhas de 14 px + 1, ícones e textos menores na coluna das camadas). */
+.timeline-panel.short .layer-name { font-size: 10px; }
+.timeline-panel.short .layer-icon svg, .timeline-panel.short .layer-eye svg, .timeline-panel.short .layer-lock svg { width: 10px; height: 10px; }
+.timeline-panel.short .layer-triangle { height: 12px; }
+.timeline-panel.short .layer-rename { height: 13px; }
+.timeline-panel.short .layer-outline .outline-swatch { width: 9px; height: 9px; }
+/* Preview e Preview in Context: a miniatura toma o lugar da bolinha e do retângulo do fim do trecho. */
+.timeline-panel.preview .keyframe-dot, .timeline-panel.preview .frame-end { display: none; }
+.frame-thumbnail { position: absolute; top: 0; pointer-events: none; z-index: 1; }
+.frame-thumbnail.selected { opacity: 0.7; }
+/* Tinted Frames desligado: todo trecho com a cor do vazio e as setas dos tweens coloridas; o tween quebrado, os keyframes e os rótulos não mudam. */
+.timeline-panel.untinted .frame-span, .timeline-panel.untinted .frame-span.classic-tween, .timeline-panel.untinted .frame-span.shape-tween { background: var(--frame-blank); }
+.timeline-panel.untinted .tween-arrow.classic { --arrow: var(--tween-arrow-classic-plain); }
+.timeline-panel.untinted .tween-arrow.shape { --arrow: var(--tween-arrow-shape-plain); }
+
+/* Janela Layer Properties: rótulo e campo em duas colunas, o tipo em rádios, a cor e a altura em botões que abrem uma lista. */
+.layer-properties { width: 380px; }
+.layer-properties-grid { display: grid; grid-template-columns: 110px 1fr; gap: 8px 10px; align-items: center; margin-bottom: 14px; font-size: 12px; }
+.layer-properties-grid label { display: flex; align-items: center; gap: 6px; }
+.layer-properties-name { width: 100%; height: 22px; padding: 0 4px; font: inherit; color: var(--text); background: var(--layer-field); border: 1px solid var(--control-border); user-select: text; }
+.layer-properties-types { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.layer-properties-types label.disabled { color: var(--text-disabled); }
+.layer-outline-color { width: 36px; height: 20px; padding: 2px; background: var(--control); border: 1px solid var(--control-border); }
+.layer-outline-color .chip { display: block; width: 100%; height: 100%; }
+.layer-height { position: relative; }
+.layer-height-button { min-width: 80px; height: 22px; padding: 0 8px; text-align: left; background: var(--field); border: 1px solid var(--control-border); }
+.layer-height-list { position: absolute; left: 0; top: 100%; z-index: 5; min-width: 80px; background: var(--popup-bg); border: 1px solid var(--control-border); box-shadow: 2px 4px 10px var(--shadow); }
+.layer-height-option { display: block; width: 100%; padding: 3px 8px; text-align: left; }
+.layer-height-option:hover, .layer-height-option.chosen { background: var(--selection); color: var(--text-on-accent); }
+
+/* ---------- Coluna de painéis à direita ---------- */
+/* Doca da direita: 1 px escuro, a faixa de recolher de 12 px e embaixo a coluna de painéis (282), 1 px e o Tools (28), com 3 px de fundo. */
+.rdock { position: absolute; background: var(--panel-border); }
+.rdock-header { position: absolute; left: 0; top: 0; right: 0; height: 12px; background: var(--dock-header); }
+.rdock-collapse { position: absolute; top: 3px; width: 11px; height: 7px; color: var(--text-dim); }
+/* Grupos, Tools, ícones e quadro do ícone ficam nas caixas do core, dentro da doca. */
+/* A moldura de todo grupo (docas, flutuantes, quadro do ícone) é a mesma e fica na caixa do core; o conteúdo é o .panel-host. */
+.dock-group { position: absolute; display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--panel); }
+.dock-group.dock-flyout { overflow: visible; box-sizing: border-box; padding: 4px 1px 3px; border: 1px solid var(--panel-border); box-shadow: 2px 4px 10px var(--shadow); }
+.dock-group[data-mode='flyout'] { z-index: 60; }
+.panel-tab[aria-disabled='true'] { color: var(--text-disabled); }
+.panel-host { position: absolute; overflow: hidden auto; background: var(--panel); }
+.panel-host[data-panel='align'], .panel-host[data-panel='history'] { overflow: hidden; }
+/* O desenho da Timeline vai 4 px além do palette de 173 (a barra de baixo do print): ele passa sobre a borda da doca. */
+.panel-host[data-panel='timeline'] { overflow: visible; }
+.panel-group { display: flex; flex-direction: column; min-height: 0; }
+.panel-tabs-fill { flex: 1; min-width: 0; height: 17px; }
+.panel-flyout-close { width: 18px; height: 17px; display: grid; place-items: center; color: var(--text-dim); }
+.panel-flyout-close:hover { color: var(--text); }
+.dock-tools { position: absolute; display: flex; overflow: hidden; }
+.dock-tools.dock-flyout { z-index: 60; overflow: visible; box-shadow: 2px 4px 10px var(--shadow); }
+/* Coluna de ícones: por grupo, 1 px, 11 px de pegar e uma linha de 30 px por painel; entre grupos 1 px escuro. */
+.dock-icons { position: absolute; background: var(--panel-border); }
+.dock-icon-group { position: absolute; background: var(--panel); }
+.dock-icon-grip { position: absolute; left: 0; right: 0; top: 1px; height: 11px; background: repeating-linear-gradient(90deg, var(--text-dim) 0 1px, transparent 1px 3px); opacity: .35; }
+.dock-icon { position: absolute; left: 0; right: 0; margin-top: 12px; height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 9px; color: var(--text); font: 700 10px var(--font-tab); text-align: left; white-space: nowrap; overflow: hidden; }
+.dock-icon:hover { background: var(--control-hover); }
+.dock-icon.pressed, .dock-tools-icon.pressed { background: var(--control-active); box-shadow: inset 0 0 0 1px var(--panel-border); }
+.dock-icon svg { flex: none; }
+.dock-icon-name { overflow: hidden; text-overflow: ellipsis; letter-spacing: .2px; }
+.dock-tools-icon { position: absolute; display: grid; place-items: center; background: var(--panel); color: var(--text); }
+.dock-tools-icon:hover { background: var(--control-hover); }
+.panel-group .panel-tabs { flex: none; }
+.panel-menu { margin-left: auto; width: 22px; height: 17px; display: grid; place-items: center; color: var(--text-dim); }
+.panel-menu:hover { color: var(--text); }
+/* O palette do original: 2 px para dentro e 1 px abaixo da faixa de abas, sem padding. */
+.panel-content { flex: 1; min-height: 0; margin: 1px 2px 2px; overflow: hidden auto; position: relative; }
+/* O flutuante (a barra de 13 px, as alças e o fantasma do arraste). */
+/* Flutuante: a moldura da janela (mesmo z, depois no DOM) cobria a faixa de abas; o grupo sobe um nível e só a faixa recebe o mouse. */
+.dock-group[data-mode="floating"] { pointer-events: none; }
+.dock-group[data-mode="floating"] .panel-tabs { pointer-events: auto; }
+.floating-window { position: absolute; background: var(--panel-border); box-shadow: 2px 4px 10px var(--shadow); }
+.floating-bar { position: absolute; left: 0; right: 0; top: 0; height: 13px; display: flex; justify-content: flex-end; align-items: center; background: var(--floating-header); cursor: default; touch-action: none; }
+.floating-bar button { width: 13px; height: 13px; display: grid; place-items: center; color: var(--text-dim); }
+.floating-bar button:hover { color: var(--text); }
+.floating-bar svg { width: 10px; height: 10px; }
+.floating-resize { position: absolute; z-index: 5; touch-action: none; }
+.dock-drag-layer { position: absolute; inset: 0; z-index: 80; pointer-events: none; }
+.dock-drag-layer > * { position: absolute; }
+.dock-ghost { background: var(--dock-ghost); border: 1px solid var(--panel-border); }
+.dock-drop-highlight[data-kind='outline'] { box-sizing: border-box; border: 2px solid var(--dock-drop); }
+.dock-drop-highlight[data-kind='line'] { background: var(--dock-drop); }
+.dock-drop-shade { background: var(--dock-shade); }
+/* As janelas dos workspaces. */
+.workspace-name { width: 100%; box-sizing: border-box; margin: 0 0 16px; padding: 3px 4px; background: var(--field); border: 1px solid var(--control-border); color: var(--text); font-size: 12px; }
+.workspace-list { list-style: none; margin: 0 0 16px; padding: 0; min-height: 120px; max-height: 240px; overflow-y: auto; background: var(--field); border: 1px solid var(--control-border); font-size: 12px; }
+.workspace-list-item { padding: 3px 8px; cursor: default; }
+.workspace-list-item.selected { background: var(--selection); color: var(--text-on-accent); }
+/* Tools na horizontal (doca de cima ou de baixo): as seções lado a lado numa fileira só. */
+.tools-panel.tools-horizontal .tools-palette { flex-direction: row; flex-wrap: nowrap; align-items: center; width: auto; padding: 0 0 0 7px; overflow: hidden; }
+.tools-panel.tools-horizontal .tools-separator { width: 1px; height: 18px; flex: none; margin: 0 1.5px; }
+.tools-panel.tools-horizontal .tool-options { display: contents; }
+
+/* Color: posições absolutas dentro do palette de 278x254, tiradas do medida do original; as caixas que agrupam somem (display: contents). */
+.color-mixer { position: relative; width: 278px; height: 254px; }
+.mixer-wells, .mixer-well-column, .mixer-body, .mixer-fields, .mixer-channel, .color-actions { display: contents; }
+.mixer-well { position: absolute; left: 3px; width: 50px; height: 24px; padding: 0; border-radius: 0; cursor: default; }
+.mixer-well[data-layout="color.strokeColor"] { top: 3px; }
+.mixer-well[data-layout="color.fillColor"] { top: 33px; }
+.mixer-well.active { background: var(--control-active); box-shadow: inset 0 0 0 1px var(--control-active-edge); }
+.mixer-well .chip { width: 18px; height: 14px; }
+/* A caixa vira um div com o ícone e a amostra que abre o seletor; a amostra fica em posição fixa à direita do centro (x 25), onde os roteiros só ativam a caixa. */
+.mixer-well-icon { position: absolute; left: 7px; top: 4px; display: grid; place-items: center; }
+.mixer-well-icon svg { width: 16px; height: 16px; }
+.mixer-well-chip { position: absolute; left: 27px; top: 4px; padding: 0; }
+.mixer-well-chip.inert { display: block; }
+.color-actions .mini-button { position: absolute; top: 63px; width: 16px; height: 15px; margin: 0; }
+.color-actions .mini-button[data-layout="color.blackWhite"] { left: 4px; }
+.color-actions .mini-button[data-layout="color.noColor"] { left: 20px; }
+.color-actions .mini-button[data-layout="color.swap"] { left: 36px; }
+.mixer-type { display: contents; }
+.mixer-type-label { position: absolute; left: 78px; top: 7px; width: 51px; height: 13px; text-align: right; }
+.mixer-type select, .mixer-channel input, .mixer-hex, .help-search input {
+  background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; height: 19px;
+}
+.mixer-type select { position: absolute; left: 131px; top: 3px; width: 71px; height: 21px; }
+.mixer-channel > span { position: absolute; left: 30px; width: 12px; height: 13px; text-align: right; }
+.mixer-channel input { position: absolute; left: 45px; width: 42px; height: 20px; padding: 0 3px; }
+.mixer-channel input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+.mixer-channel input[type="number"]::-webkit-inner-spin-button { display: none; }
+.mixer-spin { position: absolute; left: 87px; width: 12px; height: 20px; background: var(--control); border: 1px solid var(--control-border); }
+.mixer-spin::after { content: ""; position: absolute; left: 2px; top: 7px; border: 3px solid transparent; border-top: 4px solid var(--text-dim); }
+/* O campo com a seta aberta fica com a borda de foco; o controle (8 x 222) vai no body, fora do grupo. */
+.mixer-channel.slider-open input { border-color: var(--focus); }
+.color-slider { position: fixed; z-index: 3000; box-sizing: border-box; background: var(--color-slider-bg); box-shadow: inset 1px 1px 0 var(--color-slider-edge-light), inset -1px -1px 0 var(--color-slider-edge-dark); pointer-events: none; }
+.color-slider-track { position: absolute; box-sizing: border-box; background: var(--color-slider-track); border: 1px solid var(--color-slider-track-edge); }
+.color-slider-thumb { position: absolute; left: 0; background: var(--color-slider-thumb); }
+.mixer-fields > .mixer-channel:nth-child(1) > span { top: 89px; }
+.mixer-fields > .mixer-channel:nth-child(1) > input, .mixer-fields > .mixer-channel:nth-child(1) > .mixer-spin { top: 86px; }
+.mixer-fields > .mixer-channel:nth-child(2) > span { top: 111px; }
+.mixer-fields > .mixer-channel:nth-child(2) > input, .mixer-fields > .mixer-channel:nth-child(2) > .mixer-spin { top: 107px; }
+.mixer-fields > .mixer-channel:nth-child(3) > span { top: 132px; }
+.mixer-fields > .mixer-channel:nth-child(3) > input, .mixer-fields > .mixer-channel:nth-child(3) > .mixer-spin { top: 128px; }
+.mixer-fields > .mixer-channel:nth-child(4) > span { top: 153px; left: 0; width: 42px; }
+.mixer-fields > .mixer-channel:nth-child(4) > input, .mixer-fields > .mixer-channel:nth-child(4) > .mixer-spin { top: 150px; }
+.mixer-pickers { position: absolute; left: 111px; top: 80px; width: 95px; height: 71px; }
+/* O quadrado (60×60 de miolo) e a barra (18×60) são canvases desenhados por src/core/colorSpectrum.ts; a marca usa os tokens. */
+.mixer-spectrum { position: absolute; left: 0; top: 4px; width: 62px; height: 62px; border: 1px solid var(--spectrum-border); touch-action: none; }
+.mixer-spectrum.dragging { cursor: crosshair; }
+.mixer-spectrum canvas, .mixer-brightness canvas { display: block; width: 100%; height: 100%; }
+.spectrum-marker { position: absolute; left: 0; top: 0; width: 60px; height: 60px; overflow: hidden; pointer-events: none; }
+.spectrum-marker span { position: absolute; }
+.spectrum-marker .marker-light { background: var(--spectrum-marker-light); }
+.spectrum-marker .marker-dark { background: var(--spectrum-marker-dark); }
+/* A faixa de aperto da barra: da borda esquerda ao fim do triângulo (26 px); o ponteiro é a alça. */
+.mixer-bar-hit { position: absolute; left: 66px; top: 4px; width: 26px; height: 62px; touch-action: none; }
+.mixer-brightness { position: absolute; left: 0; top: 0; width: 20px; height: 62px; border: 1px solid var(--spectrum-border); }
+.mixer-pointer { position: absolute; left: 21px; top: 27px; pointer-events: none; border: 4.5px solid transparent; border-right: 5px solid var(--text-dim); border-left: 0; }
+.mixer-hex { position: absolute; left: -1px; top: 68px; width: 63px; height: 23px; padding: 0 3px; }
+.mixer-preview {
+  position: absolute; left: 3px; top: 202px;
+  height: 41px; width: 200px; border: 1px solid var(--mixer-preview-border);
+  background-color: var(--alpha-preview-cell);
+  background-image:
+    linear-gradient(var(--chip-color, transparent), var(--chip-color, transparent)),
+    repeating-linear-gradient(to right, var(--alpha-preview-line) 0 1px, transparent 1px 5px),
+    repeating-linear-gradient(to bottom, var(--alpha-preview-line) 0 1px, transparent 1px 5px);
+}
+.color-mixer.has-gradient .mixer-preview { top: 238px; height: 14px; }
+/* Durante o arraste do espectro a prévia se divide: metade de cima a cor nova, de baixo a de antes do gesto. */
+.mixer-preview.split {
+  background-image:
+    linear-gradient(var(--chip-color, transparent), var(--chip-color, transparent)),
+    linear-gradient(var(--chip-old, transparent), var(--chip-old, transparent)),
+    repeating-linear-gradient(to right, var(--alpha-preview-line) 0 1px, transparent 1px 5px),
+    repeating-linear-gradient(to bottom, var(--alpha-preview-line) 0 1px, transparent 1px 5px);
+  background-size: 100% 50%, 100% 50%, auto, auto;
+  background-position: 0 0, 0 100%, 0 0, 0 0;
+  background-repeat: no-repeat, no-repeat, repeat, repeat;
+}
+.mixer-preview.no-color { background: linear-gradient(to top right, var(--no-color-bg) calc(50% - 1px), var(--no-color-slash) calc(50% - 1px), var(--no-color-slash) calc(50% + 1px), var(--no-color-bg) calc(50% + 1px)); }
+/* Grade de amostras (Swatches e seletor de cor): 21 colunas, a amostra e a borda de 1 px dentro do passo. */
+.swatch-grid { display: grid; grid-template-columns: repeat(21, var(--swatch-size)); gap: 1px; }
+.swatches-panel .swatch-grid { --swatch-size: 13px; grid-template-columns: repeat(21, 12px); grid-auto-rows: 12px; gap: 0; width: 253px; height: 145px; }
+.swatch-cell { width: var(--swatch-size); height: var(--swatch-size); border: 1px solid var(--swatch-border); cursor: default; }
+/* Swatches: grade 21x12 no passo de 12 px (células de 13 px que dividem a borda), as cores com rolagem de 17 px, divisória de 6 px e a fileira dos 7 gradientes. */
+.swatches-panel { position: relative; width: 100%; height: 100%; }
+.swatches-solid, .swatches-gradients { position: absolute; left: 0; width: calc(100% + 1px); box-sizing: border-box; border: 1px solid var(--control-border); overflow: hidden scroll; background: var(--panel); }
+.swatches-solid { top: 1px; bottom: 46px; }
+.swatches-gradients { bottom: 14px; height: 27px; }
+.swatches-solid::-webkit-scrollbar, .swatches-gradients::-webkit-scrollbar { width: 17px; background: var(--scroll-track); }
+.swatches-solid::-webkit-scrollbar-thumb, .swatches-gradients::-webkit-scrollbar-thumb { background: var(--scroll-thumb); }
+.swatches-splitter { position: absolute; left: 0; bottom: 40px; width: calc(100% + 1px); height: 6px; background: var(--panel-header); cursor: ns-resize; touch-action: none; display: grid; place-items: center; color: var(--text-dim); }
+.swatches-splitter svg { width: 10px; height: 5px; pointer-events: none; }
+.swatches-solid .swatch-grid { margin: -1px 0 0 -1px; }
+.swatch-cell.current { outline: 1px solid var(--accent); outline-offset: -2px; }
+.swatch-cell.selected { outline: 1px solid var(--swatch-selected); outline-offset: -2px; position: relative; z-index: 1; }
+
+/* Align, Transform e Info: posições absolutas dentro do palette, tiradas dos medidas do original. */
+.align-panel, .transform-panel, .info-panel { position: relative; }
+.align-panel { width: 278px; height: 114px; }
+.transform-panel { width: 278px; height: 215px; }
+.info-panel { width: 208px; height: 114px; }
+.align-label { position: absolute; height: 13px; line-height: 13px; color: var(--text-dim); }
+.align-label.to-stage { height: 29px; }
+.align-button { position: absolute; width: 24px; height: 19px; display: grid; place-items: center; border-radius: 0; }
+.align-button:hover { background: var(--native-hover); }
+.align-button.toggled { background: var(--control-active); box-shadow: inset 0 0 0 1px var(--panel-border); }
+.align-group .panel-content { overflow: hidden; }
+.align-separator { position: absolute; left: 166px; top: 21px; width: 2px; height: 106px; background: var(--panel-border); }
+.lp-text { position: absolute; line-height: 13px; white-space: nowrap; color: var(--text); }
+.lp-text.link { color: var(--link); text-decoration: underline dotted; }
+.lp-text.off { color: var(--text-disabled); }
+.lp-spot { position: absolute; display: grid; place-items: center; color: var(--text-dim); padding: 0; }
+.lp-spot.radio { border: 1px solid var(--text-dim); border-radius: 50%; }
+.lp-spot.radio.on::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--text); }
+.lp-sep { position: absolute; left: 0; width: 278px; height: 1px; background: var(--panel-border); }
+.lp-sep.thick { height: 2px; }
+.info-box.text { display: block; line-height: 13px; text-align: right; color: var(--text); }
+.info-field { position: absolute; width: 45px; height: 20px; padding: 0 3px; background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.info-field:disabled { color: var(--text-disabled); }
+.info-field:focus { outline: none; border-color: var(--focus); background: var(--field-sunken); }
+button.info-box.registration:hover:not(:disabled) { background: var(--control-hover); }
+button.info-box.registration.pressed { background: var(--control-active); box-shadow: inset 0 0 0 1px var(--panel-border); }
+button.info-box.registration.off { color: var(--text-disabled); }
+.prop-target { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--panel-border); }
+.prop-target-icon { width: 30px; height: 30px; display: block; line-height: 0; }
+.prop-target-kind { font-weight: 600; }
+.prop-note { justify-content: center; color: var(--text-dim); }
+.prop-target-name { color: var(--text-dim); }
+.prop-section { margin-top: 6px; }
+.prop-section summary { padding: 4px 0; font-size: 10px; font-weight: 700; letter-spacing: .4px; color: var(--text-dim); }
+.prop-row { display: flex; align-items: center; gap: 6px; padding: 4px 0 4px 12px; }
+.prop-edit.wide { width: 120px; }
+.prop-edit { width: 52px; height: 19px; padding: 0 3px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--accent); font: inherit; }
+.prop-label { width: 42px; color: var(--text-dim); }
+.prop-value.link { color: var(--link); text-decoration: underline dotted; }
+.prop-value.disabled { color: var(--text-disabled); }
+.prop-target-tool { width: 30px; height: 30px; display: grid; place-items: center; }
+.prop-gap { width: 16px; }
+.prop-label.wide { width: auto; }
+.prop-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.prop-fields:disabled { opacity: .5; }
+.prop-slider { width: 96px; accent-color: var(--accent); }
+.corner-grid { display: grid; grid-template-columns: 16px 56px 16px 56px; align-items: center; gap: 4px 6px; padding: 4px 0 4px 12px; }
+.corner-icon { display: grid; place-items: center; color: var(--text-dim); }
+.corner-field { width: 56px; text-align: right; padding: 0 3px; }
+.corner-field:disabled { color: var(--text-disabled); }
+.corner-controls { gap: 6px; }
+.corner-lock { display: grid; place-items: center; width: 22px; height: 19px; padding: 0; background: var(--control); border: 1px solid var(--control-border); border-radius: 2px; color: var(--text); }
+.corner-lock:hover { background: var(--control-hover); }
+.corner-lock.on { background: var(--control-active); }
+.corner-slider { width: 100px; }
+.corner-slider.thumb-off::-webkit-slider-thumb { visibility: hidden; }
+.corner-controls .corner-reset { margin-left: 0; }
+/* Oval Options: rótulo, slider de ~106 px e campo de duas casas por linha; divisória entre End angle e Inner radius; Close path e Reset na última. */
+.oval-row { display: flex; align-items: center; gap: 6px; padding: 3px 0 3px 12px; }
+.oval-row .oval-label { width: 66px; color: var(--text-dim); white-space: nowrap; }
+.oval-slider { width: 106px; margin: 0; accent-color: var(--accent); }
+.oval-field { width: 52px; text-align: right; padding: 0 3px; }
+.oval-divider { height: 0; margin: 4px 0 4px 12px; border: 0; border-top: 1px solid var(--panel-border); }
+.oval-last-row { display: flex; align-items: center; gap: 12px; padding: 4px 0 4px 12px; }
+.oval-last-row label { display: flex; align-items: center; gap: 4px; }
+.prop-number { width: 44px; height: 19px; background: var(--field); color: var(--text); border: 1px solid var(--field-border); font: inherit; }
+.prop-row select { height: 19px; background: var(--field); color: var(--text); border: 1px solid var(--field-border); font: inherit; }
+.prop-check { display: flex; align-items: center; gap: 3px; color: var(--text-dim); }
+/* Caixa de cor do Properties: abre o seletor; sem o atributo na seleção fica inerte, só com a dica. */
+.prop-chip { display: inline-flex; align-items: center; gap: 3px; padding: 1px 3px; border-radius: 2px; }
+button.prop-chip:hover { background: var(--control-hover); }
+.prop-chip.inert { opacity: .55; }
+.small-button { margin-left: auto; padding: 1px 8px; background: var(--control); border: 1px solid var(--button-border); border-radius: 2px; }
+.small-button:hover { background: var(--control-hover); }
+.library { display: flex; flex-direction: column; gap: 6px; height: 100%; }
+.library-doc { padding: 3px 6px; background: var(--field); border: 1px solid var(--button-border); }
+.library-preview { height: 120px; background: var(--bg); border: 1px solid var(--control-border); }
+.library-count { color: var(--text-dim); }
+.library-columns { display: flex; justify-content: space-between; padding: 2px 6px; background: var(--list-header); color: var(--text-dim); }
+.library-list { flex: 1; min-height: 80px; background: var(--bg); }
+
+/* ---------- Tools ---------- */
+.tools-panel { width: 100%; height: calc(100% - 3px); flex: none; display: flex; flex-direction: column; align-items: center; gap: 0; padding-bottom: 0; overflow: hidden; }
+.tools-panel .panel-grip { align-self: stretch; flex: none; height: 17px; margin-bottom: 1px; background: var(--panel-header); }
+/* Palette do Tools: 24 px de largura, ícones no passo de 23 px, separador de 1 px que soma 3 px. */
+.tools-palette { flex: 1; min-height: 0; width: 24px; margin: 1px 2px 2px; padding-top: 2px; display: flex; flex-direction: column; align-items: stretch; background: var(--panel); }
+/* Várias colunas: as seções fluem em linhas de botões de 26 px a partir de 7 px da borda; o separador quebra a linha. */
+.tools-palette.multi { flex-direction: row; flex-wrap: wrap; align-content: flex-start; padding-left: 7px; box-sizing: border-box; }
+.tools-palette.multi > .tools-separator { flex: 0 0 100%; }
+.tools-palette.multi .tool-slot { width: 26px; }
+.tools-palette.multi .tool-options { display: contents; }
+.tools-tab { align-self: stretch; flex: none; height: 17px; margin-bottom: 1px; padding: 0 6px; background: var(--panel-header); color: var(--text); font: 700 10px var(--font-tab); line-height: 17px; letter-spacing: .2px; }
+.tools-separator { height: 1px; margin: 1px 1px 1.5px; background: var(--panel-border); flex: none; }
+.tools-separator.wide { margin: 1px 0 1.5px; }
+.tool-slot { position: relative; height: 23px; flex: none; display: grid; place-items: center; }
+.tool-button { position: relative; width: 22px; height: 19px; display: grid; place-items: center; border-radius: 2px; color: var(--text); }
+.tool-button:hover { background: var(--control-hover); }
+.tool-button.active { background: var(--control-active); box-shadow: inset 0 0 0 1px var(--control-active-edge); }
+.tool-button.out-of-scope { color: var(--text-dim); }
+.group-marker { position: absolute; right: 2px; bottom: 2px; border: 2px solid transparent; border-right-color: currentColor; border-bottom-color: currentColor; opacity: .8; }
+.tool-flyout {
+  position: absolute; right: calc(100% + 2px); top: 0; z-index: 50; min-width: 220px; padding: 3px 0;
+  background: var(--menu-bg); border: 1px solid var(--menu-border); box-shadow: 2px 4px 10px var(--shadow);
+}
+/* Menus só de desenho (Brush Size, Brush Shape, Eraser Shape): a lista não tem texto, então sem largura mínima. */
+.tool-flyout.compact { min-width: 0; }
+/* Menu do lugar (segurar o botão): no body, então fixo na janela em vez de preso ao .tool-slot. */
+.tool-flyout.slot-flyout { position: fixed; left: auto; }
+.tool-flyout-item { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 10px 3px 4px; text-align: left; white-space: nowrap; }
+.tool-flyout-item:hover { background: var(--menu-hover); color: var(--menu-hover-text); }
+.tool-flyout-item .menu-shortcut { margin-left: auto; }
+.flyout-check { width: 10px; font-size: 7px; }
+.color-well { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 0; margin: 0 0 8px; flex: none; }
+.tools-separator.wide + .color-well { margin-top: 7px; }
+.color-well .chip { width: 20px; height: 16px; }
+.color-well .chip-icon { height: 12px; display: grid; place-items: center; }
+.color-well .chip-icon svg { width: 12px; height: 12px; }
+button.color-well:hover { background: var(--control-hover); }
+/* Seletor de cor das caixas do Properties e do Tools: abre sobre tudo, perto da caixa, dentro da janela. */
+.color-picker { position: fixed; z-index: 1100; padding: 6px; background: var(--panel); border: 1px solid var(--control-border); box-shadow: 2px 4px 10px var(--shadow); }
+.picker-top { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.picker-preview {
+  width: 36px; height: 20px;
+  background-color: var(--alpha-preview-cell);
+  background-image:
+    linear-gradient(var(--chip-color, transparent), var(--chip-color, transparent)),
+    repeating-linear-gradient(to right, var(--alpha-preview-line) 0 1px, transparent 1px 5px),
+    repeating-linear-gradient(to bottom, var(--alpha-preview-line) 0 1px, transparent 1px 5px);
+}
+.picker-preview.no-color { background: linear-gradient(to top right, var(--no-color-bg) calc(50% - 1px), var(--no-color-slash) calc(50% - 1px), var(--no-color-slash) calc(50% + 1px), var(--no-color-bg) calc(50% + 1px)); }
+/* Número Alpha do seletor: arrasta na horizontal (2 px por ponto); largura fixa para o roteiro e2e arrastar por fração da caixa. */
+.picker-alpha-value { display: inline-block; width: 20px; text-align: right; cursor: ew-resize; user-select: none; color: var(--text); }
+.picker-alpha-value.fixed { cursor: default; }
+.picker-hex { height: 19px; padding: 0 3px; background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.picker-hex { width: 64px; }
+.picker-alpha { display: flex; align-items: center; gap: 3px; margin-left: auto; color: var(--text-dim); }
+.picker-grid { --swatch-size: 14px; gap: 1px; align-content: start; }
+.color-actions { display: flex; gap: 1px; }
+.mini-button { width: 14px; height: 14px; flex: none; align-self: center; display: grid; place-items: center; margin-bottom: 4px; }
+.mini-button svg { width: 12px; height: 12px; }
+.tool-options { display: flex; flex-direction: column; align-items: stretch; padding-top: 3px; }
+.tool-options > .tool-button, .tool-options > .tool-slot { margin: 2px 1px; }
+.mini-button[data-layout="tools.swapColors"] { margin-top: -2px; margin-bottom: 6px; }
+.tool-button[data-layout="tools.pen"] { left: 1px; }
+.tools-separator[data-layout="tools.sep4"] { margin-top: 3.5px; }
+.tools-separator[data-layout="tools.sep5"] { margin-top: -0.5px; }
+.tool-options > .tool-button { height: 19px; }
+/* Botão de alternar ligado: afundado (fundo mais escuro e moldura escura), como na área Options do original. */
+.tool-button.toggled { background: var(--control-active); box-shadow: inset 0 0 0 1px var(--panel-border); }
+.tool-button:disabled { color: var(--text-dim); }
+.tool-button:disabled:hover { background: none; }
+/* Contorno do Lasso: duas camadas sobre a área visível do palco, sem pegar o mouse. O elástico (.inverted)
+   é branco com difference: preto sobre o branco, ciano sobre o vermelho, como no original. */
+/* A caixa escondida que recebe o teclado da edição de texto (letras, teclas mortas, IME): só posição e opacidade, nenhuma cor. */
+.text-input-sink { position: fixed; z-index: 1; width: 2px; height: 16px; margin: 0; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; }
+.lasso-overlay { position: fixed; pointer-events: none; image-rendering: pixelated; }
+.lasso-overlay.inverted { mix-blend-mode: difference; }
+.brush-size-dot { display: inline-block; border-radius: 50%; background: currentColor; }
+.brush-size-cell { width: 40px; display: grid; place-items: center; }
+/* A ponta desenhada no botão de menu cabe no botão (a lista mostra a célula larga). */
+.tool-button .brush-size-cell { width: 16px; }
+/* Ponta quadrada do flyout Eraser Shape: o lado é o da ponta, em pixels de tela. */
+.eraser-tip-square { display: inline-block; background: currentColor; }
+
+/* ---------- Painel History (janela flutuante, 215x217 como no original) ---------- */
+/* O conteúdo do History preenche a caixa do painel (a moldura é do flutuante genérico). */
+.history-panel { width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--panel); }
+/* A faixa de cima arrasta o painel; os botões à direita recolhem (inerte) e fecham. */
+.floating-strip { flex: none; height: 14px; display: flex; justify-content: flex-end; align-items: center; gap: 2px; padding: 0 3px; background: var(--floating-header); border-bottom: 1px solid var(--panel-border); }
+.floating-strip button { width: 14px; height: 12px; display: grid; place-items: center; color: var(--text-dim); }
+.floating-strip button:hover { color: var(--text); }
+.floating-strip svg { width: 10px; height: 10px; }
+.history-panel .panel-tabs { flex: none; }
+.history-list { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto; background: var(--history-list); }
+.history-rows { position: relative; flex: none; margin-bottom: 1px; }
+/* Só desenho: sem pointer-events:none ele cobre o meio do trilho (x 7 a 12 px) e engole o clique de navegação. */
+.history-trail { position: absolute; left: 7px; top: 0; bottom: 0; width: 5px; pointer-events: none; border-left: 1px solid var(--text-dim); border-right: 1px solid var(--text-dim); }
+.history-row { display: flex; height: 19px; }
+.history-row.undone { background: var(--history-undone); color: var(--text-disabled); }
+.history-rail { flex: none; width: 22px; }
+.history-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; padding: 0 4px 0 2px; font-size: 12px; white-space: nowrap; }
+.history-row.undone .history-icon { opacity: .5; }
+.history-row.selected .history-name { background: var(--selection); color: var(--text-on-accent); }
+.history-row.selected .history-icon { opacity: 1; }
+.history-icon { position: relative; flex: none; width: 16px; height: 16px; display: grid; place-items: center; }
+.history-noreplay { position: absolute; right: -3px; bottom: -3px; width: 9px; height: 9px; color: var(--history-no-replay); }
+.history-noreplay svg { width: 9px; height: 9px; }
+/* O slider é uma seta no trilho que aponta o passo atual; a caixa tem a altura de uma linha (para o arraste), a seta é o ::before. */
+.history-slider { position: absolute; left: 2px; width: 20px; height: 19px; }
+.history-slider::before { content: ""; position: absolute; left: 2px; top: 4px; width: 12px; height: 11px; background: var(--text); clip-path: polygon(0 0, 55% 0, 100% 50%, 55% 100%, 0 100%); }
+/* Todos os passos desfeitos: a ponta fica na borda de cima da primeira linha. */
+.history-slider.at-start::before { top: 0; height: 7px; width: 11px; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.history-end { position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--text); }
+.history-empty { flex: 1 1 auto; min-height: 0; }
+.history-footer { flex: none; height: 27px; display: flex; align-items: center; gap: 4px; padding: 0 6px; background: var(--panel); border-top: 1px solid var(--panel-border); }
+.history-replay { min-width: 66px; height: 20px; margin-right: auto; padding: 0 10px; font-size: 12px; background: var(--control); border: 1px solid var(--control-border); }
+.history-replay:disabled { background: none; }
+.history-footer-icon { width: 20px; height: 20px; display: grid; place-items: center; color: var(--text); }
+.history-footer-icon:disabled { color: var(--text-disabled); }
+
+/* ---------- Símbolos e Library ---------- */
+.symbol-dialog { width: 340px; }
+/* Font Symbol Properties */
+.font-symbol-dialog { width: 430px; }
+.font-symbol-body { display: flex; gap: 14px; align-items: flex-start; }
+.font-symbol-fields { flex: 1; }
+.font-symbol-buttons { flex-direction: column; margin: 0; }
+.font-symbol-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-left: 86px; }
+.font-symbol-checks label { display: flex; align-items: center; gap: 4px; }
+.font-symbol-checks input:disabled + * , .font-symbol-checks label:has(input:disabled) { color: var(--text-disabled); }
+.font-symbol-size input { width: 44px; margin-left: 4px; height: 21px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.font-symbol-advanced { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.font-symbol-group { border: 1px solid var(--panel-border); padding: 6px 10px; color: var(--text-disabled); }
+.font-symbol-group legend { color: var(--text-dim); padding: 0 4px; }
+.font-symbol-group label { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+
+.symbol-dialog-title { margin: -4px 0 10px; font-weight: 600; }
+.symbol-field { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.symbol-field > span:first-child { width: 78px; color: var(--text-dim); }
+.symbol-field input[type="text"], .symbol-field select { flex: 1; height: 21px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.symbol-field input[type="text"]:focus, .symbol-field select:focus { border-color: var(--focus); outline: 0; }
+.symbol-folder { color: var(--link); text-decoration: underline; }
+.symbol-grid { display: grid; grid-template-columns: repeat(3, 14px); grid-template-rows: repeat(3, 14px); gap: 2px; padding: 2px; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.symbol-grid button { width: 14px; height: 14px; padding: 0; background: var(--control); border: 1px solid var(--control-border); }
+.symbol-grid button[aria-pressed="true"] { background: var(--text); }
+.symbol-dialog .modal-buttons { margin-top: 14px; }
+
+.library-head { display: flex; align-items: center; gap: 4px; }
+.library-head .library-doc { flex: 1; }
+.library-preview { display: block; width: 100%; background: var(--library-preview-bg); }
+.prop-name { flex: 1; min-width: 0; height: 19px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.instance-header { gap: 8px; }
+.library-bar { display: flex; align-items: center; gap: 6px; }
+.library-bar .library-count { flex: 1; }
+.library-search { width: 90px; height: 19px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.library-columns { justify-content: flex-start; gap: 0; }
+.library-columns .library-col-name { flex: 1; }
+.library-list { overflow-y: auto; outline: 0; }
+.library-row { display: flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px; cursor: default; user-select: none; }
+.library-row:hover { background: var(--control); }
+.library-row.selected { background: var(--list-row-selected); box-shadow: inset 2px 0 0 var(--accent); }
+.library-row .library-icon { width: 16px; height: 16px; display: grid; place-items: center; }
+.library-row .library-icon svg { width: 16px; height: 16px; }
+.library-row input { flex: 1; min-width: 0; height: 17px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--accent); font: inherit; }
+.library-buttons { display: flex; gap: 4px; justify-content: flex-end; }
+.library-buttons button { width: 24px; height: 22px; display: grid; place-items: center; background: var(--control); border: 1px solid var(--control-border); color: var(--text); }
+.library-buttons button:disabled { color: var(--text-disabled); }
+.library-buttons button:not(:disabled):hover { background: var(--control-hover); }
+.library-menu { position: absolute; z-index: 900; min-width: 200px; padding: 3px 0; background: var(--popup-bg); border: 1px solid var(--control-border); box-shadow: 2px 4px 10px var(--shadow); font-size: 12px; }
+.library-menu button { display: block; width: 100%; padding: 3px 18px; text-align: left; color: var(--text); background: transparent; border: 0; }
+.library-menu button { position: relative; }
+.library-menu button.checked::before { content: "✓"; position: absolute; left: 6px; }
+.library-menu button:disabled { color: var(--text-disabled); }
+.library-menu button:not(:disabled):hover { background: var(--menu-hover); color: var(--menu-hover-text); }
+.library-menu hr { margin: 3px 0; border: 0; border-top: 1px solid var(--panel-border); }
+/* O submenu do menu do painel (View do History) abre ao lado do item. */
+.library-menu-sub { position: relative; }
+.library-menu-sub > .library-menu { left: 100%; top: -3px; }
+.library-menu button.has-sub::after { content: "▸"; position: absolute; right: 6px; }
+.panel-group { position: absolute; }
+.instance-types { display: flex; flex-direction: column; gap: 2px; }
+.instance-instance-of { color: var(--text-dim); }
+
+/* Library organizada: cinco colunas com rolagem horizontal, árvore de pastas, busca, arraste e as janelas novas. */
+.library-columns { display: block; padding: 0; overflow: hidden; }
+.library-columns-inner { display: flex; }
+.library-col { display: flex; align-items: center; justify-content: space-between; flex: none; height: 20px; padding: 0 6px; background: var(--list-header); color: var(--text-dim); border: 0; border-right: 1px solid var(--panel-border); font: inherit; text-align: left; cursor: default; }
+.library-col:hover { background: var(--control-hover); }
+.library-col.sorted { color: var(--text); }
+.library-sort-arrow { margin-left: 4px; font-size: 8px; }
+.library-list { overflow-x: hidden; overflow-y: auto; }
+.library-row { width: max-content; }
+.library-cell { display: flex; align-items: center; flex: none; min-width: 0; padding: 0 6px; overflow: hidden; white-space: nowrap; color: var(--text-dim); }
+.library-cell-name { gap: 3px; padding: 0 0 0 4px; color: var(--text); }
+.library-cell-name .library-name { overflow: hidden; text-overflow: ellipsis; }
+.library-triangle { display: grid; place-items: center; flex: none; width: 12px; height: 16px; color: var(--text-dim); }
+.library-triangle svg { width: 10px; height: 10px; }
+.library-row.drop-target { background: var(--selection); color: var(--text-on-accent); }
+.library-row.drop-target .library-cell { color: var(--text-on-accent); }
+.library-drag-ghost { position: fixed; z-index: 950; padding: 1px 6px; background: var(--control); border: 1px solid var(--control-border); color: var(--text); pointer-events: none; white-space: nowrap; }
+.library-preview-na { display: grid; place-items: center; height: 110px; background: var(--library-preview-bg); color: var(--text-disabled); }
+.library-search-box { position: relative; display: flex; align-items: center; }
+.library-search-clear { position: absolute; right: 2px; width: 14px; height: 14px; padding: 0; background: transparent; border: 0; color: var(--text-dim); line-height: 1; }
+.library-foot { display: flex; align-items: center; gap: 4px; }
+.library-hscroll { flex: 1; min-width: 0; height: 16px; overflow-x: auto; overflow-y: hidden; }
+.symbol-radio { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.symbol-field .symbol-radio { margin-bottom: 0; }
+.symbol-field .symbol-radio span { width: auto; color: var(--text); }
+.symbol-field input[type="text"]:disabled { color: var(--text-disabled); }
+.symbol-tree { display: flex; flex-direction: column; height: 110px; margin-bottom: 4px; overflow-y: auto; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.symbol-tree.disabled { color: var(--text-disabled); }
+.symbol-tree-item { padding: 2px 6px; text-align: left; color: var(--text); background: transparent; border: 0; font: inherit; }
+.symbol-tree-item:disabled { color: var(--text-disabled); }
+.symbol-tree-item.selected { background: var(--selection); color: var(--text-on-accent); }
+
+/* Gradientes: a amostra com gradiente fica sobre a mesma grade de alfa das cores; o gradiente vem em --chip-paint (cor do documento). */
+.chip.gradient,
+.mixer-preview.gradient,
+.swatch-cell.swatch-gradient {
+  background-color: var(--alpha-grid-cell);
+  background-image:
+    var(--chip-paint),
+    repeating-linear-gradient(to right, var(--alpha-grid-line) 0 1px, transparent 1px 5px),
+    repeating-linear-gradient(to bottom, var(--alpha-grid-line) 0 1px, transparent 1px 5px);
+}
+.mixer-preview.gradient { background-color: var(--alpha-preview-cell); }
+.swatch-gradient-row { display: grid; grid-template-columns: repeat(7, 26px); grid-auto-rows: 27px; gap: 0; width: 183px; margin: -1px 0 0 -1px; }
+.swatch-gradient-row .swatch-cell { width: 27px; height: 27px; }
+.mixer-gradient { position: absolute; left: 3px; top: 176px; width: 200px; display: flex; flex-direction: column; gap: 4px; }
+.mixer-gradient-options { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mixer-gradient-options label { display: flex; align-items: center; gap: 4px; }
+.mixer-gradient-options select { background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; height: 19px; }
+.gradient-editor { position: relative; user-select: none; touch-action: none; }
+.gradient-bar {
+  border: 1px solid var(--gradient-bar-border); box-sizing: content-box; margin-left: -1px;
+  background-color: var(--alpha-preview-cell);
+  background-image:
+    repeating-linear-gradient(to right, var(--alpha-preview-line) 0 1px, transparent 1px 5px),
+    repeating-linear-gradient(to bottom, var(--alpha-preview-line) 0 1px, transparent 1px 5px);
+}
+.gradient-bar canvas { display: block; }
+.gradient-strip { position: relative; height: 14px; cursor: default; }
+.gradient-stop { position: absolute; top: 1px; width: 9px; height: 12px; }
+.gradient-stop::before {
+  content: ''; position: absolute; left: 0; top: 0; border-left: 4.5px solid transparent; border-right: 4.5px solid transparent;
+  border-bottom: 4px solid var(--gradient-stop-edge);
+}
+.gradient-stop-color { position: absolute; left: 0; top: 4px; width: 9px; height: 8px; border: 1px solid var(--gradient-stop-edge); box-sizing: border-box; }
+.gradient-stop.selected::before { border-bottom-color: var(--gradient-stop-selected); }
+.gradient-stop.selected .gradient-stop-color { border-color: var(--gradient-stop-selected); }
+
+/* ---------- Edição de símbolo ---------- */
+.edit-bar-menu-anchor { position: relative; display: flex; }
+.edit-bar-menu { position: absolute; top: 100%; right: 0; z-index: 100; min-width: 160px; padding: 3px 0; background: var(--popup-bg); border: 1px solid var(--control-border); box-shadow: 2px 4px 10px var(--shadow); }
+.edit-bar-menu-item { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 12px 3px 6px; text-align: left; font-size: 12px; white-space: nowrap; color: var(--text); }
+.edit-bar-menu-item:hover { background: var(--menu-hover); color: var(--menu-hover-text); }
+.edit-bar-menu-item:disabled { color: var(--text-disabled); }
+.edit-bar-menu-item:disabled:hover { background: transparent; color: var(--text-disabled); }
+.edit-bar-menu-check { display: inline-block; width: 12px; }
+.edit-bar-menu-icon { display: inline-flex; }
+.edit-bar-menu-empty { padding: 3px 12px; color: var(--text-disabled); }
+.swap-dialog { width: 380px; }
+.swap-body { display: flex; gap: 8px; margin-bottom: 4px; }
+.swap-list { display: flex; flex-direction: column; flex: 1; height: 130px; overflow-y: auto; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.swap-item { display: flex; align-items: center; gap: 6px; padding: 2px 6px; text-align: left; color: var(--text); background: transparent; border: 0; font: inherit; }
+.swap-item.selected { background: var(--selection); color: var(--text-on-accent); }
+.swap-name { flex: 1; }
+.swap-preview { width: 130px; flex: none; }
+
+/* Lista Style do Properties e janela Stroke Style. Amostras na cor do texto; a prévia sobre o fundo claro da Library. */
+.style-list { position: relative; }
+.style-list-button { display: flex; align-items: center; gap: 4px; height: 19px; min-width: 112px; padding: 0 4px; background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.style-list-button:disabled { color: var(--text-disabled); }
+.style-list-menu { position: absolute; z-index: 50; left: 0; top: 18px; margin: 0; padding: 2px 0; list-style: none; min-width: 120px; background: var(--popup-bg); border: 1px solid var(--control-border); box-shadow: 2px 4px 10px var(--shadow); }
+.style-list-item { display: flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; color: var(--text); }
+.style-list-item:hover:not(.disabled) { background: var(--selection); color: var(--text-on-accent); }
+.style-list-item.current { background: var(--control-hover); }
+.style-list-item.disabled { color: var(--text-disabled); }
+.style-sample { display: inline-grid; place-items: center; width: 64px; height: 13px; color: var(--text); }
+.style-sample svg { width: 16px; height: 13px; }
+.stroke-dialog { width: 440px; }
+.stroke-dialog-body { display: flex; gap: 14px; }
+.stroke-dialog-fields { display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.stroke-dialog-side { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; }
+.stroke-field { display: flex; align-items: center; gap: 6px; }
+.stroke-field > span:first-child { width: 86px; color: var(--text-dim); }
+.stroke-field input[type="text"], .stroke-field select { width: 56px; height: 21px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.stroke-field select { width: 90px; }
+.stroke-field input[type="text"]:focus, .stroke-field select:focus { border-color: var(--focus); outline: 0; }
+.stroke-unit { color: var(--text-dim); }
+.stroke-preview { width: 150px; height: 64px; background: var(--library-preview-bg); border: 1px solid var(--control-border); }
+.stroke-dialog-buttons { flex-direction: column; align-items: stretch; }
+
+/* Advanced Smooth e Advanced Straighten: fundo sem escurecer (o palco mostra o Preview), campos de 42 px com a seta do slider e a pista de 213 px. */
+.adv-backdrop { background: transparent; place-items: start center; padding-top: 140px; }
+.adv-dialog { width: 323px; }
+.adv-straighten { width: 321px; }
+.adv-grid { position: relative; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px 8px; }
+.adv-cell { position: relative; display: flex; align-items: center; gap: 4px; grid-column: 2; justify-self: end; }
+.adv-field { width: 42px; height: 21px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.adv-field:focus { border-color: var(--focus); outline: 0; }
+.adv-arrow { width: 12px; height: 21px; display: grid; place-items: center; padding: 0; background: var(--control); border: 1px solid var(--control-border); }
+.adv-arrow span { width: 0; height: 0; border-left: 3px solid transparent; border-right: 3px solid transparent; border-top: 4px solid var(--text); }
+.adv-slider { position: absolute; z-index: 2; right: -2px; bottom: 0; width: 18px; background: var(--field-sunken); border: 1px solid var(--control-border); box-shadow: 2px 4px 10px var(--shadow); }
+.adv-slider-thumb { position: absolute; left: 1px; right: 1px; height: 6px; margin-bottom: -3px; background: var(--text); }
+.adv-check { display: flex; align-items: center; gap: 6px; }
+.adv-label { text-align: right; color: var(--text); }
+.adv-below-check, .adv-above-check { grid-column: 1; grid-row: auto; justify-content: flex-end; }
+.adv-below-field { grid-row: 1; }
+.adv-above-field { grid-row: 2; }
+.adv-below-check { grid-row: 1; }
+.adv-above-check { grid-row: 2; }
+.adv-strength-field { grid-row: 3; }
+.adv-strength-label { grid-column: 1; grid-row: 3; }
+.adv-preview { grid-column: 1; grid-row: 4; justify-content: flex-start; }
+.adv-buttons { grid-column: 2; grid-row: 4; display: flex; gap: 8px; justify-content: flex-end; }
+.adv-grid-straighten .adv-strength-label { grid-row: 1; }
+.adv-grid-straighten .adv-strength-field { grid-row: 1; }
+.adv-grid-straighten .adv-preview { grid-row: 2; }
+.adv-grid-straighten .adv-buttons { grid-row: 2; }
+.adv-grid .modal-button { min-width: 60px; }
+/* Optimize Curves: rótulo e campo em cima, Show totals message no meio, Preview à esquerda e OK ao lado do Cancel embaixo. */
+.optimize-dialog { width: 322px; }
+.opt-grid .opt-label { grid-column: 1; grid-row: 1; }
+.opt-grid .opt-field-cell { grid-column: 2; grid-row: 1; }
+.opt-grid .opt-totals { grid-column: 1 / span 2; grid-row: 2; justify-content: center; padding-left: 36px; }
+.opt-grid .opt-preview { grid-column: 1; grid-row: 3; justify-content: flex-start; }
+.opt-grid .opt-buttons { grid-column: 2; grid-row: 3; flex-direction: row-reverse; }
+/* A mensagem de totais do Optimize tem três parágrafos: a quebra de linha do texto vale. */
+.modal-text-lines { white-space: pre-line; }
+/* Export Image: as janelas Export PNG e Export JPEG. */
+.exp-dialog { width: 360px; }
+.exp-grid { display: grid; grid-template-columns: 84px 1fr; align-items: center; gap: 8px 8px; }
+.exp-label { text-align: right; }
+.exp-row { display: flex; align-items: center; gap: 8px; }
+.exp-inline { display: flex; align-items: center; gap: 6px; }
+.exp-field { width: 64px; height: 21px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.exp-field:focus { border-color: var(--focus); outline: 0; }
+.exp-select { height: 21px; max-width: 100%; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.exp-checks { display: flex; flex-direction: column; gap: 4px; }
+.exp-check { display: flex; align-items: center; gap: 6px; }
+/* Export GIF: Interlace e Transparent em cima, Smooth e Dither solid colors embaixo; legenda do Animation. */
+.exp-checks-gif { display: grid; grid-template-columns: auto auto; justify-content: start; gap: 4px 16px; }
+.exp-note { color: var(--text-dim); }
+.exp-buttons { margin-top: 14px; }
+/* Export MP4/WebM Video: rótulos em cima dos campos, "X" entre eles, OK e Cancel empilhados à direita; a janela de progresso com a barra e o Cancel. */
+.exp-video { width: 400px; }
+.exp-video-body { display: flex; gap: 16px; align-items: flex-start; }
+.exp-video-main { display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.exp-video-dims { display: flex; align-items: flex-end; gap: 8px; }
+.exp-video-col { display: flex; flex-direction: column; gap: 3px; }
+.exp-video-x, .exp-video-unit { padding-bottom: 3px; }
+.exp-video-quality { display: flex; align-items: center; gap: 8px; }
+.exp-video-buttons { display: flex; flex-direction: column; gap: 8px; }
+.exp-progress { width: 320px; }
+.exp-progress-row { display: flex; align-items: center; gap: 12px; }
+.exp-progress-track { flex: 1; height: 16px; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.exp-progress-fill { height: 100%; background: var(--accent); }
+
+/* Color Effect do Properties de uma instância: altura fixa (com None sobra espaço, como no original), slider curto e os textos clicáveis do Advanced. */
+.cfx-section { min-height: 124px; }
+.cfx-row { gap: 4px; }
+.cfx-slider { width: 76px; }
+.cfx-row .prop-number { width: 34px; }
+.cfx-edit { width: 38px; }
+.prop-unit { color: var(--text-dim); }
+.cfx-advanced-row .cfx-scrub { min-width: 22px; text-align: right; cursor: ew-resize; user-select: none; touch-action: none; }
+.cfx-advanced-row .cfx-mult { width: 30px; text-align: right; }
+/* Opções do Classic Tween: o botão Edit..., o campo das voltas e as caixas em duas colunas. */
+.tween-edit { display: inline-flex; margin-left: auto; margin-right: 8px; padding: 1px 3px; background: var(--control); border: 1px solid var(--control-border); color: var(--text); }
+.tween-edit:hover { background: var(--control-hover); }
+.tween-times { width: 34px; }
+.tween-checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 6px; padding: 4px 0 6px 12px; }
+/* A janela Custom Ease In / Ease Out: o gráfico à esquerda, Property, Use one setting, OK, Cancel e Reset à direita. */
+.custom-ease-dialog { width: 555px; max-width: 95vw; }
+.custom-ease-title { margin: 0 0 10px; font-size: 12px; color: var(--text); }
+.custom-ease-body { display: flex; gap: 14px; }
+.custom-ease-plot { display: flex; flex-direction: column; gap: 6px; }
+.ease-graph { display: block; touch-action: none; user-select: none; cursor: crosshair; }
+.ease-plot-bg { fill: var(--ease-plot-bg); }
+.ease-grid { stroke: var(--ease-grid); stroke-width: 1; }
+.ease-label { fill: var(--ease-label); font-size: 9px; }
+.ease-curve { fill: none; stroke: var(--ease-curve); stroke-width: 1.5; }
+.ease-point { fill: var(--ease-plot-bg); stroke: var(--ease-point); stroke-width: 1; }
+.ease-point.selected { fill: var(--ease-point); stroke: var(--ease-point-edge); }
+.ease-handle { fill: var(--ease-plot-bg); stroke: var(--ease-handle); stroke-width: 1; }
+.ease-handle-line { stroke: var(--ease-handle); stroke-width: 1; stroke-dasharray: 2 2; }
+.custom-ease-footer { display: flex; align-items: center; gap: 6px; }
+.custom-ease-play { width: 22px; height: 20px; padding: 0; background: var(--control); border: 1px solid var(--control-border); color: var(--text-disabled); font-size: 9px; }
+.custom-ease-readout { color: var(--text-dim); font-size: 11px; min-width: 130px; }
+.custom-ease-side { display: flex; flex-direction: column; gap: 10px; flex: 1; font-size: 12px; }
+.custom-ease-field { display: flex; flex-direction: column; gap: 3px; color: var(--text-dim); }
+.custom-ease-field select { height: 20px; background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.custom-ease-buttons { display: flex; flex-direction: column; gap: 6px; margin-top: auto; }
+/* Ease do Shape Tween: o número arrastável e o ícone de aviso do tween quebrado. */
+.tween-ease { min-width: 22px; cursor: ew-resize; user-select: none; touch-action: none; }
+.tween-warning { display: inline-flex; margin-left: 4px; }
+
+/* Library: posições absolutas dentro do palette de 278x545, tiradas do medida do original. */
+.library { position: relative; display: block; width: 278px; height: 100%; min-height: 200px; gap: 0; }
+.library .library-head { display: contents; }
+.library .library-doc { position: absolute; left: 5px; top: 5px; width: 214px; height: 17px; padding: 0 0 0 3px; display: flex; align-items: center; background: var(--field); border: 1px solid var(--control-border); }
+.library-doc-arrow { position: absolute; left: 200px; top: 5px; color: var(--text-dim); }
+.library-pin, .library-new-panel { position: absolute; top: 9px; width: 14px; height: 11px; display: grid; place-items: center; padding: 0; color: var(--text-dim); }
+.library-pin { left: 228px; }
+.library-new-panel { left: 255px; }
+/* O cabeçalho do New library panel e da Library externa (painel de 208 px). */
+.library-extra .library-doc { width: 146px; }
+.library-extra .library-doc-arrow { left: 132px; }
+.library-extra .library-pin { left: 160px; }
+.library-extra .library-new-panel { left: 186px; }
+.library-pin.pressed { background: var(--control); }
+.library-doc { cursor: default; }
+.library .library-preview { position: absolute; left: 0; top: 26px; width: 278px; height: 36px; border: 0; }
+.library .library-preview-na { display: grid; place-items: center; height: 36px; }
+.library-split { position: absolute; left: 0; top: 62px; width: 278px; height: 6px; background: var(--panel-header); }
+.library .library-bar { display: contents; }
+.library .library-count { position: absolute; left: 7px; top: 71px; height: 12px; line-height: 12px; font: 10px/12px var(--font-small); color: var(--text-dim); }
+.library .library-search-box { position: absolute; left: 108px; top: 69px; width: 169px; height: 17px; display: block; background: var(--field-sunken); border: 1px solid var(--control-border); color: var(--text-dim); }
+.library-search-box > svg { position: absolute; left: 4px; top: 2px; width: 12px; height: 12px; }
+.library .library-search { position: absolute; left: 20px; top: 0; width: 130px; height: 15px; padding: 0 2px; border: 0; background: transparent; }
+.library .library-search-clear { right: 2px; top: 1px; }
+.library-listbox { position: absolute; left: 0; top: 89px; bottom: 0; width: 278px; background: var(--bg); }
+.library .library-columns { position: absolute; left: 1px; top: 1px; width: 276px; height: 18px; }
+.library .library-columns-inner { position: relative; height: 18px; }
+.library .library-col { height: 18px; padding: 0 3px 0 4px; font: 10px var(--font-small); border-right: 0; }
+.library-sort-arrow { width: 12px; height: 5px; margin: 0; background: currentColor; clip-path: polygon(0 100%, 50% 0, 100% 100%); }
+.library-sort-arrow.desc { clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.library-header-sep { position: absolute; left: 230px; top: 4px; width: 1px; height: 11px; background: var(--text-disabled); }
+.library .library-list { position: absolute; left: 1px; top: 20px; width: 276px; bottom: 13px; min-height: 0; overflow: hidden auto; }
+/* A linha tem a largura visível da lista (as colunas que passam dela aparecem pela rolagem horizontal): o centro da linha fica sempre à vista. */
+.library .library-row { width: 100%; height: 18px; padding: 0; gap: 0; }
+.library .library-cell-name { gap: 4px; }
+.library .library-name, .library .library-cell { font: 11px var(--font-panel); }
+.library-foot { position: absolute; left: 0; bottom: 1px; width: 100%; height: 11px; display: block; gap: 0; }
+.library-buttons { display: contents; }
+.library-buttons button { position: absolute; padding: 0; width: auto; height: auto; background: none; border: 0; color: var(--text-dim); }
+.library-buttons button[data-layout="library.newSymbol"] { left: 3px; top: 0; width: 10px; height: 11px; }
+.library-buttons button[data-layout="library.newFolder"] { left: 20px; top: 2px; width: 10px; height: 8px; }
+.library-buttons button[data-layout="library.properties"] { left: 35px; top: 1px; width: 10px; height: 9px; }
+.library-buttons button[data-layout="library.delete"] { left: 50px; top: 0; width: 9px; height: 11px; }
+.library .library-hscroll { position: absolute; left: 63px; top: 0; width: 214px; height: 11px; flex: none; overflow: scroll hidden; background: var(--scroll-track); }
+.library-list::-webkit-scrollbar { width: 11px; background: var(--scroll-track); }
+.library-list::-webkit-scrollbar-thumb, .library-hscroll::-webkit-scrollbar-thumb { background: var(--scroll-thumb); }
+.library-hscroll::-webkit-scrollbar { height: 11px; background: var(--scroll-track); }
+
+/* Properties do documento: posições absolutas dentro do palette de 278x545; a faixa de seção, os rótulos à direita e as linhas de 1 px do original. */
+.prop-target-icon[data-layout="props.doc.icon"] { position: absolute; left: 19px; top: 13px; width: 36px; height: 36px; }
+.prop-target:has(> .prop-target-icon[data-layout]) { display: contents; }
+.doc-text { position: absolute; line-height: 13px; white-space: nowrap; color: var(--text); }
+.doc-text.dim { color: var(--text-dim); }
+.doc-text.link { color: var(--link); text-decoration: underline dotted; }
+.doc-sep { position: absolute; left: 0; width: 278px; height: 1px; background: var(--panel-border); }
+.doc-section { position: absolute; left: 0; width: 278px; height: 17px; background: var(--section-header); }
+.doc-triangle { position: absolute; left: 4px; top: 7px; color: var(--text-dim); }
+.doc-section-label { position: absolute; left: 20px; top: 2px; line-height: 12px; font: 700 9px/12px var(--font-section); color: var(--text-dim); }
+.doc-field { position: absolute; width: 148px; height: 18px; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.doc-class-edit { position: absolute; left: 1px; top: 0; width: 144px; height: 15px; padding: 0 2px; background: transparent; border: 0; color: var(--text-disabled); }
+.doc-field-class { width: calc(100% - 130px); }
+.doc-class-button { position: absolute; right: 34px; top: 146px; width: 15px; height: 15px; padding: 0; background: var(--control); border: 1px solid var(--control-border); }
+.doc-edit { position: absolute; right: 31px; width: 48px; height: 18px; background: var(--control); border: 1px solid var(--control-border); }
+.doc-edit:disabled { color: var(--text-disabled); }
+.stage-chip[data-layout="props.stage.color"] { position: absolute; left: 73px; top: 311px; width: 30px; height: 15px; }
+
+/* Filters e Display das instâncias: a lista Property/Value, os seis botões, os menus, o gradiente do filtro e as janelas dos Presets. */
+.filters-section { display: flex; flex-direction: column; gap: 2px; }
+.filters-head { border-bottom: 1px solid var(--panel-border); }
+.filters-list { height: 150px; overflow-y: auto; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.filter-group { position: relative; }
+.filter-group.drop-before::before, .filter-group.drop-after::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; background: var(--layer-drop); z-index: 2; pointer-events: none; }
+.filter-group.drop-before::before { top: 0; }
+.filter-group.drop-after::after { bottom: 0; }
+.filter-row { display: flex; align-items: center; gap: 4px; height: 20px; padding: 0 4px; cursor: default; user-select: none; }
+.filter-row.selected { background: var(--selection); color: var(--text-on-accent); }
+.filter-row.off .filter-name { font-style: italic; color: var(--text-dim); }
+.filter-toggle { display: inline-flex; width: 14px; cursor: pointer; }
+.filter-off-mark { display: inline-flex; margin-left: auto; color: var(--layer-hidden); }
+.filter-field-row { display: flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 4px 0 22px; }
+.filter-label { width: 86px; flex: none; }
+.filter-scrub { min-width: 30px; cursor: ew-resize; }
+.prop-edit.filter-edit { width: 44px; }
+.filter-lock { display: inline-flex; margin-left: auto; padding: 0; background: transparent; border: 0; color: var(--text-dim); }
+.filter-lock[aria-pressed="true"] { color: var(--text); }
+.filters-buttons { display: flex; align-items: center; gap: 3px; padding: 3px 0; }
+.filter-menu-host { position: relative; }
+.filter-button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 22px; padding: 0; background: var(--control); color: var(--text); border: 1px solid var(--control-border); border-radius: 2px; }
+.filter-button:hover:not(:disabled) { background: var(--control-hover); }
+.filter-button:disabled { color: var(--text-disabled); }
+.filter-menu { top: auto; bottom: 24px; min-width: 150px; }
+.filter-menu-separator { height: 1px; margin: 2px 0; background: var(--panel-border); }
+.filter-gradient { position: relative; }
+.filter-gradient-bar { width: 96px; height: 14px; padding: 0; border: 1px solid var(--swatch-border); }
+.filter-gradient-popup { position: absolute; z-index: 60; left: 0; bottom: 18px; padding: 6px; background: var(--popup-bg); border: 1px solid var(--control-border); box-shadow: 2px 4px 10px var(--shadow); }
+.preset-dialog { width: 300px; }
+.modal-title { margin: 0 0 10px; font-weight: 600; }
+/* Help > About Flush: o logo, o nome e a versão centrados. */
+.about-modal { display: flex; flex-direction: column; align-items: center; text-align: center; width: 300px; }
+.about-modal .modal-title { margin: 12px 0 6px; font-size: 14px; }
+.about-modal .modal-text { margin: 0 0 4px; }
+.about-modal .about-version { color: var(--text-dim); }
+.about-modal .about-copyright { margin-top: 10px; }
+.about-modal .about-copyright, .about-modal .about-license { color: var(--text-dim); }
+.about-modal .modal-buttons { margin-top: 12px; }
+.preset-list { margin: 0 0 10px; padding: 0; list-style: none; height: 140px; overflow-y: auto; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.preset-item { padding: 2px 6px; cursor: default; user-select: none; }
+.preset-item.selected { background: var(--selection); color: var(--text-on-accent); }
+.preset-dialog .modal-button:disabled { color: var(--text-disabled); }
+
+/* Publish Settings: abas Formats, o original e HTML; só tokens de :root. */
+.pub-dialog { width: 426px; max-height: 92vh; overflow: auto; }
+.pub-profile { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.pub-profile .exp-select { min-width: 120px; }
+.pub-profile-button { min-width: 22px; padding: 0 4px; }
+.pub-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--panel-border); }
+.pub-tab { padding: 3px 12px; background: var(--control); color: var(--text); border: 1px solid var(--control-border); border-bottom: 0; font: inherit; cursor: default; }
+.pub-tab.active { background: var(--dialog-page); }
+.pub-page { padding: 10px 6px; min-height: 360px; }
+.pub-grid { grid-template-columns: 150px 1fr; }
+.pub-formats { display: grid; grid-template-columns: 190px 1fr; align-items: center; gap: 6px 8px; }
+.pub-section { color: var(--text-dim); }
+.pub-name { width: 150px; }
+.pub-off { color: var(--text-disabled); }
+.pub-dim { color: var(--text-dim); }
+
+/* Preview de bitmap e som na Library e janelas de propriedades da mídia (só leitura). */
+.library-media-preview { position: relative; display: block; }
+.library-media-preview canvas { display: block; width: 100%; background: var(--library-preview-bg); }
+.library-media-buttons { position: absolute; left: 2px; bottom: 2px; display: flex; gap: 2px; }
+.library-media-buttons button { width: 16px; height: 16px; padding: 0; line-height: 1; font-size: 9px; background: var(--panel-bg); color: var(--text); border: 1px solid var(--control-border); }
+.media-dialog .media-body { display: flex; gap: 12px; padding: 8px 12px; }
+.media-dialog .media-preview { width: 216px; background: var(--library-preview-bg); border: 1px solid var(--control-border); }
+.media-dialog .media-fields { display: flex; flex-direction: column; gap: 4px; min-width: 220px; }
+.media-dialog .media-path, .media-dialog .media-date, .media-dialog .media-info { color: var(--text-disabled); font-size: 11px; }
+.media-dialog .media-check { display: flex; align-items: center; gap: 4px; }
+/* As janelas editáveis: preview a 100% no canto, o campo da Quality, o que está desabilitado e a linha de compressão de baixo. */
+.media-dialog .media-preview-canvas { display: block; width: 214px; height: 148px; }
+.media-dialog .media-name { background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; padding: 2px 4px; }
+.media-dialog .media-quality .prop-row { padding-left: 0; }
+.media-dialog .media-quality .prop-label { width: 48px; }
+.media-dialog .media-custom { padding-left: 54px; }
+.media-dialog .media-quality-field { width: 38px; background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; padding: 1px 3px; }
+.media-dialog .media-quality-field:disabled, .media-dialog .media-dim, .media-dialog input:disabled + * { color: var(--text-disabled); }
+.media-dialog .media-deblock { padding-left: 54px; }
+.media-dialog .media-deblock input:disabled { opacity: 0.5; }
+.media-dialog .media-line { margin-top: 6px; min-height: 28px; max-width: 250px; color: var(--text); font-size: 11px; }
+.media-dialog .modal-button:disabled { color: var(--text-disabled); }
+
+/* Document Properties: o seletor do fundo, os cabeçalhos que recolhem, o texto clicável do fps e a janela (474 × 266, controles nas posições). */
+.picker-right { margin-left: auto; }
+.doc-section.clickable { cursor: default; }
+.doc-triangle.collapsed { transform: rotate(-90deg); }
+.hot-text { cursor: ew-resize; user-select: none; touch-action: none; }
+.timeline-status.hot-text { cursor: ew-resize; }
+input.hot-text-edit { width: 46px; height: 15px; padding: 0 2px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--accent); font: inherit; line-height: 13px; outline: 0; text-decoration: none; user-select: text; }
+.timeline-status.hot-text-edit { top: -2px; height: 13px; line-height: 11px; }
+.docprops-dialog { width: 474px; max-width: 94vw; padding: 0; }
+.docprops-title { margin: 0; padding: 6px 10px; font-weight: 600; background: var(--dialog-title); border-bottom: 1px solid var(--panel-border); }
+.docprops-client { position: relative; height: 266px; }
+.dp-label, .dp-text, .dp-radio, .dp-check, .dp-edit, .dp-select, .dp-color, .dp-button { position: absolute; }
+.dp-label { left: 0; width: 103px; text-align: right; line-height: 13px; white-space: nowrap; }
+.dp-text { line-height: 13px; white-space: nowrap; color: var(--text-dim); }
+.dp-radio, .dp-check { display: flex; align-items: center; gap: 4px; height: 16px; white-space: nowrap; }
+.dp-radio.disabled, .dp-check.disabled { color: var(--text-disabled); }
+.dp-radio input, .dp-check input { margin: 0; }
+.dp-edit { height: 20px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.dp-edit:focus { border-color: var(--focus); outline: 0; }
+.dp-select { height: 21px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.dp-color { display: flex; align-items: center; gap: 3px; width: 44px; height: 22px; padding: 2px; background: var(--control); border: 1px solid var(--control-border); }
+.dp-color-swatch { flex: 1; height: 100%; border: 1px solid var(--control-border); }
+.dp-color-arrow { width: 0; height: 0; border-left: 3px solid transparent; border-right: 3px solid transparent; border-top: 4px solid var(--text); }
+.dp-button { height: 23px; padding: 0; text-align: center; }
+/* A janela Guides (Edit Guides): os mesmos controles posicionados do Document Properties, numa janela de 341 px. */
+.guides-dialog { width: 341px; }
+.guides-client { position: relative; height: 160px; }
+
+/* As janelas Edit Grid e Edit Snapping (mesma moldura da Edit Guides; as medidas vêm). */
+.grid-dialog, .snapping-dialog { width: 341px; }
+.grid-client { position: relative; height: 180px; }
+.grid-glyph { width: 16px; text-align: center; color: var(--text); }
+.snapping-client { position: relative; height: 135px; }
+.snapping-client.advanced { height: 365px; }
+.snapping-advanced { position: absolute; left: 8px; top: 128px; width: 320px; height: 230px; margin: 0; padding: 0; border: 1px solid var(--panel-border); }
+.snapping-advanced legend { margin-left: 8px; padding: 0 3px; color: var(--text); }
+
+/* A janela Customize Tools Panel (Edit > Customize Tools Panel.): controles em posição absoluta numa área de 510 x 284; só tokens de:root. */
+.ctp-dialog { width: 510px; }
+.ctp-client { position: relative; height: 284px; }
+.ctp-picture, .ctp-list, .ctp-label { position: absolute; }
+.ctp-picture { outline: 0; }
+.ctp-cell { position: absolute; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; box-sizing: border-box; border: 1px solid transparent; background: var(--control); color: var(--text); }
+.ctp-cell[aria-selected="true"] { border-color: var(--ctp-slot-selected); }
+.ctp-label { line-height: 13px; white-space: nowrap; }
+.ctp-list { box-sizing: border-box; overflow-y: auto; background: var(--field-sunken); border: 1px solid var(--control-border); outline: 0; }
+.ctp-list:focus { border-color: var(--focus); }
+.ctp-item { display: flex; align-items: center; gap: 4px; height: 18px; padding: 0 3px; white-space: nowrap; cursor: default; }
+.ctp-item[aria-selected="true"] { background: var(--selection); color: var(--text-on-accent); }
+.ctp-item-icon { display: flex; flex: none; width: 16px; height: 16px; }
+.ctp-item-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* A janela Preferences (Edit > Preferences...): a lista Category à esquerda, a página à direita; só tokens de :root. */
+.prefs-dialog { width: 545px; max-width: 96vw; padding: 0; }
+/* A caixa do topo ocupa 30 px; o client desce o mesmo tanto e a janela continua com a altura de sempre. */
+.prefs-enable { display: flex; align-items: center; gap: 4px; height: 30px; padding: 0 10px; box-sizing: border-box; line-height: 13px; }
+.prefs-enable input { margin: 0; flex: none; }
+.prefs-client { display: flex; gap: 10px; height: 530px; max-height: calc(100vh - 170px); padding: 10px; }
+/* A linha Theme no topo da página Flush: a mesma coluna de legenda das pastas. */
+.prefs-theme-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); column-gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--panel-border); }
+/* A legenda "Interface scale:" não cabe nos 52 px da coluna do Theme. */
+.prefs-scale-row { grid-template-columns: 92px minmax(0, 1fr); }
+.prefs-hide-row { padding: 6px 0; border-bottom: 1px solid var(--panel-border); }
+.prefs-folder-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); column-gap: 8px; align-items: start; padding: 6px 0; border-bottom: 1px solid var(--panel-border); }
+.prefs-folder-label { text-align: right; line-height: 18px; }
+.prefs-folder-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.prefs-radio { display: flex; align-items: center; gap: 4px; min-height: 18px; line-height: 13px; }
+.prefs-radio input { margin: 0; flex: none; }
+.prefs-folder-path { display: flex; align-items: center; gap: 6px; }
+.prefs-folder-path .prefs-edit { flex: 1; min-width: 0; width: auto; }
+.prefs-mcp { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--panel-border); }
+.prefs-mcp-title { margin: 0; color: var(--text-dim); }
+.prefs-mcp-row { display: flex; align-items: center; gap: 6px; min-height: 20px; }
+.prefs-mcp-row .prefs-edit { width: 64px; }
+.prefs-mcp-status { min-height: 16px; line-height: 16px; color: var(--text-dim); }
+.prefs-mcp-status.listening { color: var(--mcp-status-ok); }
+.prefs-mcp-status.error { color: var(--mcp-status-error); }
+.prefs-categories-box { flex: none; width: 150px; display: flex; flex-direction: column; }
+.prefs-categories-title { margin: 0 0 4px; color: var(--text-dim); }
+.prefs-categories { flex: 1; margin: 0; padding: 0; list-style: none; background: var(--field-sunken); border: 1px solid var(--control-border); overflow-y: auto; }
+.prefs-categories li { height: 18px; padding: 2px 6px; line-height: 14px; white-space: nowrap; cursor: default; }
+.prefs-categories li.selected { background: var(--selection); color: var(--text-on-accent); }
+.prefs-page { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.prefs-page-title { margin: 0 0 6px; padding-bottom: 4px; font-weight: 600; border-bottom: 1px solid var(--panel-border); }
+.prefs-controls { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-right: 4px; }
+.prefs-row { display: grid; grid-template-columns: 112px minmax(0, 1fr); column-gap: 8px; align-items: center; min-height: 22px; }
+.prefs-caption { text-align: right; line-height: 13px; }
+.prefs-caption.disabled, .prefs-suffix.disabled { color: var(--text-disabled); }
+.prefs-cell { min-width: 0; }
+.prefs-text { margin: 4px 0 8px; line-height: 14px; color: var(--text-dim); }
+.prefs-check { display: flex; align-items: center; gap: 4px; min-height: 18px; line-height: 13px; }
+.prefs-check.disabled { color: var(--text-disabled); }
+.prefs-check input { margin: 0; flex: none; }
+.prefs-line { display: inline-flex; align-items: center; gap: 6px; }
+.prefs-suffix { color: var(--text-dim); white-space: nowrap; }
+.prefs-edit { width: 52px; height: 20px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.prefs-edit:focus { border-color: var(--focus); outline: 0; }
+.prefs-edit:disabled { color: var(--text-disabled); }
+.prefs-select { min-width: 126px; height: 21px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.prefs-select:disabled { color: var(--text-disabled); }
+.prefs-slider { width: 120px; }
+.prefs-swatch { position: static; flex: none; }
+.prefs-swatch:disabled { opacity: 0.6; }
+.prefs-push { min-width: 150px; }
+.prefs-grid { display: inline-grid; grid-template-columns: repeat(3, 8px); gap: 1px; padding: 2px; border: 1px solid var(--control-border); opacity: 0.6; }
+.prefs-grid-cell { width: 8px; height: 8px; background: var(--control); }
+.prefs-grid-cell.on { background: var(--text-dim); }
+.prefs-buttons { display: flex; align-items: center; gap: 8px; padding: 0 10px 10px; }
+.prefs-spacer { flex: 1; }
+
+/* Painel Transform e janela Scale and Rotate: só tokens existentes. */
+.lp-edit { position: absolute; width: 52px; height: 17px; padding: 0 3px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--accent); font: inherit; z-index: 1; }
+.lp-spot.off { color: var(--text-disabled); border-color: var(--text-disabled); }
+.lp-spot.toggled { background: var(--control-active); box-shadow: inset 0 0 0 1px var(--panel-border); }
+.lp-spot:disabled { pointer-events: none; }
+.sr-dialog { width: 290px; }
+.sr-grid { display: grid; grid-template-columns: auto 60px auto; gap: 8px 8px; align-items: center; margin-bottom: 12px; }
+.sr-label { color: var(--text); text-align: right; }
+.sr-unit { color: var(--text); }
+.sr-field { width: 60px; height: 21px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.sr-field:focus { border-color: var(--focus); outline: 0; }
+/* Expand Fill e Soften Fill Edges: campos à esquerda, OK e Cancel na coluna da direita. */
+.exs-dialog { width: 330px; }
+.exs-body { display: flex; gap: 14px; margin-bottom: 4px; }
+.exs-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 8px; align-items: center; flex: 1; }
+.exs-label { color: var(--text); text-align: right; }
+.exs-field { width: 70px; height: 21px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.exs-field:focus { border-color: var(--focus); outline: 0; }
+.exs-radios { display: flex; flex-direction: column; gap: 4px; }
+.exs-radio { display: flex; align-items: center; gap: 4px; color: var(--text); }
+.exs-buttons { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+
+
+/* ---------- Painel Scene ---------- */
+/* O corpo do painel Output: as linhas do Output, com o texto selecionável. */
+.output-panel { width: 100%; height: 100%; overflow-x: hidden; overflow-y: auto; padding: 2px 4px; background: var(--history-list); color: var(--text); font-size: 12px; user-select: text; cursor: text; }
+.output-line { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 16px; }
+.scene-panel { width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--panel); user-select: none; }
+.scene-list { position: relative; flex: 1; min-height: 0; margin: 0 -1px; overflow-x: hidden; overflow-y: auto; background: var(--scene-list); }
+.scene-row { position: relative; display: flex; align-items: center; height: 18px; margin-bottom: 1px; padding: 0 4px 0 9px; gap: 6px; font-size: 12px; white-space: nowrap; background: var(--scene-list); cursor: default; }
+.scene-row.current { background: var(--scene-row-current); }
+.scene-row-icon { flex: none; width: 15px; height: 14px; display: grid; place-items: center; color: var(--text-dim); }
+.scene-row-icon svg { width: 14px; height: 14px; }
+.scene-row input { flex: 1; min-width: 0; height: 16px; padding: 0 2px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--focus); font: inherit; }
+.scene-drop { position: absolute; left: 0; right: 0; height: 1px; background: var(--scene-drop-marker); pointer-events: none; }
+.scene-drop::before { content: ""; position: absolute; left: 2px; top: -3px; width: 6px; height: 6px; box-sizing: border-box; border: 1px solid var(--scene-drop-marker); border-radius: 50%; background: var(--scene-list); }
+.scene-footer { flex: none; height: 12px; display: flex; align-items: center; gap: 4px; padding: 0 2px 0 5px; background: var(--panel); }
+.scene-footer button { flex: none; width: 10px; height: 10px; display: grid; place-items: center; padding: 0; color: var(--text); }
+.scene-footer button svg { width: 10px; height: 10px; }
+.scene-footer button[data-layout="scene.duplicateScene"] { width: 15px; }
+.scene-footer button:disabled { color: var(--text-disabled); }
+.scene-footer-scroll { flex: 1; height: 11px; margin-left: -2px; background: var(--control-active); }
+
+/* ---------- Painel Find and Replace ---------- */
+/* As medidas saem da medida do original, em pixels do corpo do painel; as cores são do tema escuro. */
+.panel-host[data-panel='findReplace'] { overflow: hidden; }
+.find-panel { position: relative; width: 100%; height: 100%; min-width: 400px; min-height: 300px; font: 12px var(--font-panel); background: var(--panel); }
+.find-label { position: absolute; left: 0; width: 105px; line-height: 14px; text-align: right; white-space: nowrap; }
+.find-label-left { left: 34px; width: auto; text-align: left; }
+.find-field { position: absolute; left: 110px; right: 104px; height: 20px; }
+.find-select { width: 100%; height: 20px; background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.find-select:disabled { color: var(--text-disabled); background: var(--control-active); }
+.find-text { position: absolute; left: 110px; right: 104px; height: 49px; resize: none; background: var(--history-list); color: var(--text-dim); border: 1px solid var(--control-border); font: inherit; }
+.find-chip-slot { position: absolute; left: 110px; }
+.find-chip { display: flex; align-items: center; gap: 3px; height: 19px; padding: 1px 3px; background: var(--control); border: 1px solid var(--control-border); }
+.find-chip:hover { background: var(--control-hover); }
+.find-chip .chip { width: 16px; height: 13px; }
+.find-chip-arrow { width: 0; height: 0; border: 3px solid transparent; border-top-color: currentColor; border-bottom-width: 0; }
+.find-check { position: absolute; display: flex; align-items: center; gap: 5px; height: 15px; white-space: nowrap; }
+.find-check input { margin: 0; accent-color: var(--accent); }
+.find-check.inert { pointer-events: none; }
+.find-text.live { color: var(--text); background: var(--field); }
+.find-num { position: absolute; width: 56px; height: 20px; background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.find-rule { position: absolute; height: 1px; background: var(--panel-border); }
+.find-buttons { position: absolute; right: 11px; top: 10px; width: 73px; display: flex; flex-direction: column; gap: 5px; }
+.find-rule-buttons { position: static; margin: 3px 0; }
+.find-button { height: 21px; font-size: 12px; background: var(--dialog-button); border: 1px solid var(--control-border); border-radius: 3px; }
+.find-button:hover { background: var(--control-hover); }
+.find-button.default { border-color: var(--default-button); }
+.find-list { position: absolute; left: 11px; right: 11px; top: 284px; bottom: 29px; display: flex; flex-direction: column; overflow: hidden; background: var(--history-list); border: 1px solid var(--control-border); }
+.find-list-head { display: flex; flex: none; height: 20px; background: var(--list-header); border-bottom: 1px solid var(--panel-border); }
+.find-list-body { flex: 1; min-height: 0; overflow: auto; }
+.find-col { position: relative; flex: none; padding: 0 4px; overflow: hidden; line-height: 15px; text-overflow: ellipsis; white-space: nowrap; }
+.find-list-head .find-col { line-height: 19px; border-right: 1px solid var(--panel-border); }
+.find-col-grip { position: absolute; top: 0; right: -3px; bottom: 0; z-index: 1; width: 6px; cursor: col-resize; }
+.find-row { display: flex; height: 15px; }
+.find-row.selected { background: var(--selection); color: var(--text-on-accent); }
+.find-status { position: absolute; left: 11px; bottom: 7px; line-height: 14px; }
+
+/* As barras Main e Controller (Window > Toolbars): janelas flutuantes presas à janela do Flush; só tokens de :root. */
+.floating-toolbar { position: fixed; display: flex; flex-direction: column; box-sizing: border-box; background: var(--panel); border: 1px solid var(--panel-border); box-shadow: 2px 4px 10px var(--shadow); }
+.floating-toolbar-title { flex: none; height: 20px; display: flex; align-items: center; justify-content: space-between; padding: 0 2px 0 6px; background: var(--dock-header); color: var(--text); font: 11px var(--font-panel); cursor: default; touch-action: none; user-select: none; }
+.floating-toolbar-close { width: 16px; height: 16px; display: grid; place-items: center; border-radius: 2px; color: var(--text); font-size: 14px; line-height: 1; }
+.floating-toolbar-close:hover { background: var(--control-hover); }
+.floating-toolbar-buttons { flex: 1; min-height: 0; display: flex; align-items: center; gap: 2px; padding: 0 3px; overflow: hidden; }
+.floating-toolbar-button { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 2px; color: var(--text); }
+.floating-toolbar-button:hover:not(:disabled) { background: var(--control-hover); }
+.floating-toolbar-button:disabled { color: var(--text-disabled); }
+.floating-toolbar-button[aria-pressed="true"] { background: var(--control-active); }
+.floating-toolbar-button.group-end { margin-right: 4px; }
+
+/* Page Setup (365 x 388, controles nas posições medidas) e File Info (680 x 620, abas e a aba Description). */
+.pagesetup-dialog { position: relative; width: 365px; height: 388px; padding: 0; }
+.pagesetup-title, .fileinfo-title { margin: 0; padding: 6px 10px; font-weight: 600; background: var(--dialog-title); border-bottom: 1px solid var(--panel-border); }
+.pagesetup-title { position: absolute; left: 0; top: 0; right: 0; height: 27px; box-sizing: border-box; }
+.ps-group { position: absolute; border: 1px solid var(--panel-border); box-sizing: border-box; }
+.ps-group-title { position: absolute; left: 8px; top: -8px; padding: 0 4px; background: var(--dialog-bg); line-height: 14px; }
+.ps-label, .ps-check, .ps-edit, .ps-select, .ps-button, .ps-sample { position: absolute; box-sizing: border-box; }
+.ps-label { line-height: 13px; white-space: nowrap; text-align: right; }
+.ps-label.disabled { color: var(--text-disabled); }
+.ps-check { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.ps-check input { margin: 0; }
+.ps-edit { padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.ps-edit:focus { border-color: var(--focus); outline: 0; }
+.ps-select { background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.ps-select:disabled { color: var(--text-disabled); }
+.ps-button { padding: 0; text-align: center; }
+.ps-sample-paper { fill: var(--text); stroke: var(--panel-border); stroke-width: 1; }
+.ps-sample-margins { fill: none; stroke: var(--text-dim); stroke-width: 1; stroke-dasharray: 2 2; }
+
+.fileinfo-dialog { display: flex; flex-direction: column; width: 680px; height: 620px; max-width: 96vw; max-height: 96vh; padding: 0; }
+.fileinfo-tabs { display: flex; flex-wrap: nowrap; overflow: hidden; border-bottom: 1px solid var(--panel-border); background: var(--panel-header); }
+.fi-tab { padding: 5px 12px; font-size: 12px; background: transparent; border: 0; border-right: 1px solid var(--panel-border); color: var(--text); white-space: nowrap; }
+.fi-tab.active { background: var(--dialog-bg); border-bottom: 2px solid var(--accent); }
+.fi-tab:disabled { color: var(--text-disabled); }
+.fileinfo-body { flex: 1; overflow: auto; display: grid; grid-template-columns: 140px 1fr; gap: 8px 10px; align-content: start; padding: 14px 18px; }
+.fi-label { text-align: right; line-height: 22px; white-space: nowrap; }
+.fi-label.fi-top { line-height: 20px; }
+.fi-edit, .fi-area, .fi-select { box-sizing: border-box; width: 100%; padding: 2px 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.fi-edit, .fi-select { height: 22px; }
+.fi-area { height: 56px; resize: none; }
+.fi-edit:focus, .fi-area:focus { border-color: var(--focus); outline: 0; }
+.fi-stack { display: flex; flex-direction: column; gap: 3px; }
+.fi-hint { color: var(--text-dim); font-size: 11px; }
+.fi-row { display: flex; gap: 8px; }
+.fi-goto { white-space: nowrap; }
+.fi-stars { display: flex; gap: 2px; align-items: center; }
+.fi-star { padding: 0 2px; background: transparent; border: 0; font-size: 18px; line-height: 22px; color: var(--text-disabled); }
+.fi-star.lit { color: var(--rating-star); }
+.fi-static { line-height: 22px; color: var(--text-dim); }
+.fileinfo-footer { display: flex; align-items: center; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--panel-border); }
+.fi-spacer { flex: 1; }
+.pub-fileinfo { min-width: 0; padding: 2px 10px; }
+
+/* ---------- a lista Family do Properties do texto ---------- */
+.family-drop { flex: 0 0 18px; width: 18px; height: 20px; font-size: 10px; }
+.family-list { position: fixed; z-index: 60; max-height: 320px; overflow-y: auto; background: var(--popup-bg); border: 1px solid var(--accent); box-shadow: 2px 4px 10px var(--shadow); font-size: 12px; }
+.family-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 20px; padding: 0 6px; text-align: left; color: var(--text); background: transparent; border: 0; }
+.family-row:hover { background: var(--selection); color: var(--text-on-accent); }
+.family-row.current { font-weight: 600; }
+.family-check { width: 12px; flex: none; }
+.family-kind { width: 14px; flex: none; color: var(--text-dim); font-size: 10px; }
+.family-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.family-sample { flex: none; max-width: 46%; overflow: hidden; white-space: nowrap; }
+.family-sep { height: 1px; margin: 3px 0; background: var(--panel-border); }
+
+/* ---------- a janela Font Mapping ---------- */
+.fm-modal { width: 540px; }
+.fm-list { height: 170px; margin: 0 0 14px; overflow-y: auto; background: var(--history-list); border: 1px solid var(--control-border); font-size: 12px; }
+.fm-line { display: grid; grid-template-columns: 1fr 1fr 1fr; padding: 2px 6px; }
+.fm-head { color: var(--text); background: var(--list-header); border-bottom: 1px solid var(--panel-border); }
+.fm-row { cursor: default; }
+.fm-row.selected { background: var(--selection); color: var(--text-on-accent); }
+.fm-controls { display: flex; align-items: center; gap: 8px; margin: 0 0 16px; font-size: 12px; }
+.fm-controls .modal-button:disabled { color: var(--text-disabled); }
+.fm-label { margin-left: 4px; }
+.fm-load { margin-right: auto; }
+.fm-combo { position: relative; }
+.fm-select, .fm-style { min-width: 130px; height: 22px; padding: 0 6px; font-size: 12px; text-align: left; color: var(--text); background: var(--field); border: 1px solid var(--control-border); }
+.fm-style { min-width: 96px; }
+.fm-select:disabled, .fm-style:disabled { color: var(--text-disabled); }
+.fm-popup { position: absolute; z-index: 5; left: 0; bottom: 24px; width: 260px; max-height: 260px; overflow-y: auto; background: var(--popup-bg); border: 1px solid var(--accent); box-shadow: 2px 4px 10px var(--shadow); }
+.fm-item { display: grid; grid-template-columns: 18px 18px 1fr auto; align-items: center; width: 100%; padding: 2px 6px; font-size: 12px; text-align: left; color: var(--text); background: transparent; border: 0; }
+.fm-item:hover { background: var(--selection); color: var(--text-on-accent); }
+.fm-kind { font-weight: 700; color: var(--accent); }
+.fm-sep { height: 1px; margin: 2px 0; background: var(--panel-border); }
+.fm-sample { margin-left: 12px; }
+/* O tipo e o nome da instância do Properties de um campo de texto (inertes até o ). */
+.prop-select, .prop-input { height: 20px; padding: 0 4px; font-size: 11px; color: var(--text); background: var(--field); border: 1px solid var(--control-border); }
+.prop-select:disabled, .prop-input:disabled { color: var(--text-disabled); }
+.prop-input { width: 100%; box-sizing: border-box; }
+
+/* ---------- Edit > Keyboard Shortcuts (432 x 468 com a barra de título; controles) ---------- */
+.ksh-dialog { width: 432px; box-sizing: border-box; }
+.ksh-client { position: relative; height: 439px; }
+.ksh-label { position: absolute; left: 0; width: 77px; text-align: right; line-height: 13px; white-space: nowrap; }
+.ksh-select, .ksh-icon-button, .ksh-plus, .ksh-tree, .ksh-description, .ksh-rows, .ksh-press, .ksh-notice, .ksh-line, .ksh-change { position: absolute; box-sizing: border-box; }
+.ksh-select option:disabled { color: var(--text-disabled); }
+.ksh-icon-button { top: 10px; display: flex; align-items: center; justify-content: center; width: 21px; height: 23px; padding: 0; background: var(--control); border: 1px solid var(--control-border); }
+.ksh-icon-button:hover:not(:disabled) { background: var(--control-hover); }
+.ksh-icon-button:disabled { color: var(--text-disabled); }
+.ksh-line { left: 15px; width: 401px; height: 2px; border-top: 1px solid var(--panel-border); border-bottom: 1px solid var(--control-hover); }
+.ksh-tree { overflow-y: auto; background: var(--field-sunken); border: 1px solid var(--control-border); outline: 0; }
+.ksh-tree:focus { border-color: var(--focus); }
+.ksh-tree-row { display: flex; align-items: center; height: 18px; white-space: nowrap; cursor: default; }
+.ksh-tree-row[aria-selected="true"] { background: var(--selection); color: var(--text-on-accent); }
+.ksh-tree-name { display: flex; flex: none; align-items: center; gap: 4px; width: 200px; box-sizing: border-box; overflow: hidden; }
+.ksh-tree-box { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 9px; height: 9px; font-size: 9px; line-height: 1; border: 1px solid var(--text-dim); }
+.ksh-tree-keys { min-width: 0; flex: 1; padding-right: 3px; overflow: hidden; text-overflow: ellipsis; }
+.ksh-description { overflow: hidden; line-height: 15px; color: var(--text); }
+.ksh-plus { width: 21px; height: 21px; padding: 0; font-size: 14px; line-height: 1; background: var(--control); border: 1px solid var(--control-border); }
+.ksh-plus:hover:not(:disabled) { background: var(--control-hover); }
+.ksh-plus:disabled { color: var(--text-disabled); }
+.ksh-rows { overflow-y: auto; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.ksh-row { display: flex; align-items: center; gap: 3px; height: 18px; padding: 0 3px; white-space: nowrap; cursor: default; }
+.ksh-row[aria-selected="true"] { background: var(--selection); color: var(--text-on-accent); }
+.ksh-row-mark { display: inline-flex; flex: none; width: 16px; height: 16px; }
+.ksh-row-mark svg { width: 14px; height: 14px; }
+.ksh-press:disabled { background: var(--control); color: var(--text-disabled); }
+.ksh-change:disabled { color: var(--text-disabled); }
+.ksh-notice { display: flex; align-items: flex-start; gap: 6px; overflow: hidden; line-height: 14px; }
+.ksh-notice-icon { display: inline-flex; flex: none; width: 24px; height: 24px; }
+.ksh-notice-icon svg { width: 24px; height: 24px; }
+.ksh-notice-text { padding-top: 1px; }
+.ksh-over { z-index: 1100; }
+.ksh-small { width: 340px; padding: 12px 16px 16px; }
+.ksh-small .modal-text { margin-bottom: 12px; }
+.ksh-reassign { display: flex; gap: 10px; align-items: flex-start; }
+.ksh-name-label { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.ksh-name { position: static; width: 100%; box-sizing: border-box; }
+.ksh-delete-list { height: 110px; margin-bottom: 12px; overflow-y: auto; background: var(--field-sunken); border: 1px solid var(--control-border); }
+
+/* O Properties do texto, o menu Text > Font e as janelas Custom Anti-Aliasing e Character Embedding (só tokens de :root). */
+.text-font-menu { max-height: 70vh; overflow-y: auto; min-width: 260px; }
+.text-font-style { padding-left: 28px; color: var(--text-dim); }
+.text-buttons { gap: 2px; }
+.text-aa-dialog { width: 320px; }
+.text-aa-grid { display: grid; grid-template-columns: auto 80px; gap: 8px 10px; align-items: center; margin-bottom: 12px; }
+.text-aa-grid .sr-field { width: 80px; }
+.text-aa-grid .sr-field:disabled { color: var(--text-disabled); }
+.text-aa-heading { grid-column: 1 / -1; color: var(--text-dim); }
+.text-embed-dialog { width: 380px; }
+.text-embed-list { height: 190px; overflow-y: auto; margin-bottom: 10px; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.text-embed-row { padding: 1px 6px; font-size: 12px; user-select: none; }
+.text-embed-row.selected { background: var(--selection); }
+.text-embed-chars-row { display: flex; gap: 8px; margin: 4px 0 10px; }
+.text-embed-total { margin-bottom: 10px; }
+.text-embed-buttons { align-items: center; }
+.text-embed-spacer { flex: 1; }
+
+/* ---------- Check Spelling, Spelling Setup e Edit Personal Dictionary (posições, contadas da janela) ---------- */
+.spell-dialog { position: relative; padding: 0; max-width: none; user-select: none; }
+.spell-dialog > * { position: absolute; }
+.spell-dialog > .docprops-title { position: static; }
+.spell-check-dialog { position: fixed; left: 100px; top: 100px; width: 423px; height: 287px; }
+.spell-setup-dialog { width: 420px; height: 507px; }
+.spell-personal-dialog { width: 320px; height: 370px; }
+/* O Check Spelling é modal sem escurecer: o campo selecionado no palco precisa aparecer. */
+.spell-check-backdrop { background: transparent; place-items: start; }
+.spell-over-backdrop { z-index: 1001; }
+.spell-text { line-height: 13px; white-space: nowrap; }
+.spell-sentence { box-sizing: border-box; height: 21px; padding: 0 4px; line-height: 19px; white-space: pre; overflow: hidden; background: var(--field-sunken); border: 1px solid var(--control-border); user-select: text; }
+.spell-sentence mark { background: var(--selection); color: var(--text-on-accent); }
+.spell-edit { box-sizing: border-box; }
+.spell-edit:disabled { color: var(--text-disabled); }
+.spell-list { box-sizing: border-box; margin: 0; padding: 0; list-style: none; overflow: auto; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.spell-list li { padding: 0 4px; line-height: 16px; white-space: nowrap; cursor: default; }
+.spell-list li.selected { background: var(--selection); color: var(--text-on-accent); }
+.spell-list.disabled, .spell-list-empty { color: var(--text-disabled); }
+.spell-button { min-width: 0; padding: 0; text-align: center; }
+.spell-button:disabled { color: var(--text-disabled); }
+.spell-rule { border-top: 1px solid var(--panel-border); border-bottom: 1px solid var(--panel-header); box-sizing: border-box; }
+.spell-group { box-sizing: border-box; border: 1px solid var(--panel-border); }
+.spell-group-title { position: absolute; left: 8px; top: -8px; padding: 0 3px; background: var(--dialog-bg); line-height: 14px; }
+.spell-check { font-size: 12px; }
+.spell-dictionaries { box-sizing: border-box; margin: 0; padding: 2px; list-style: none; overflow: auto; background: var(--field-sunken); border: 1px solid var(--control-border); }
+.spell-dictionary { display: flex; align-items: center; gap: 4px; line-height: 16px; white-space: nowrap; }
+.spell-dictionary input { margin: 0; }
+.spell-browse { display: grid; place-items: center; }
+.spell-folder { width: 13px; height: 9px; background: var(--text-dim); border-radius: 1px 3px 1px 1px; }
+.spell-personal-text { box-sizing: border-box; resize: none; padding: 2px 4px; font: inherit; color: var(--text); background: var(--field-sunken); border: 1px solid var(--control-border); user-select: text; }
+.spell-personal-text:focus { border-color: var(--focus); outline: 0; }
+
+/* A janela Flush Help (F1). Não modal: abaixo dos menus (900) e dos modais (1000), acima dos painéis. */
+.help-window { position: fixed; top: 64px; bottom: 48px; left: 50%; transform: translateX(-50%); width: 560px; max-width: calc(100vw - 32px); z-index: 200; display: flex; flex-direction: column; background: var(--dialog-bg); border: 1px solid var(--panel-border); box-shadow: 2px 4px 10px var(--shadow); color: var(--text); font-size: 12px; }
+.help-window[data-front="true"] { z-index: 201; }
+.help-window-title { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 10px; background: var(--dialog-title); border-bottom: 1px solid var(--panel-border); font-weight: 600; }
+.help-close { width: 20px; height: 20px; padding: 0; line-height: 1; font-size: 16px; background: transparent; border: 0; color: var(--text); }
+.help-close:hover { background: var(--control-hover); }
+.help-window-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px; position: relative; user-select: text; }
+.help-window-footer { display: flex; justify-content: flex-end; padding: 6px 10px; border-top: 1px solid var(--panel-border); }
+.help-intro, .help-opener { margin: 0 0 8px; line-height: 1.4; }
+.help-opener { color: var(--text-dim); }
+.help-results { display: flex; align-items: center; justify-content: space-between; margin: 0 0 8px; }
+.help-message { margin: 8px 0; color: var(--text-dim); }
+.help-index { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 10px; }
+.help-index-item { padding: 2px 8px; font-size: 11px; background: var(--control); border: 1px solid var(--control-border); color: var(--text); }
+.help-index-item:hover { background: var(--control-hover); }
+.help-section { margin: 0 0 14px; }
+.help-section-title { margin: 0 0 4px; padding-bottom: 2px; font-size: 13px; border-bottom: 1px solid var(--accent); }
+.help-table { width: 100%; border-collapse: collapse; }
+.help-table td { padding: 2px 6px; vertical-align: top; border-bottom: 1px solid var(--panel-border); }
+.help-name { width: 38%; }
+.help-keys { width: 22%; white-space: nowrap; color: var(--link); }
+.help-desc { color: var(--text-dim); }
+.help-unavailable .help-name, .help-unavailable .help-keys { color: var(--text-dim); }
+.help-off { color: var(--text-dim); font-weight: 400; font-style: italic; }
+
+/* A janela New Document (File > New..., Ctrl+N): abas General e Templates, listas, Description e Preview. Só tokens de :root. */
+.nd-modal { width: 656px; max-width: 96vw; padding: 0; display: flex; flex-direction: column; }
+.nd-modal .modal-title { margin: 0; padding: 6px 10px; background: var(--dialog-title); border-bottom: 1px solid var(--panel-border); }
+.nd-body { padding: 8px 6px 10px; }
+.nd-tabs { display: flex; gap: 2px; margin: 0 3px; outline: none; }
+.nd-tab { padding: 4px 14px; font-size: 12px; background: var(--control); border: 1px solid var(--control-border); border-bottom: none; color: var(--text-dim); }
+.nd-tab.active { background: var(--dialog-page); color: var(--text); }
+.nd-tabs:focus-visible .nd-tab.active { outline: 1px solid var(--focus); }
+.nd-page { display: flex; gap: 14px; height: 328px; padding: 8px 10px; background: var(--dialog-page); border: 1px solid var(--panel-border); }
+.nd-col { display: flex; flex-direction: column; min-height: 0; font-size: 12px; }
+.nd-col label, .nd-label { margin: 0 0 3px; color: var(--text); }
+.nd-list { flex: 1; min-height: 0; overflow-y: auto; background: var(--field-sunken); border: 1px solid var(--control-border); outline: none; }
+.nd-list:focus-visible { border-color: var(--focus); }
+.nd-row { display: flex; align-items: center; gap: 4px; height: 18px; padding: 0 4px; white-space: nowrap; cursor: default; user-select: none; }
+.nd-row svg { flex: none; }
+.nd-row.selected { background: var(--control-hover); }
+.nd-list:focus .nd-row.selected, .nd-list:focus-within .nd-row.selected { background: var(--selection); color: var(--text-on-accent); }
+.nd-row[aria-disabled='true'] { color: var(--text-disabled); cursor: default; }
+.nd-box { padding: 8px 10px; border: 1px solid var(--control-border); overflow-y: auto; line-height: 1.4; user-select: text; }
+.nd-description { margin: 0; overflow-wrap: anywhere; }
+.nd-preview-box { display: flex; align-items: center; justify-content: center; height: 205px; border: 1px solid var(--control-border); }
+.nd-preview { border: 1px solid var(--control-border); box-sizing: border-box; }
+.nd-buttons { display: flex; justify-content: flex-end; gap: 6px; padding: 8px 9px 0; }
+.nd-buttons .modal-button:focus-visible { outline: 1px solid var(--focus); }
+
+/* ---------- Tela inicial e área sem documento ---------- */
+/* A camada cobre a área do documento inteira (abas, Edit Bar, réguas e palco); a tela de 650 x 500 é centrada e cortada pelas bordas, sem rolagem. */
+.no-document-area { position: absolute; inset: 0; z-index: 30; overflow: hidden; background: var(--no-document-bg); }
+.welcome-screen { position: absolute; left: 50%; top: 50%; width: 650px; height: 500px; margin: -250px 0 0 -325px; display: flex; flex-direction: column; background: var(--welcome-card); color: var(--welcome-text); font: 11px var(--font-panel); user-select: none; }
+.welcome-header { flex: none; height: 104px; position: relative; overflow: hidden; background: var(--welcome-header-bg); }
+.welcome-header-bg { position: absolute; left: 0; top: 0; display: block; }
+.welcome-brand { position: absolute; left: 79px; top: 36px; transform: translateY(-50%); font: 700 28px var(--font-panel); letter-spacing: .5px; color: var(--welcome-header-text); }
+.welcome-columns { flex: none; height: 262px; display: flex; }
+.welcome-column { flex: 1; min-width: 0; padding: 14px 8px 0 18px; border-left: 1px solid var(--welcome-divider); }
+.welcome-column:first-child { border-left: 0; }
+.welcome-heading { margin: 0 0 10px; font: 700 13px var(--font-panel); color: var(--welcome-heading); }
+.welcome-heading.welcome-extend { margin-top: 24px; }
+.welcome-item { height: 22px; display: flex; align-items: center; gap: 8px; margin: 0 0 0 -8px; padding: 0 6px 0 7px; border: 1px solid transparent; cursor: default; white-space: nowrap; overflow: hidden; }
+.welcome-item:hover:not(.disabled) { background: var(--welcome-hover-bg); border-color: var(--welcome-hover-border); }
+.welcome-item.disabled, .welcome-item.disabled:hover { color: var(--welcome-text-disabled); }
+.welcome-item.disabled .welcome-icon { opacity: .45; }
+.welcome-item-label { overflow: hidden; text-overflow: ellipsis; }
+.welcome-icon { width: 16px; height: 16px; flex: none; }
+.welcome-footer { flex: none; height: 109px; display: flex; background: var(--welcome-footer-bg); border-top: 1px solid var(--welcome-divider); }
+.welcome-links { width: 322px; flex: none; padding: 16px 18px 0; }
+.welcome-link { height: 22px; display: flex; align-items: center; gap: 8px; cursor: default; }
+.welcome-link:first-child .welcome-link-label { font-weight: 700; }
+.welcome-link-label::after { content: " »"; }
+.welcome-link:hover .welcome-link-label { text-decoration: underline; }
+.welcome-banner { flex: 1; background: var(--welcome-banner-bg); }
+.welcome-dont-show { flex: none; height: 25px; display: flex; align-items: center; gap: 10px; padding: 0 18px; background: var(--welcome-footer-bg); border-top: 1px solid var(--welcome-divider); cursor: default; }
+.welcome-check { width: 14px; height: 14px; position: relative; background: var(--welcome-check-bg); border: 1px solid var(--welcome-check-border); }
+.welcome-check.on::after { content: ""; position: absolute; left: 3px; top: 0; width: 4px; height: 8px; border: solid var(--welcome-check-mark); border-width: 0 2px 2px 0; transform: rotate(40deg); }
+/* Sem documento: os painéis que o original deixa cinza ficam apagados e inertes (noDocumentPanel 'disabled'); a Timeline e o Properties vêm em branco do próprio componente. */
+.workspace[data-no-document] .tools-panel,
+.workspace[data-no-document] .panel-host[data-panel='color'],
+.workspace[data-no-document] .panel-host[data-panel='info'],
+.workspace[data-no-document] .panel-host[data-panel='swatches'],
+.workspace[data-no-document] .panel-host[data-panel='align'],
+.workspace[data-no-document] .panel-host[data-panel='transform'],
+.workspace[data-no-document] .panel-host[data-panel='scene'],
+.workspace[data-no-document] .panel-host[data-panel='findReplace'] button,
+.workspace[data-no-document] .panel-host[data-panel='library'] { opacity: .45; pointer-events: none; }
+.workspace[data-no-document='launch'] .panel-host[data-panel='library'] { opacity: 1; }
+.workspace[data-no-document='launch'] .panel-host[data-panel='library'] input { opacity: .45; }
+.workspace[data-no-document] .panel-host[data-panel='properties'],
+.workspace[data-no-document] .panel-host[data-panel='timeline'],
+.workspace[data-no-document] .panel-host[data-panel='history'] { pointer-events: none; }
+.nf-list { margin: 0 0 8px; padding: 0 0 0 18px; line-height: 1.5; }
+.nf-list li { margin: 0 0 4px; }
+
+/* O Screen Outline, à esquerda do palco (95 px, a divisória arrasta). Linhas de 50 px: caixa [-]/[+], miniatura de 47x33 e o nome em negrito; recuo de 13 px por nível. */
+.stage-body { display: contents; }
+.stage-body.with-outline { flex: 1; min-height: 0; min-width: 0; display: flex; }
+.screen-outline { flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--panel); color: var(--text); outline: none; }
+.screen-outline-bar { flex: none; height: 22px; display: flex; align-items: center; gap: 2px; padding: 0 3px; font: 11px var(--font-panel); }
+.screen-outline-bar button { width: 18px; height: 18px; padding: 0; border: 0; background: none; color: inherit; font: 700 13px var(--font-panel); cursor: default; }
+.screen-outline-bar button[disabled] { color: var(--text-dim); }
+.screen-outline-list { flex: 1; min-height: 0; overflow: auto; background: var(--history-list); }
+.screen-row { position: relative; height: 50px; display: flex; align-items: center; gap: 3px; white-space: nowrap; font: 700 11px var(--font-panel); cursor: default; user-select: none; }
+.screen-row.current { background: var(--screen-row-current-blur); }
+.screen-outline.active .screen-row.current { background: var(--selection); color: var(--text-on-accent); }
+.screen-box { flex: none; width: 9px; height: 9px; box-sizing: border-box; border: 1px solid var(--screen-outline-line); display: flex; align-items: center; justify-content: center; font: 9px/1 var(--font-panel); }
+.screen-box.none { visibility: hidden; }
+.screen-thumb { flex: none; width: 47px; height: 33px; box-sizing: border-box; border: 1px solid var(--screen-thumb-border); }
+.screen-name { overflow: hidden; text-overflow: ellipsis; }
+.screen-row .guide { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dotted var(--screen-outline-line); }
+.screen-row .guide.last { bottom: 50%; }
+.screen-divider { flex: none; width: 4px; cursor: col-resize; background: var(--panel-border); }
+/* O ponto de registro da tela (grade de 9 pontos, inerte até o). */
+.prop-registration { display: inline-grid; grid-template-columns: repeat(3, 8px); gap: 2px; }
+.prop-registration-dot { width: 8px; height: 8px; box-sizing: border-box; border: 1px solid var(--screen-outline-line); }

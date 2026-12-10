@@ -1,0 +1,598 @@
+import { describe, expect, it } from 'vitest';
+import { createDocument, frameContentAt, type Doc, type FrameElement } from './document';
+import {
+  LIBRARY_COLUMNS,
+  checkLibraryName,
+  clickLibraryRow,
+  createLibraryFolder,
+  deleteLibraryItems,
+  duplicateSymbol,
+  findLibraryEntry,
+  formatLibraryDate,
+  isInsideFolder,
+  libraryCommands,
+  libraryDependencies,
+  libraryFoldersOf,
+  selectUnusedPlan,
+  unusedLibraryItems,
+  libraryCountLabel,
+  libraryFolderTree,
+  libraryPath,
+  libraryRows,
+  libraryUseCounts,
+  moveConflicts,
+  moveLibraryItem,
+  newItemFolder,
+  nextLibrarySort,
+  renameLibraryItem,
+  repointInstances,
+  setAllFoldersExpanded,
+  setFoldersExpanded,
+  setSymbolProperties,
+  suggestedCopyName,
+  suggestedDuplicateName,
+  suggestedFolderName,
+  visibleSelection,
+  USER_LIBRARY_SORT,
+  type LibraryColumn,
+} from './library';
+import { librarySelectionAfter, resolveInstances, selectionAfterSymbolDelete } from './symbol';
+import { buildSymbolScene } from './symbolScenario';
+
+/** Três símbolos de tipos diferentes (Alfa graphic, beta movie clip, gama button), cada um com uma instância no palco. */
+function scene3(): Doc {
+  return buildSymbolScene([
+    ['rect', [10, 10, 60, 60], '#ff0000', null],
+    ['click', [30, 30]],
+    ['symbol', 'graphic', 'Alfa', 'top left'],
+    ['deselect'],
+    ['rect', [100, 10, 150, 60], '#0000ff', null],
+    ['click', [120, 30]],
+    ['symbol', 'movie clip', 'beta', 'top left'],
+    ['deselect'],
+    ['oval', [200, 10, 260, 70], '#00ff00', null],
+    ['click', [230, 40]],
+    ['symbol', 'button', 'gama', 'top left'],
+  ]).doc;
+}
+const idOf = (doc: Doc, name: string): string => doc.library!.find((i) => i.name === name)!.id;
+const stage = (doc: Doc): readonly FrameElement[] => frameContentAt(doc, 0, 0)!.elements;
+const names = (doc: Doc, sort = USER_LIBRARY_SORT, search = ''): string[] => libraryRows(doc, sort, search).map((r) => `${'.'.repeat(r.depth)}${r.name}`);
+
+/** Congela o documento por inteiro: qualquer escrita lança (módulos ES rodam em modo estrito). */
+function deepFreeze<T>(o: T, seen = new Set<unknown>()): T {
+  if (o && typeof o === 'object' && !seen.has(o)) {
+    seen.add(o);
+    Object.freeze(o);
+    for (const v of Object.values(o)) deepFreeze(v, seen);
+  }
+  return o;
+}
+
+describe('Duplicate', () => {
+  it('suggestedCopyName e suggestedDuplicateName: copy, copy 2, sem o final copy N, sem maiúsculas, na pasta do original', () => {
+    expect(suggestedCopyName('Bola', new Set())).toBe('Bola copy');
+    expect(suggestedCopyName('Bola', new Set(['bola copy']))).toBe('Bola copy 2');
+    expect(suggestedCopyName('Bola', new Set(['bola copy', 'bola copy 2']))).toBe('Bola copy 3');
+    expect(suggestedCopyName('Bola copy', new Set(['bola copy']))).toBe('Bola copy 2');
+    expect(suggestedCopyName('Bola copy 7', new Set())).toBe('Bola copy');
+    const doc = scene3();
+    expect(suggestedDuplicateName(doc, idOf(doc, 'Alfa'))).toBe('Alfa copy');
+    const twice = duplicateSymbol(doc, idOf(doc, 'Alfa'), { name: 'Alfa copy', type: 'graphic' }) as { doc: Doc; id: string };
+    expect(suggestedDuplicateName(twice.doc, idOf(doc, 'Alfa'))).toBe('Alfa copy 2');
+    // Na pasta do original só contam os nomes dela.
+    const folder = createLibraryFolder(doc, undefined, 'A');
+    const inside = moveLibraryItem(folder.doc, idOf(doc, 'Alfa'), folder.id)!.doc;
+    const other = duplicateSymbol(inside, idOf(doc, 'beta'), { name: 'Alfa copy', type: 'graphic' }) as { doc: Doc; id: string };
+    expect(suggestedDuplicateName(other.doc, idOf(doc, 'Alfa'))).toBe('Alfa copy');
+  });
+
+  it('duplicateSymbol: mesma pasta, tipo da janela, mesmo conteúdo, id novo, sem instâncias, modified = now; recusa vazio e repetido', () => {
+    const doc = scene3();
+    const id = idOf(doc, 'Alfa');
+    const made = duplicateSymbol(doc, id, { name: 'Copia', type: 'movieClip' }, 1_800_000_123);
+    expect(made).toHaveProperty('doc');
+    const { doc: next, id: copyId } = made as { doc: Doc; id: string };
+    expect(copyId).not.toBe(id);
+    const copy = next.library!.find((i) => i.id === copyId)!;
+    expect(copy).toMatchObject({ name: 'Copia', symbolType: 'movieClip', modified: 1_800_000_123 });
+    expect(copy.timeline.layers).toBe(doc.library![0]!.timeline.layers);
+    expect(copy.timeline.name).toBe('Copia');
+    expect(libraryUseCounts(next).get(copyId)).toBe(0);
+    expect(stage(next)).toBe(stage(doc));
+    expect(duplicateSymbol(doc, id, { name: 'beta', type: 'graphic' })).toEqual({ refused: 'taken' });
+    expect(duplicateSymbol(doc, id, { name: '', type: 'graphic' })).toEqual({ refused: 'empty' });
+    expect(duplicateSymbol(doc, 'nada', { name: 'x', type: 'graphic' })).toBeNull();
+    // Sem `now` a cópia não tem data.
+    const undated = duplicateSymbol(doc, id, { name: 'Sem data', type: 'graphic' }) as { doc: Doc; id: string };
+    expect(undated.doc.library!.at(-1)).not.toHaveProperty('modified');
+  });
+
+  it('a cópia é independente: trocar a timeline da cópia não muda o original nem a instância (resolveInstances)', () => {
+    const doc = scene3();
+    const { doc: next, id } = duplicateSymbol(doc, idOf(doc, 'Alfa'), { name: 'Copia', type: 'graphic' }) as { doc: Doc; id: string };
+    const emptied = {
+      ...next,
+      library: next.library!.map((i) => (i.id === id ? { ...i, timeline: { ...i.timeline, layers: [] } } : i)),
+    };
+    expect(resolveInstances(emptied)).toBe(emptied);
+    expect(emptied.library![0]!.timeline.layers.length).toBe(1);
+    expect(stage(emptied)).toBe(stage(doc));
+  });
+
+  it('libraryCommands: Duplicate desabilitado com pasta e com 2+', () => {
+    const doc = scene3();
+    const folder = createLibraryFolder(doc, undefined, 'A');
+    const [a, b] = [idOf(doc, 'Alfa'), idOf(doc, 'beta')];
+    expect(libraryCommands(folder.doc, [a]).has('duplicate')).toBe(true);
+    expect(libraryCommands(folder.doc, []).has('duplicate')).toBe(true);
+    expect(libraryCommands(folder.doc, [a, b]).has('duplicate')).toBe(false);
+    expect(libraryCommands(folder.doc, [folder.id]).has('duplicate')).toBe(false);
+  });
+});
+
+describe('pastas', () => {
+  it('checkLibraryName: único na pasta entre símbolos e pastas, sem maiúsculas; outra pasta aceita', () => {
+    const doc = scene3();
+    const f = createLibraryFolder(doc, undefined, 'Pasta');
+    expect(checkLibraryName(f.doc, undefined, '')).toBe('empty');
+    expect(checkLibraryName(f.doc, undefined, 'ALFA')).toBe('taken');
+    expect(checkLibraryName(f.doc, undefined, 'pasta')).toBe('taken');
+    expect(checkLibraryName(f.doc, undefined, 'ALFA', idOf(doc, 'Alfa'))).toBe('ok');
+    expect(checkLibraryName(f.doc, f.id, 'Alfa')).toBe('ok');
+  });
+
+  it('suggestedFolderName: maior N da pasta + 1, volta a 1 depois de renomear, independente da raiz', () => {
+    const doc = scene3();
+    expect(suggestedFolderName(doc, undefined)).toBe('untitled folder 1');
+    const f1 = createLibraryFolder(doc, undefined);
+    expect(f1.doc.libraryFolders![0]!.name).toBe('untitled folder 1');
+    const f2 = createLibraryFolder(f1.doc, undefined);
+    expect(suggestedFolderName(f2.doc, undefined)).toBe('untitled folder 3');
+    expect(suggestedFolderName(f2.doc, f1.id)).toBe('untitled folder 1');
+    const renamed = (renameLibraryItem(f2.doc, f1.id, 'A') as { doc: Doc }).doc;
+    const renamed2 = (renameLibraryItem(renamed, f2.id, 'B') as { doc: Doc }).doc;
+    expect(suggestedFolderName(renamed2, undefined)).toBe('untitled folder 1');
+  });
+
+  it('newItemFolder: a pasta do último selecionado (símbolo dentro de A, pasta A/B, pasta da raiz, nada)', () => {
+    const doc = scene3();
+    const a = createLibraryFolder(doc, undefined, 'A');
+    const b = createLibraryFolder(a.doc, a.id, 'B');
+    const moved = moveLibraryItem(b.doc, idOf(doc, 'Alfa'), a.id)!.doc;
+    expect(newItemFolder(moved, [])).toBeUndefined();
+    expect(newItemFolder(moved, [idOf(doc, 'Alfa')])).toBe(a.id);
+    expect(newItemFolder(moved, [b.id])).toBe(a.id);
+    expect(newItemFolder(moved, [a.id])).toBeUndefined();
+    expect(newItemFolder(moved, [idOf(doc, 'Alfa'), idOf(doc, 'beta')])).toBeUndefined();
+    expect(libraryPath(moved, b.id)).toBe('A/B');
+    expect(libraryPath(moved, idOf(doc, 'Alfa'))).toBe('A/Alfa');
+  });
+
+  it('createLibraryFolder e renameLibraryItem de pasta', () => {
+    const doc = scene3();
+    const f = createLibraryFolder(doc, undefined);
+    expect(f.id).toBe('fld-1');
+    expect(f.doc.libraryFolders).toEqual([{ id: 'fld-1', name: 'untitled folder 1' }]);
+    const child = createLibraryFolder(f.doc, f.id);
+    expect(child.doc.libraryFolders![1]).toEqual({ id: 'fld-2', name: 'untitled folder 1', folder: 'fld-1' });
+    expect(renameLibraryItem(f.doc, f.id, 'Alfa')).toEqual({ refused: 'taken' });
+    expect(renameLibraryItem(f.doc, f.id, '')).toEqual({ refused: 'empty' });
+    expect(renameLibraryItem(f.doc, f.id, 'UNTITLED FOLDER 1')).toBeNull();
+    expect((renameLibraryItem(f.doc, f.id, 'Pasta') as { doc: Doc }).doc.libraryFolders![0]!.name).toBe('Pasta');
+    // O mesmo nome noutra pasta vale.
+    expect(renameLibraryItem(child.doc, 'fld-2', 'Alfa')).toHaveProperty('doc');
+    expect(renameLibraryItem(doc, idOf(doc, 'Alfa'), 'Bola')).toHaveProperty('doc');
+  });
+
+  it('moveLibraryItem: para dentro, para a raiz, mesma pasta e para dentro de si ou da filha devolvem null', () => {
+    const doc = scene3();
+    const a = createLibraryFolder(doc, undefined, 'A');
+    const b = createLibraryFolder(a.doc, a.id, 'B');
+    const alfa = idOf(doc, 'Alfa');
+    const inside = moveLibraryItem(b.doc, alfa, a.id)!;
+    expect(inside.doc.library!.find((i) => i.id === alfa)!.folder).toBe(a.id);
+    expect(inside.doc.libraryFolders![0]).not.toHaveProperty('expanded');
+    const out = moveLibraryItem(inside.doc, alfa, undefined)!;
+    expect(out.doc.library!.find((i) => i.id === alfa)).not.toHaveProperty('folder');
+    expect(moveLibraryItem(inside.doc, alfa, a.id)).toBeNull();
+    expect(moveLibraryItem(b.doc, a.id, a.id)).toBeNull();
+    expect(moveLibraryItem(b.doc, a.id, b.id)).toBeNull();
+    expect(moveLibraryItem(b.doc, alfa, alfa)).toBeNull();
+    expect(moveLibraryItem(b.doc, 'nada', a.id)).toBeNull();
+    const folderIn = moveLibraryItem(b.doc, b.id, undefined)!;
+    expect(folderIn.doc.libraryFolders!.find((f) => f.id === b.id)).not.toHaveProperty('folder');
+    expect(isInsideFolder(b.doc, b.id, a.id)).toBe(true);
+    expect(isInsideFolder(b.doc, a.id, b.id)).toBe(false);
+  });
+
+  it('moveConflicts e moveLibraryItem keep: <nome> copy com as instâncias', () => {
+    const doc = scene3();
+    const f = createLibraryFolder(doc, undefined, 'F');
+    const inF = moveLibraryItem(f.doc, idOf(doc, 'beta'), f.id)!.doc;
+    // O mesmo nome em pastas diferentes vale: o Duplicate na raiz aceita "beta" (o beta mora em F).
+    expect(duplicateSymbol(inF, idOf(doc, 'Alfa'), { name: 'beta', type: 'graphic' })).toHaveProperty('doc');
+    // Alfa para dentro da pasta, onde mora "beta": renomear Alfa para "beta" na raiz agora é livre, e o conflito aparece ao mover.
+    const renamed = (renameLibraryItem(inF, idOf(doc, 'Alfa'), 'beta') as { doc: Doc }).doc;
+    const alfa = idOf(doc, 'Alfa');
+    expect(moveConflicts(renamed, [alfa], f.id)).toEqual([alfa]);
+    expect(moveConflicts(renamed, [alfa], undefined)).toEqual([]);
+    const kept = moveLibraryItem(renamed, alfa, f.id, 'keep')!;
+    expect(kept.doc.library!.find((i) => i.id === alfa)).toMatchObject({ name: 'beta copy', folder: f.id });
+    expect(kept.doc.library!.find((i) => i.id === alfa)!.timeline.name).toBe('beta copy');
+    expect(stage(kept.doc).filter((e) => e.instance?.symbolId === alfa)).toHaveLength(1);
+    // Sem dizer nada, vale 'keep'.
+    expect(moveLibraryItem(renamed, alfa, f.id)!.doc).toEqual(kept.doc);
+  });
+
+  it('moveLibraryItem replace: o de dentro sai, as instâncias dele apontam para o movido com o próprio tipo e matriz; ciclo recusa', () => {
+    const doc = scene3();
+    const [alfa, beta] = [idOf(doc, 'Alfa'), idOf(doc, 'beta')];
+    const f = createLibraryFolder(doc, undefined, 'F');
+    const inF = moveLibraryItem(f.doc, beta, f.id)!.doc;
+    const renamed = (renameLibraryItem(inF, alfa, 'beta') as { doc: Doc }).doc;
+    const betaInstance = stage(renamed).find((e) => e.instance?.symbolId === beta)!;
+    const replaced = moveLibraryItem(renamed, alfa, f.id, 'replace')!.doc;
+    expect(replaced.library!.map((i) => i.id)).not.toContain(beta);
+    expect(replaced.library!.find((i) => i.id === alfa)).toMatchObject({ name: 'beta', folder: f.id });
+    const after = stage(replaced).find((e) => e.instance && e.matrix === betaInstance.matrix)!;
+    expect(after.instance).toEqual({ symbolId: alfa, type: betaInstance.instance!.type });
+    expect(after.shape).toBe(replaced.library!.find((i) => i.id === alfa)!.timeline.layers[0]!.keyframes[0]!.shape);
+    expect(after.pivot).toEqual(betaInstance.pivot);
+    // Pasta de algum lado: age como keep (a pasta vira "beta copy" e nada é apagado).
+    const g = createLibraryFolder(renamed, undefined, 'x');
+    const named = (renameLibraryItem(g.doc, g.id, 'Zz') as { doc: Doc }).doc;
+    const clash = { ...named, libraryFolders: named.libraryFolders!.map((fl) => (fl.id === g.id ? { ...fl, name: 'beta' } : fl)) };
+    const viaFolder = moveLibraryItem(clash, g.id, f.id, 'replace')!.doc;
+    expect(viaFolder.libraryFolders!.find((fl) => fl.id === g.id)).toMatchObject({ name: 'beta copy', folder: f.id });
+    expect(viaFolder.library).toHaveLength(clash.library!.length);
+  });
+
+  it('setFoldersExpanded e setAllFoldersExpanded: só pastas com filhos, null sem mudança', () => {
+    const doc = scene3();
+    const a = createLibraryFolder(doc, undefined, 'A');
+    expect(setFoldersExpanded(a.doc, [a.id], true)).toBeNull();
+    expect(setAllFoldersExpanded(a.doc, true)).toBeNull();
+    const filled = moveLibraryItem(a.doc, idOf(doc, 'Alfa'), a.id)!.doc;
+    const open = setFoldersExpanded(filled, [a.id], true)!;
+    expect(open.libraryFolders![0]).toMatchObject({ expanded: true });
+    expect(setFoldersExpanded(open, [a.id], true)).toBeNull();
+    expect(setAllFoldersExpanded(open, true)).toBeNull();
+    const closed = setAllFoldersExpanded(open, false)!;
+    expect(closed.libraryFolders![0]).not.toHaveProperty('expanded');
+    expect(setFoldersExpanded(closed, [a.id], false)).toBeNull();
+  });
+
+  it('deleteLibraryItems: a pasta leva subpastas, símbolos e instâncias (palco, grupos, outros símbolos); chaves vazias somem', () => {
+    const doc = scene3();
+    const [alfa, beta] = [idOf(doc, 'Alfa'), idOf(doc, 'beta')];
+    const a = createLibraryFolder(doc, undefined, 'A');
+    const b = createLibraryFolder(a.doc, a.id, 'B');
+    const placed = moveLibraryItem(moveLibraryItem(b.doc, alfa, a.id)!.doc, beta, b.id)!.doc;
+    const result = deleteLibraryItems(placed, [a.id])!;
+    expect(result.symbols.slice().sort()).toEqual([alfa, beta].sort());
+    expect(result.doc.library!.map((i) => i.name)).toEqual(['gama']);
+    expect(result.doc).not.toHaveProperty('libraryFolders');
+    expect(stage(result.doc).filter((e) => e.instance).map((e) => e.instance!.symbolId)).toEqual([idOf(doc, 'gama')]);
+    const all = deleteLibraryItems(doc, doc.library!.map((i) => i.id))!;
+    expect(all.doc).not.toHaveProperty('library');
+    expect(stage(all.doc)).toEqual([]);
+    expect(deleteLibraryItems(doc, ['nada'])).toBeNull();
+    // Instância dentro de um grupo e no conteúdo de outro símbolo.
+    const nested = buildSymbolScene([
+      ['rect', [10, 10, 60, 60], '#ff0000', null],
+      ['click', [30, 30]],
+      ['symbol', 'graphic', 'Inner', 'top left'],
+      ['group'],
+      ['symbol', 'movie clip', 'Outer', 'top left'],
+    ]).doc;
+    const inner = nested.library!.find((i) => i.name === 'Inner')!.id;
+    const deleted = deleteLibraryItems(nested, [inner])!;
+    expect(deleted.doc.library!.map((i) => i.name)).toEqual(['Outer']);
+    expect(libraryUseCounts(deleted.doc).get(nested.library!.find((i) => i.name === 'Outer')!.id)).toBe(1);
+    const sel = selectionAfterSymbolDelete(nested, null, [inner]);
+    expect(sel).toBeNull();
+  });
+
+  it('clickLibraryRow: clique, Ctrl alterna, Shift intervalo; visibleSelection', () => {
+    const rows = ['a', 'b', 'c', 'd'];
+    expect(clickLibraryRow(rows, ['a', 'b'], 'a', 'c', { ctrl: false, shift: false })).toEqual({ selected: ['c'], anchor: 'c' });
+    expect(clickLibraryRow(rows, ['a'], 'a', 'c', { ctrl: true, shift: false })).toEqual({ selected: ['a', 'c'], anchor: 'c' });
+    expect(clickLibraryRow(rows, ['a', 'c'], 'c', 'a', { ctrl: true, shift: false })).toEqual({ selected: ['c'], anchor: 'a' });
+    expect(clickLibraryRow(rows, ['a'], 'a', 'c', { ctrl: false, shift: true })).toEqual({ selected: ['a', 'b', 'c'], anchor: 'a' });
+    expect(clickLibraryRow(rows, ['d'], 'd', 'b', { ctrl: false, shift: true })).toEqual({ selected: ['d', 'c', 'b'], anchor: 'd' });
+    expect(clickLibraryRow(rows, [], null, 'b', { ctrl: false, shift: true })).toEqual({ selected: ['b'], anchor: 'b' });
+    expect(visibleSelection(['a', 'c'], ['a', 'b', 'c'])).toEqual(['a', 'c']);
+  });
+
+  it('libraryCommands: Rename sem 2+, os quatro de pasta só quando mudam algo', () => {
+    const doc = scene3();
+    const a = createLibraryFolder(doc, undefined, 'A');
+    const empty = libraryCommands(a.doc, [a.id]);
+    for (const c of ['expandFolder', 'collapseFolder', 'expandAll', 'collapseAll'] as const) expect(empty.has(c)).toBe(false);
+    expect(empty.has('properties')).toBe(false);
+    expect(empty.has('rename')).toBe(true);
+    const filled = moveLibraryItem(a.doc, idOf(doc, 'Alfa'), a.id)!.doc;
+    const closedCmds = libraryCommands(filled, [a.id]);
+    expect(closedCmds.has('expandFolder')).toBe(true);
+    expect(closedCmds.has('collapseFolder')).toBe(false);
+    expect(closedCmds.has('expandAll')).toBe(true);
+    expect(closedCmds.has('collapseAll')).toBe(false);
+    const open = setAllFoldersExpanded(filled, true)!;
+    expect(libraryCommands(open, [a.id]).has('collapseFolder')).toBe(true);
+    expect(libraryCommands(open, [idOf(doc, 'Alfa')]).has('collapseFolder')).toBe(false);
+    expect(libraryCommands(open, [idOf(doc, 'Alfa')]).has('collapseAll')).toBe(true);
+    expect(libraryCommands(open, [idOf(doc, 'Alfa'), idOf(doc, 'beta')]).has('rename')).toBe(false);
+    expect(libraryCommands(open, [idOf(doc, 'Alfa'), idOf(doc, 'beta')]).has('properties')).toBe(true);
+    expect(libraryCommands(open, []).has('moveTo')).toBe(true);
+  });
+
+  it('libraryRows: pastas misturadas na ordem, filhos recuados abaixo da aberta, fechada esconde, vazia sem triângulo', () => {
+    const doc = scene3();
+    const a = createLibraryFolder(doc, undefined, 'Pasta');
+    const empty = libraryRows(a.doc, USER_LIBRARY_SORT, '');
+    expect(empty.map((r) => r.name)).toEqual(['Pasta', 'gama', 'beta', 'Alfa']);
+    expect(empty[0]).toMatchObject({ kind: 'folder', typeLabel: 'Folder', expanded: false });
+    expect(empty[0]).not.toHaveProperty('hasChildren');
+    expect(empty[0]).not.toHaveProperty('useCount');
+    const filled = moveLibraryItem(moveLibraryItem(a.doc, idOf(doc, 'Alfa'), a.id)!.doc, idOf(doc, 'beta'), a.id)!.doc;
+    expect(libraryRows(filled, USER_LIBRARY_SORT, '')[0]).toMatchObject({ hasChildren: true, expanded: false });
+    expect(names(filled)).toEqual(['Pasta', 'gama']);
+    const open = setAllFoldersExpanded(filled, true)!;
+    expect(names(open)).toEqual(['Pasta', '.beta', '.Alfa', 'gama']);
+    expect(names(open, { column: 'name', descending: false })).toEqual(['gama', 'Pasta', '.Alfa', '.beta']);
+  });
+});
+
+describe('Symbol Properties', () => {
+  it('setSymbolProperties: nome e tipo juntos; instâncias com o próprio tipo e o mesmo conteúdo; recusa vazio e repetido; null sem mudança', () => {
+    const doc = scene3();
+    const alfa = idOf(doc, 'Alfa');
+    const result = setSymbolProperties(doc, alfa, { name: 'Bola', type: 'movieClip' }) as { doc: Doc };
+    const item = result.doc.library!.find((i) => i.id === alfa)!;
+    expect(item).toMatchObject({ name: 'Bola', symbolType: 'movieClip' });
+    expect(item.timeline.name).toBe('Bola');
+    const before = stage(doc).find((e) => e.instance?.symbolId === alfa)!;
+    const after = stage(result.doc).find((e) => e.instance?.symbolId === alfa)!;
+    expect(after).toBe(before);
+    expect(after.instance!.type).toBe('graphic');
+    expect(setSymbolProperties(doc, alfa, { name: 'BETA', type: 'graphic' })).toEqual({ refused: 'taken' });
+    expect(setSymbolProperties(doc, alfa, { name: '', type: 'graphic' })).toEqual({ refused: 'empty' });
+    expect(setSymbolProperties(doc, alfa, { name: 'Alfa', type: 'graphic' })).toBeNull();
+    expect(setSymbolProperties(doc, alfa, { name: 'ALFA', type: 'graphic' })).toBeNull();
+    expect(setSymbolProperties(doc, alfa, { name: 'Alfa', type: 'button' })).toHaveProperty('doc');
+    expect(setSymbolProperties(doc, 'nada', { name: 'x', type: 'button' })).toBeNull();
+  });
+
+  it('libraryCommands: Properties desabilitado com pasta', () => {
+    const doc = scene3();
+    const a = createLibraryFolder(doc, undefined, 'A');
+    expect(libraryCommands(a.doc, [a.id]).has('properties')).toBe(false);
+    expect(libraryCommands(a.doc, [a.id]).has('edit')).toBe(false);
+    expect(libraryCommands(a.doc, [idOf(doc, 'Alfa')]).has('properties')).toBe(true);
+  });
+});
+
+describe('ordenar, contar e buscar', () => {
+  it('nextLibrarySort: mesma coluna inverte, outra mantém o sentido', () => {
+    expect(nextLibrarySort(USER_LIBRARY_SORT, 'name')).toEqual({ column: 'name', descending: false });
+    expect(nextLibrarySort({ column: 'name', descending: false }, 'type')).toEqual({ column: 'type', descending: false });
+    expect(nextLibrarySort({ column: 'type', descending: true }, 'useCount')).toEqual({ column: 'useCount', descending: true });
+    expect(LIBRARY_COLUMNS).toEqual(['name', 'linkage', 'useCount', 'modified', 'type']);
+  });
+
+  it('libraryRows: chaves de cada coluna (Type por texto, Use Count com pasta 0, Date com pasta depois da mais nova), filhos ordenados na pasta, empate por nome crescente', () => {
+    let doc = scene3();
+    const [alfa, beta, gama] = [idOf(doc, 'Alfa'), idOf(doc, 'beta'), idOf(doc, 'gama')];
+    doc = { ...doc, library: doc.library!.map((i) => ({ ...i, modified: i.id === alfa ? 300 : i.id === beta ? 100 : 200 })) };
+    const f = createLibraryFolder(doc, undefined, 'Pasta');
+    const col = (column: LibraryColumn, descending: boolean) => names(f.doc, { column, descending });
+    // Type por texto: Button, Folder, Graphic, Movie Clip.
+    expect(col('type', false)).toEqual(['gama', 'Pasta', 'Alfa', 'beta']);
+    expect(col('type', true)).toEqual(['beta', 'Alfa', 'Pasta', 'gama']);
+    // Date: sem data 0; a pasta depois da mais nova.
+    expect(col('modified', false)).toEqual(['beta', 'gama', 'Alfa', 'Pasta']);
+    expect(col('modified', true)).toEqual(['Pasta', 'Alfa', 'gama', 'beta']);
+    // Use Count: todos 1 menos a pasta (0); empate pelo nome crescente nos dois sentidos.
+    expect(col('useCount', false)).toEqual(['Pasta', 'Alfa', 'beta', 'gama']);
+    expect(col('useCount', true)).toEqual(['Alfa', 'beta', 'gama', 'Pasta']);
+    // Linkage: tudo empata.
+    expect(col('linkage', false)).toEqual(['Alfa', 'beta', 'gama', 'Pasta']);
+    expect(col('linkage', true)).toEqual(['Alfa', 'beta', 'gama', 'Pasta']);
+    // Filhos ordenados entre si dentro da pasta aberta.
+    const inside = setAllFoldersExpanded(moveLibraryItem(moveLibraryItem(f.doc, gama, f.id)!.doc, alfa, f.id)!.doc, true)!;
+    expect(names(inside, { column: 'name', descending: false })).toEqual(['beta', 'Pasta', '.Alfa', '.gama']);
+    expect(names(inside, { column: 'name', descending: true })).toEqual(['Pasta', '.gama', '.Alfa', 'beta']);
+  });
+
+  it('libraryRows com busca: próprio nome, sem maiúsculas, pastas fechadas incluídas, lista plana; vazio devolve a árvore', () => {
+    const doc = scene3();
+    const a = createLibraryFolder(doc, undefined, 'Pasta');
+    const filled = moveLibraryItem(a.doc, idOf(doc, 'Alfa'), a.id)!.doc;
+    expect(names(filled, USER_LIBRARY_SORT, 'ALF')).toEqual(['Alfa']);
+    expect(names(filled, USER_LIBRARY_SORT, 'a')).toEqual(['Pasta', 'gama', 'beta', 'Alfa']);
+    expect(libraryRows(filled, USER_LIBRARY_SORT, 'a').every((r) => r.depth === 0 && !r.hasChildren)).toBe(true);
+    expect(names(filled, USER_LIBRARY_SORT, 'xyz')).toEqual([]);
+    // O nome da pasta não faz os filhos entrarem: só o próprio nome conta.
+    expect(names(filled, USER_LIBRARY_SORT, 'past')).toEqual(['Pasta']);
+    expect(names(filled, USER_LIBRARY_SORT, '')).toEqual(['Pasta', 'gama', 'beta']);
+  });
+
+  it('libraryCountLabel: items, 1 item found, N items found, 0 items found', () => {
+    const doc = scene3();
+    const f = createLibraryFolder(createLibraryFolder(doc, undefined, 'A').doc, undefined, 'B');
+    expect(libraryCountLabel(f.doc, '', 5)).toBe('5 items');
+    expect(libraryCountLabel(doc, '', 3)).toBe('3 items');
+    expect(libraryCountLabel(doc, 'x', 0)).toBe('0 items found');
+    expect(libraryCountLabel(doc, 'x', 1)).toBe('1 item found');
+    expect(libraryCountLabel(doc, 'x', 6)).toBe('6 items found');
+    expect(libraryCountLabel({ ...doc, library: undefined }, '', 0)).toBe('Empty library');
+  });
+
+  it('libraryUseCounts: palco, grupos, keyframes, outros símbolos, sem contar duas vezes', () => {
+    const doc = scene3();
+    expect([...libraryUseCounts(doc).values()]).toEqual([1, 1, 1]);
+    const nested = buildSymbolScene([
+      ['rect', [10, 10, 60, 60], '#ff0000', null],
+      ['click', [30, 30]],
+      ['symbol', 'graphic', 'Inner', 'top left'],
+      ['group'],
+      ['symbol', 'movie clip', 'Outer', 'top left'],
+    ]).doc;
+    const counts = libraryUseCounts(nested);
+    expect(counts.get(nested.library!.find((i) => i.name === 'Inner')!.id)).toBe(1);
+    expect(counts.get(nested.library!.find((i) => i.name === 'Outer')!.id)).toBe(1);
+  });
+
+  it('formatLibraryDate: 10/27/2026 9:23:54 PM', () => {
+    const at = (y: number, mo: number, d: number, h: number, mi: number, s: number) => Math.floor(new Date(y, mo - 1, d, h, mi, s).getTime() / 1000);
+    expect(formatLibraryDate(at(2026, 10, 27, 21, 23, 54))).toBe('10/27/2026 9:23:54 PM');
+    expect(formatLibraryDate(at(2026, 1, 5, 0, 5, 9))).toBe('1/5/2026 12:05:09 AM');
+    expect(formatLibraryDate(at(2026, 1, 5, 12, 0, 0))).toBe('1/5/2026 12:00:00 PM');
+  });
+});
+
+describe('seleção depois do histórico', () => {
+  it('librarySelectionAfter com lista: os de cima que voltaram, senão os que ainda existem', () => {
+    const doc = scene3();
+    const a = createLibraryFolder(doc, undefined, 'A');
+    const placed = moveLibraryItem(a.doc, idOf(doc, 'Alfa'), a.id)!.doc;
+    const deleted = deleteLibraryItems(placed, [a.id])!.doc;
+    const ref = (d: Doc) => [...(d.library ?? []), ...(d.libraryFolders ?? [])];
+    expect(librarySelectionAfter(ref(deleted), ref(placed), [])).toEqual([a.id]);
+    expect(librarySelectionAfter(ref(placed), ref(placed), [a.id, 'x'])).toEqual([a.id]);
+    expect(librarySelectionAfter(ref(deleted), ref(placed), null)).toBe(a.id);
+  });
+});
+
+describe('nenhum comando muta o documento congelado', () => {
+  it('passa por cada comando com o documento congelado', () => {
+    const doc = deepFreeze(scene3());
+    const [alfa, beta] = [idOf(doc, 'Alfa'), idOf(doc, 'beta')];
+    const a = createLibraryFolder(doc, undefined, 'A');
+    deepFreeze(a.doc);
+    expect(() => {
+      duplicateSymbol(doc, alfa, { name: 'x', type: 'button' }, 5);
+      renameLibraryItem(a.doc, a.id, 'Z');
+      setSymbolProperties(doc, alfa, { name: 'Bola', type: 'button' });
+      const moved = moveLibraryItem(a.doc, alfa, a.id)!;
+      deepFreeze(moved.doc);
+      setAllFoldersExpanded(moved.doc, true);
+      setFoldersExpanded(moved.doc, [a.id], true);
+      moveLibraryItem(moved.doc, beta, a.id, 'keep');
+      const renamed = (renameLibraryItem(moved.doc, beta, 'Alfa') as { doc: Doc }).doc;
+      deepFreeze(renamed);
+      moveLibraryItem(renamed, beta, a.id, 'replace');
+      moveLibraryItem(renamed, beta, a.id, 'keep');
+      deleteLibraryItems(moved.doc, [a.id]);
+      libraryRows(moved.doc, USER_LIBRARY_SORT, 'a');
+      libraryFolderTree(moved.doc);
+      libraryUseCounts(moved.doc);
+      libraryCommands(moved.doc, [a.id]);
+      findLibraryEntry(moved.doc, a.id);
+    }).not.toThrow();
+  });
+
+  it('libraryFolderTree: todas as pastas, cada nível por nome crescente', () => {
+    const doc = scene3();
+    const z = createLibraryFolder(doc, undefined, 'Zeta');
+    const a = createLibraryFolder(z.doc, undefined, 'alfa');
+    const child = createLibraryFolder(a.doc, a.id, 'filha');
+    expect(libraryFolderTree(child.doc)).toEqual([
+      { id: a.id, name: 'alfa', depth: 0 },
+      { id: child.id, name: 'filha', depth: 1 },
+      { id: z.id, name: 'Zeta', depth: 0 },
+    ]);
+  });
+});
+
+describe('repointInstances', () => {
+  it('toda instância de from passa a apontar para to, com tipo e matriz; não muta e não resolve', () => {
+    const doc = deepFreeze(scene3());
+    const [alfa, beta] = [idOf(doc, 'Alfa'), idOf(doc, 'beta')];
+    const before = stage(doc).find((e) => e.instance?.symbolId === beta)!;
+    const next = repointInstances(doc, beta, alfa);
+    const after = stage(next).find((e) => e.matrix === before.matrix)!;
+    expect(after.instance).toEqual({ symbolId: alfa, type: before.instance!.type });
+    expect(after.pivot).toEqual(before.pivot);
+    expect(next.library!.map((i) => i.id)).toEqual(doc.library!.map((i) => i.id));
+    expect(repointInstances(doc, 'nada', alfa)).toBe(doc);
+  });
+});
+
+// ---- ----
+
+describe('unusedLibraryItems', () => {
+  /** Inner dentro de Outer (sem uso na cena: nada o põe lá), mais Used na cena e Lonely sem nada. */
+  function nested(): Doc {
+    const inner = buildSymbolScene([['rect', [0, 0, 20, 20], '#ff0000', null], ['click', [10, 10]], ['symbol', 'graphic', 'Inner', 'center']]);
+    const outer = buildSymbolScene([['rect', [100, 0, 120, 20], '#00ff00', null], ['selectall'], ['symbol', 'movie clip', 'Outer', 'center']], inner.doc);
+    return outer.doc;
+  }
+  const idOf = (doc: Doc, name: string): string => doc.library!.find((i) => i.name === name)!.id;
+
+  it('símbolo só dentro de símbolo sem uso, em qualquer profundidade', () => {
+    const doc = nested();
+    // Outer está na cena: tudo é usado.
+    expect(unusedLibraryItems(doc)).toEqual([]);
+    const gone = { ...doc, timelines: [{ ...doc.timelines[0]!, layers: doc.timelines[0]!.layers.map((l) => ({ ...l, keyframes: l.keyframes.map((k) => ({ ...k, elements: [] })) })) }] };
+    expect(unusedLibraryItems(gone).sort()).toEqual([idOf(doc, 'Inner'), idOf(doc, 'Outer')].sort());
+  });
+
+  it('pastas nunca e o plano abre só as pastas fechadas que escondem item (passo library.expand); com busca, só entre os achados sem abrir pasta', () => {
+    const doc = nested();
+    const emptied: Doc = { ...doc, timelines: [{ ...doc.timelines[0]!, layers: doc.timelines[0]!.layers.map((l) => ({ ...l, keyframes: l.keyframes.map((k) => ({ ...k, elements: [] })) })) }] };
+    const outerId = idOf(doc, 'Outer');
+    const made = createLibraryFolder(emptied, undefined, 'Pasta');
+    const moved = moveLibraryItem(made.doc, outerId, made.id)!.doc;
+    expect(unusedLibraryItems(moved)).not.toContain(made.id);
+    const plan = selectUnusedPlan(moved, USER_LIBRARY_SORT, '');
+    expect(plan.select).toContain(outerId);
+    expect(libraryFoldersOf(plan.opened!).find((f) => f.id === made.id)?.expanded).toBe(true);
+    // Já aberta: nada a abrir.
+    expect(selectUnusedPlan(plan.opened!, USER_LIBRARY_SORT, '').opened).toBeNull();
+    const searched = selectUnusedPlan(moved, USER_LIBRARY_SORT, 'inner');
+    expect(searched.select).toEqual([idOf(doc, 'Inner')]);
+    expect(searched.opened).toBeNull();
+  });
+});
+
+describe('libraryDependencies e libraryCommands', () => {
+  it('Copy leva o símbolo, os que ele usa e o conteúdo das pastas escolhidas', () => {
+    const inner = buildSymbolScene([['rect', [0, 0, 20, 20], '#ff0000', null], ['click', [10, 10]], ['symbol', 'graphic', 'Inner', 'center']]);
+    const doc = buildSymbolScene([['rect', [100, 0, 120, 20], '#00ff00', null], ['selectall'], ['symbol', 'movie clip', 'Outer', 'center']], inner.doc).doc;
+    const outer = doc.library!.find((i) => i.name === 'Outer')!;
+    const deps = libraryDependencies(doc, [outer.id, 'nao-existe']);
+    expect(deps.symbols.map((i) => i.name).sort()).toEqual(['Inner', 'Outer']);
+    expect(deps.folders).toEqual([]);
+    const f = createLibraryFolder(doc, undefined, 'Pasta');
+    const inFolder = moveLibraryItem(f.doc, doc.library!.find((i) => i.name === 'Inner')!.id, f.id)!.doc;
+    expect(libraryDependencies(inFolder, [f.id]).symbols.map((i) => i.name)).toEqual(['Inner']);
+    expect(libraryDependencies(inFolder, [f.id]).folders.map((x) => x.name)).toEqual(['Pasta']);
+  });
+
+  it('cut e copy pedem seleção; paste e selectUnused sempre; a externa só abre e fecha pastas', () => {
+    const doc = scene3();
+    const one = [doc.library![0]!.id];
+    expect(libraryCommands(doc, one).has('cut')).toBe(true);
+    expect(libraryCommands(doc, one).has('copy')).toBe(true);
+    expect(libraryCommands(doc, []).has('cut')).toBe(false);
+    expect(libraryCommands(doc, []).has('paste')).toBe(true);
+    expect(libraryCommands(doc, []).has('selectUnused')).toBe(true);
+    expect([...libraryCommands(doc, one, { readOnly: true })]).toEqual([]);
+  });
+});
+
+describe('item de fonte na Library', () => {
+  const item = { kind: 'font' as const, id: 'media-1', name: 'Fonte A', family: 'Arial', font: 'Arial-BoldMT', style: 'Bold', fauxBold: false, fauxItalic: false, bitmapText: false, size: 12 };
+  const doc: Doc = { ...createDocument('l.nfl'), media: [item] };
+
+  it('item de fonte: linha "Font", sem Duplicate e Edit, Properties com um só', () => {
+    expect(libraryRows(doc, USER_LIBRARY_SORT, '')).toMatchObject([{ id: 'media-1', kind: 'font', name: 'Fonte A', typeLabel: 'Font', useCount: 0 }]);
+    const cmds = libraryCommands(doc, ['media-1']);
+    expect(cmds.has('duplicate')).toBe(false);
+    expect(cmds.has('edit')).toBe(false);
+    expect(cmds.has('properties')).toBe(true);
+    expect(cmds.has('rename')).toBe(true);
+  });
+});

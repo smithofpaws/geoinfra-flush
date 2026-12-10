@@ -1,0 +1,97 @@
+# Pacotes portáteis do Flush: num push de tag v* gera os quatro pacotes (Windows x64 e arm64, Linux x64 e arm64)
+# e os publica numa Release com o nome da tag. A tag tem de ser v<versão do package.json>. A tag anotada e as notas vêm da publicação do
+# repositório público (as notas da Release são a mensagem da tag anotada, lida pela API).
+# Sem artefatos do Actions: cada job de pacote envia os arquivos direto para a Release, que nasce em rascunho e só é publicada
+# se os dois sistemas deram certo (a cota de armazenamento de artefatos da conta estourou na v0.4.0, e ela só é recalculada a
+# cada 6 a 12 horas). Disparo manual (workflow_dispatch, `tag`): refaz uma tag que já existe sem movê-la.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag a publicar (v<versão do package.json>, já existente)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Criar a Release em rascunho
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Se já existe (uma corrida anterior que caiu no meio), segue e o upload sobrescreve os arquivos.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "A Release de $TAG já existe."
+            exit 0
+          fi
+          # As notas são a mensagem da tag anotada (gravada pela publicação), lida pela API: o gh não lê as notas da tag quando recebe --repo.
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
+          if [ "${ref%% *}" = tag ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/${ref#* }" --jq '.message' > notas.txt
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/commits/${ref#* }" --jq '.message' > notas.txt
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Flush ${TAG#v}" --notes-file notas.txt --verify-tag --draft
+
+  package:
+    needs: draft
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Conferir a tag contra a versão
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "v$version" ]; then
+            echo "A tag $TAG não é v$version (versão do package.json): ajuste a versão ou a tag."
+            exit 1
+          fi
+      - run: npm run dist
+      - name: Enviar os pacotes para a Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(dist/Flush-*.zip dist/Flush-*.AppImage dist/Flush-update-*.json)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "Nenhum pacote em dist/."
+            exit 1
+          fi
+          ls -l "${files[@]}"
+          gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publicar a Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size)"'

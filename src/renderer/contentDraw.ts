@@ -1,0 +1,930 @@
+// O desenho do conteúdo do palco (tirado do drawShape.ts): formas, traços, grupos, instâncias, bitmap, texto e contornos num canvas 2D, em coordenadas do palco (a escala de zoom
+// vem do contexto). É o que a página do Export HTML Canvas leva junto do player: nada daqui importa React, componentes nem a ponte do Electron (fontStore e bitmapStore são os estados
+// sem interface). O drawShape.ts ficou com os auxílios de autoria (destaques, previews, alças) e reexporta tudo isto, então nenhum import de fora mudou.
+// O preto e o branco daqui (a moldura do texto, o círculo da instância vazia, a cruz de registro) são marcas do original, iguais em qualquer tema: cor do documento, não da interface
+// (`// doc-color`). Nada daqui lê token do :root (`uiColor`): a página do HTML Canvas e o Worker não têm `document`.
+import { bitmapQuad } from '../core/bitmap';
+import { bitmapFillPlan, MISSING_BITMAP_FILL_COLOR, type BitmapPatch } from '../core/bitmapFill';
+import { activeBitmap, bitmapImage } from './bitmapStore';
+import { applyColorEffects, colorTransformOf, recolorShape, composeColorTransforms, isIdentityTransform, transformColor, type ColorTransform } from '../core/colorEffect';
+import { childInsideLayer, rasterOf } from '../core/filterRaster';
+import { drawRasterElement } from './filterPaint';
+import type { FrameContent, GroupElement } from '../core/document';
+import { isTweenFrame, type TweenFrame } from '../core/shapeTween';
+import { compose, IDENTITY, invert, type Matrix } from '../core/affine';
+import { textQuad } from '../core/text/element';
+import { compositeText, framePixels, textFrame, type DotPhase, type TextRaster } from '../core/text/raster';
+import { rasterBaseOf, textLayoutOf, textRasterOf } from './fontStore';
+import { contentBounds, instanceRegistration, isEmptyInstance, isLoopBlank, placedElement, placedFrame, type PlacedFrame } from '../core/group';
+import { pixelMemo } from '../core/drawCache';
+import { canSkipElement, fillGroupBox, outsideView, strokeBatchBox, viewBoxOf, viewBoxOfRect, type PaintBox } from '../core/viewCull';
+import { batchesOf, loopsOf, type DeviceRect } from '../core/stillEdit';
+import { type Box, type Point, type Segment } from '../core/geometry';
+import { isRoughPattern, shapeBounds, strokeCap, strokeJoin, strokeMiter, strokePaintOf, type BitmapFill, type Fill, type Shape, type Stroke } from '../core/shape';
+import { roughLineWidth, roughPaint, type RoughMarks } from '../core/roughStroke';
+import { boxOfSegments, canvasPaint, fillEllipse, strokeEllipse } from './gradientPaint';
+import { paintMaskedGroup } from './maskPaint';
+import { context2d, newCanvas, readsFrequently, type ScratchCanvas } from './canvasFactory';
+import { type StrokeBatch, type StrokeChain } from '../core/strokePaint';
+import { drawnThickness, isHairline, snapCoord, straightRaster, strokeMarks, type StrokeMarks } from '../core/strokeStyle';
+
+/**
+ * Um vértice a até 1 twip de um pixel inteiro vai para ele no preenchimento. O original não deixa fresta entre dois preenchimentos que se
+ * encostam numa borda dessas (o corte da Selection e a caixa dos grupos passam 1 twip do pixel: 44,95 e 205,05): a coluna fica cheia, sem
+ * o fio de fundo que o antisserrilhado do canvas deixa.
+ */
+const SLIVER = 1 / 20 + 1e-6;
+const snapSliver = (v: number): number => {
+  const r = Math.round(v);
+  return Math.abs(v - r) <= SLIVER ? r : v;
+};
+
+export function tracePath(path: Path2D, loop: readonly Segment[]) {
+  const first = loop[0];
+  if (!first) return;
+  path.moveTo(snapSliver(first.a[0]), snapSliver(first.a[1]));
+  for (const s of loop) {
+    if (s.line) path.lineTo(snapSliver(s.b[0]), snapSliver(s.b[1]));
+    else path.quadraticCurveTo(s.c[0], s.c[1], snapSliver(s.b[0]), snapSliver(s.b[1]));
+  }
+  path.closePath();
+}
+
+/**
+ * `pixel` é o tamanho de um pixel do dispositivo em unidades do palco (1 / (zoom × devicePixelRatio)).
+ * O original desenha os traços *retos* de largura ímpar deslocados meio pixel de tela para a direita e
+ * para baixo: um traço de 1 px em x = 50 ocupa exatamente a coluna 50. Traços curvos e preenchimentos não têm esse
+ * deslocamento (como nas imagens do original).
+ */
+export function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, pixel = 1) {
+  drawShapeIn(ctx, shape, pixel, cullOf(ctx));
+}
+
+function drawShapeIn(ctx: CanvasRenderingContext2D, shape: Shape, pixel: number, cull: Cull) {
+  drawFillsIn(ctx, shape, cull);
+  drawStrokesIn(ctx, shape, pixel, cull);
+}
+
+// ---------- caminho guardado e pulo fora da vista ----------
+
+/**
+ * A vista de quem desenha: a caixa do canvas do contexto em unidades do palco e o tamanho de um pixel; 'all' = dentro de algo já pulado (o estado do
+ * contexto é posto e nada é pintado); null = sem pulo (fora do palco, ou com a chave de teste desligada).
+ */
+type Cull = { readonly view: Box; readonly pixel: number } | 'all' | null;
+
+let cacheOn = true;
+/** Só o efeito de desenho do palco liga (beginStageCull): exportações, miniaturas e compare desenham tudo, como sempre. */
+let stageCull = false;
+/** O quadro de edição só pinta a região que a edição mudou: o pulo usa o retângulo (em pixels de uma tela do tamanho do palco) no lugar da tela inteira. */
+let stageClip: { readonly clip: DeviceRect; readonly width: number; readonly height: number } | null = null;
+const stats = { fillPathsBuilt: 0, strokePathsBuilt: 0, skipped: 0 };
+
+/** O palco embrulha o desenho aqui (como beginTextAuthoring): só dentro dele o que está inteiro fora da tela do contexto não é pintado. Devolve o que desfaz. */
+export function beginStageCull(clip?: DeviceRect, size?: readonly [number, number]): () => void {
+  const before = stageCull;
+  const beforeClip = stageClip;
+  stageCull = true;
+  stageClip = clip && size ? { clip, width: size[0], height: size[1] } : null;
+  return () => {
+    stageCull = before;
+    stageClip = beforeClip;
+  };
+}
+
+/** A chave de teste. false = o desenho de antes (caminho refeito a cada chamada, sem pulo); true = caminho guardado e pulo. Trocar esvazia os caches de caminho. */
+export function setDrawCache(on: boolean): void {
+  if (on === cacheOn) return;
+  cacheOn = on;
+  fillCache = new WeakMap();
+  strokeMemo = pixelMemo();
+}
+export const drawCacheOn = (): boolean => cacheOn;
+
+/** Contadores desde o último reset: caminhos de preenchimento e de traço montados, e pinturas puladas (grupo de cor, lote ou elemento). */
+export interface DrawCacheStats {
+  readonly fillPathsBuilt: number;
+  readonly strokePathsBuilt: number;
+  readonly skipped: number;
+}
+export const drawCacheStats = (): DrawCacheStats => ({ ...stats });
+export function resetDrawCacheStats(): void {
+  stats.fillPathsBuilt = 0;
+  stats.strokePathsBuilt = 0;
+  stats.skipped = 0;
+}
+
+function cullOf(ctx: CanvasRenderingContext2D): Cull {
+  if (!cacheOn || !stageCull) return null;
+  const t = ctx.getTransform();
+  const m = { a: t.a, b: t.b, c: t.c, d: t.d, tx: t.e, ty: t.f };
+  // A região só vale para as telas do tamanho do palco (o palco, a da mascarada e a da silhueta); uma tela de filtro de outro tamanho usa a vista dela.
+  const r = stageClip && stageClip.width === ctx.canvas.width && stageClip.height === ctx.canvas.height ? stageClip.clip : null;
+  const view = r ? viewBoxOfRect(m, r) : viewBoxOf(m, ctx.canvas.width, ctx.canvas.height);
+  const scale = Math.hypot(t.a, t.b);
+  return view && scale > 0 ? { view, pixel: 1 / scale } : null;
+}
+
+const culled = (cull: Cull, box: PaintBox | null): boolean => cull === 'all' || (cull !== null && outsideView(box, cull.view, cull.pixel));
+
+const grownBox = (b: Box, by: number): Box => ({ minX: b.minX - by, minY: b.minY - by, maxX: b.maxX + by, maxY: b.maxY + by });
+
+// Formas são imutáveis: os laços e os caminhos de uma forma que não mudou (os grupos, num desenho grande) não são refeitos a cada quadro.
+
+/** Um grupo de cor do preenchimento: os laços, a caixa (do gradiente e do pulo) e o caminho (montado na primeira pintura). */
+interface FillItem {
+  readonly fill: Fill;
+  readonly loops: readonly (readonly Segment[])[];
+  readonly box: Box | null;
+  path?: Path2D;
+  /** O gradiente criado uma vez (só depende do preenchimento e da caixa; o CanvasGradient vale em qualquer tela): undefined = ainda não criado. */
+  paint?: string | CanvasGradient | null;
+}
+let fillCache = new WeakMap<Shape, FillItem[]>();
+
+function fillItemsOf(shape: Shape): FillItem[] {
+  const hit = cacheOn ? fillCache.get(shape) : undefined;
+  if (hit) return hit;
+  const items = loopsOf(shape).map(({ fill, loops }): FillItem => ({ fill, loops, box: fillGroupBox(loops) }));
+  if (cacheOn) fillCache.set(shape, items);
+  return items;
+}
+
+function fillPathOf(item: FillItem): Path2D {
+  if (!item.path) {
+    const path = new Path2D();
+    item.loops.forEach((loop) => tracePath(path, loop));
+    stats.fillPathsBuilt++;
+    item.path = path;
+  }
+  return item.path;
+}
+
+function fillPaintOf(ctx: CanvasRenderingContext2D, item: FillItem): string | CanvasGradient | null {
+  if (item.paint === undefined) item.paint = canvasPaint(ctx, item.fill, item.box!);
+  return item.paint;
+}
+
+export function drawFills(ctx: CanvasRenderingContext2D, shape: Shape) {
+  drawFillsIn(ctx, shape, cullOf(ctx));
+}
+
+/**
+ * A faixa ou o canto de 1 pixel como tela própria. Esticar o pedaço de uma imagem maior deixa a suavização ler os vizinhos de fora dele (o degradê que a borda estendida
+ * não tem); uma tela só com a faixa é amostrada pela borda, que se repete. Uma tela por imagem e pedaço.
+ */
+const patchCanvases = new WeakMap<object, Map<string, ScratchCanvas>>();
+function patchCanvas(image: CanvasImageSource, p: BitmapPatch, kx: number, ky: number): ScratchCanvas {
+  let per = patchCanvases.get(image);
+  if (!per) patchCanvases.set(image, (per = new Map()));
+  const key = `${p.sx},${p.sy},${p.sw},${p.sh}`;
+  let canvas = per.get(key);
+  if (!canvas) {
+    const [w, h] = [Math.max(1, Math.round(p.sw * kx)), Math.max(1, Math.round(p.sh * ky))];
+    canvas = newCanvas(w, h);
+    const c = context2d(canvas);
+    c.imageSmoothingEnabled = false;
+    c.drawImage(image, p.sx * kx, p.sy * ky, w, h, 0, 0, w, h);
+    per.set(key, canvas);
+  }
+  return canvas;
+}
+
+/**
+ * Um preenchimento de bitmap. O padrão não fica no FillItem (a imagem chega depois da forma: a repintura do onBitmapsDecoded cobre, como no bitmap do palco); o caminho vem do
+ * memo de sempre. Ladrilhado = padrão do canvas com a matriz; não repetido = recorte pela região e os pedaços do plano (miolo, faixas e cantos). A suavização é a do item.
+ */
+function drawBitmapFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, item: FillItem): void {
+  const bitmap = activeBitmap(fill.mediaId);
+  const plan = bitmapFillPlan(fill, bitmap, item.box ?? { minX: 0, minY: 0, maxX: 0, maxY: 0 });
+  if (plan.kind === 'none') return;
+  const path = fillPathOf(item);
+  if (plan.kind === 'missing' || !bitmap) {
+    ctx.fillStyle = MISSING_BITMAP_FILL_COLOR;
+    ctx.fill(path, 'nonzero');
+    return;
+  }
+  const image = bitmapImage(bitmap, fill.recolor, readsFrequently(ctx));
+  if (!image) return;
+  // A tela de um bitmap enorme é reduzida num eixo (bitmapCache): a imagem é esticada de volta ao tamanho do item.
+  const [kx, ky] = [(image as { width: number }).width / bitmap.width, (image as { height: number }).height / bitmap.height];
+  const m = plan.matrix;
+  ctx.save();
+  ctx.imageSmoothingEnabled = plan.smooth;
+  if (plan.kind === 'tiled') {
+    const pattern = ctx.createPattern(image, 'repeat');
+    if (pattern) {
+      pattern.setTransform(new DOMMatrix([m.a / kx, m.b / kx, m.c / ky, m.d / ky, m.tx, m.ty]));
+      ctx.fillStyle = pattern;
+      ctx.fill(path, 'nonzero');
+    }
+  } else {
+    ctx.clip(path, 'nonzero');
+    ctx.transform(m.a, m.b, m.c, m.d, m.tx, m.ty);
+    // Cada pedaço de fora entra 1 pixel do bitmap por baixo do vizinho de dentro e o miolo vem por último: a borda suavizada de cada um cai sobre a mesma cor, sem a fresta que deixaria.
+    const [core, ...outside] = plan.patches;
+    const drawn = (p: BitmapPatch): void => {
+      const piece = patchCanvas(image, p, kx, ky);
+      let { dx, dy, dw, dh } = p;
+      if (dx + dw <= 0) dw += 1;
+      else if (dx >= bitmap.width) [dx, dw] = [dx - 1, dw + 1];
+      if (dy + dh <= 0) dh += 1;
+      else if (dy >= bitmap.height) [dy, dh] = [dy - 1, dh + 1];
+      ctx.drawImage(piece, dx, dy, dw, dh);
+    };
+    for (const p of outside.filter((q) => q.sw === 1 && q.sh === 1)) drawn(p);
+    for (const p of outside.filter((q) => q.sw !== 1 || q.sh !== 1)) drawn(p);
+    if (core) ctx.drawImage(image, core.sx * kx, core.sy * ky, core.sw * kx, core.sh * ky, core.dx, core.dy, core.dw, core.dh);
+  }
+  ctx.restore();
+}
+
+function drawFillsIn(ctx: CanvasRenderingContext2D, shape: Shape, cull: Cull) {
+  const items = fillItemsOf(shape);
+  items.forEach((item, i) => {
+    const { fill } = item;
+    if (culled(cull, item.box)) {
+      stats.skipped++;
+      // O estado que a pintura deixaria: a cor sólida é de graça; o gradiente só se é o último (o próximo grupo põe o dele).
+      if (!fill.gradient) ctx.fillStyle = fill.color;
+      else if (i === items.length - 1 && item.box) {
+        const paint = fillPaintOf(ctx, item);
+        if (paint !== null) ctx.fillStyle = paint;
+      }
+      return;
+    }
+    if (fill.bitmap) {
+      drawBitmapFill(ctx, fill.bitmap, item);
+      return;
+    }
+    // Com gradiente, a caixa dos laços decide o intervalo do Overflow; a elipse (radial deformado) é pintada à parte.
+    const box = fill.gradient ? item.box : null;
+    const paint = box ? fillPaintOf(ctx, item) : fill.color;
+    const path = fillPathOf(item);
+    if (paint === null) {
+      fillEllipse(ctx, path, fill.gradient!, box!);
+      return;
+    }
+    ctx.fillStyle = paint;
+    // Com o preenchimento sempre à direita, buracos têm orientação oposta e o nonzero os respeita.
+    ctx.fill(path, 'nonzero');
+  });
+}
+
+/**
+ * Um quadro de Shape Tween: cada cor de preenchimento é pintada de uma vez com a regra par-ímpar sobre todos os laços dela (dois contornos
+ * que se sobrepõem deixam o meio vazio) e os traços vão por cima.
+ */
+export function drawTweenFrame(ctx: CanvasRenderingContext2D, frame: TweenFrame, pixel = 1) {
+  for (const { fill, loops } of frame.fills) {
+    const path = new Path2D();
+    loops.forEach((loop) => tracePath(path, loop));
+    const box = fill.gradient ? boxOfSegments(loops.flat() as Segment[]) : null;
+    const paint = box ? canvasPaint(ctx, fill, box) : fill.color;
+    if (paint === null) {
+      fillEllipse(ctx, path, fill.gradient!, box!);
+      continue;
+    }
+    ctx.fillStyle = paint;
+    ctx.fill(path, 'evenodd');
+  }
+  drawStrokes(ctx, frame.strokes, pixel);
+}
+
+const outlineShapes = new WeakMap<TweenFrame, Shape>();
+
+/** O quadro de Shape Tween na camada em contorno (e no onion Outlines): cada segmento de laço e de traço, em linhas de 1 pixel de tela. */
+export function drawTweenOutline(ctx: CanvasRenderingContext2D, frame: TweenFrame, color: string, pixel: number) {
+  let shape = outlineShapes.get(frame);
+  if (!shape) {
+    const loops = frame.fills.flatMap((f) => f.loops.flatMap((loop) => loop.map((seg) => ({ seg, left: null, right: null, stroke: null }))));
+    outlineShapes.set(frame, (shape = { edges: [...loops, ...frame.strokes.edges] }));
+  }
+  drawOutline(ctx, shape, color, pixel);
+}
+
+/** O que `shownFrameAt` devolve, desenhado: o conteúdo do keyframe (desenho solto e elementos) ou o quadro interpolado; `outline` = a cor da linha. */
+export function drawShown(ctx: CanvasRenderingContext2D, shown: FrameContent | TweenFrame, pixel: number, outline?: string) {
+  if (isTweenFrame(shown)) {
+    if (outline) drawTweenOutline(ctx, shown, outline, pixel);
+    else drawTweenFrame(ctx, shown, pixel);
+  } else if (outline) {
+    drawOutline(ctx, shown.shape, outline, pixel);
+    drawElementsOutline(ctx, shown.elements, outline, pixel);
+  } else {
+    drawShape(ctx, shown.shape, pixel);
+    drawElements(ctx, shown.elements, pixel);
+  }
+}
+
+/** As marcas (traços e pontos) de cada cadeia de uma forma que não mudou: o padrão não é refeito a cada quadro. */
+const marksCache = new WeakMap<Shape, WeakMap<StrokeChain, StrokeMarks>>();
+
+export function marksOf(shape: Shape, chain: StrokeChain, stroke: Stroke): StrokeMarks {
+  let byChain = marksCache.get(shape);
+  if (!byChain) marksCache.set(shape, (byChain = new WeakMap()));
+  let marks = byChain.get(chain);
+  if (!marks) {
+    // O padrão é medido nas coordenadas do conteúdo do elemento (grupo ou instância com matriz): a inversa da matriz com que ele foi posto.
+    const frame = placedFrame(shape);
+    const toLocal = frame ? (invert(frame.matrix) ?? undefined) : undefined;
+    byChain.set(chain, (marks = strokeMarks(chain, stroke, toLocal)));
+  }
+  return marks;
+}
+
+const isAxisAligned = (s: Segment) => s.line && (Math.abs(s.a[0] - s.b[0]) < 1e-9 || Math.abs(s.a[1] - s.b[1]) < 1e-9);
+
+/** O ponto com só a coordenada de fora da reta (a perpendicular a ela) encaixada na grade de pixels: o padrão continua onde estava ao longo dela. */
+function snapAcross(p: Point, seg: Segment, widthPx: number, pixel: number): Point {
+  if (!isAxisAligned(seg)) return p;
+  return Math.abs(seg.a[1] - seg.b[1]) < 1e-9 ? [p[0], snapCoord(p[1], widthPx, pixel)] : [snapCoord(p[0], widthPx, pixel), p[1]];
+}
+
+/** O Path2D das linhas e o dos pontos de um lote aleatório: só as marcas (a largura muda com o zoom, o caminho não). */
+const roughPathCache = new WeakMap<StrokeBatch, { lines: Path2D; discs: Path2D; hasDiscs: boolean; cap: 'round' | 'butt'; join: 'round' | 'miter' }>();
+
+/** Pontos como um círculo de raio r levado pela parte linear da matriz do elemento (elipse num grupo esticado), um por marca. */
+export function addDiscs(path: Path2D, discs: RoughMarks['discs'], linear: readonly [number, number, number, number]) {
+  const circle = new Path2D();
+  circle.arc(0, 0, 1, 0, Math.PI * 2);
+  for (const d of discs) path.addPath(circle, new DOMMatrix([linear[0] * d.r, linear[1] * d.r, linear[2] * d.r, linear[3] * d.r, d.center[0], d.center[1]]));
+}
+
+/** `paintIt` falso (lote pulado): só põe o estado do contexto que a pintura deixaria (decisão 1). */
+function drawRoughBatch(ctx: CanvasRenderingContext2D, shape: Shape, batch: StrokeBatch, pixel: number, paintIt = true) {
+  const { stroke, chains } = batch;
+  let entry = roughPathCache.get(batch);
+  if (!entry) {
+    const paint = roughPaint(shape, batch, pixel);
+    const lines = new Path2D();
+    for (const line of paint.lines) {
+      line.points.forEach((p, k) => (k === 0 ? lines.moveTo(p[0], p[1]) : lines.lineTo(p[0], p[1])));
+    }
+    const discs = new Path2D();
+    addDiscs(discs, paint.discs, paint.linear);
+    roughPathCache.set(batch, (entry = { lines, discs, hasDiscs: paint.discs.length > 0, cap: paint.cap, join: paint.join }));
+  }
+  if (!paintIt) {
+    if (entry.hasDiscs) {
+      if (!stroke.gradient) ctx.fillStyle = stroke.color;
+      return;
+    }
+    ctx.lineCap = entry.cap;
+    ctx.lineJoin = entry.join;
+    ctx.miterLimit = strokeMiter(stroke);
+    ctx.lineWidth = roughLineWidth(stroke, placedFrame(shape), pixel);
+    if (!stroke.gradient) ctx.strokeStyle = stroke.color;
+    return;
+  }
+  // O gradiente do traço cobre a caixa do lote com a meia espessura de cada lado (as marcas vão pintadas com ele, nas coordenadas do palco).
+  const box = stroke.gradient ? boxOfSegments(chains.flatMap((c) => c.edges.map((e) => e.seg))) : null;
+  const grown = box && { minX: box.minX - stroke.thickness / 2, minY: box.minY - stroke.thickness / 2, maxX: box.maxX + stroke.thickness / 2, maxY: box.maxY + stroke.thickness / 2 };
+  const paint = grown ? canvasPaint(ctx, strokePaintOf(stroke), grown) : stroke.color;
+  if (entry.hasDiscs) {
+    if (paint === null) fillEllipse(ctx, entry.discs, stroke.gradient!, grown!);
+    else {
+      ctx.fillStyle = paint;
+      ctx.fill(entry.discs);
+    }
+    return;
+  }
+  ctx.lineCap = entry.cap;
+  ctx.lineJoin = entry.join;
+  ctx.miterLimit = strokeMiter(stroke);
+  ctx.lineWidth = roughLineWidth(stroke, placedFrame(shape), pixel);
+  if (paint === null) {
+    strokeEllipse(ctx, entry.lines, stroke.gradient!, grown!);
+    return;
+  }
+  ctx.strokeStyle = paint;
+  ctx.stroke(entry.lines);
+}
+
+/** Um lote de traço pronto para pintar: o estado do contexto, a caixa do gradiente e a do pulo, e o caminho (montado na primeira pintura). */
+interface StrokeItem {
+  readonly batch: StrokeBatch;
+  /** Ragged, Stipple e Hatched passam por drawRoughBatch (marcas aleatórias, caixa 'unbounded'). */
+  readonly rough: boolean;
+  readonly width: number;
+  readonly raster: ReturnType<typeof straightRaster>;
+  readonly cap: CanvasLineCap;
+  readonly join: CanvasLineJoin;
+  readonly miter: number;
+  readonly lineWidth: number;
+  readonly dotted: boolean;
+  readonly grown: Box | null;
+  readonly box: PaintBox | null;
+  /** O caminho do traço; no Dotted, o dos pontos (preenchido). */
+  path?: Path2D;
+  /** O gradiente do traço criado uma vez (a caixa `grown` não muda); undefined = ainda não criado. */
+  paint?: string | CanvasGradient | null;
+}
+let strokeMemo = pixelMemo<Shape, StrokeItem[]>();
+
+function strokeItem(batch: StrokeBatch, frame: PlacedFrame | undefined, pixel: number): StrokeItem {
+  const { stroke, chains } = batch;
+  // O Hairline tem sempre 1 pixel de tela; um Solid fino, espessura × zoom, no mínimo 1 pixel.
+  const width = isHairline(stroke) ? pixel : Math.max(drawnThickness(stroke, frame), pixel);
+  const raster = straightRaster(width / pixel, !!stroke.hinting, !!stroke.pattern);
+  const rough = isRoughPattern(stroke.pattern);
+  const cap = strokeCap(stroke);
+  // O gradiente do traço cobre a caixa do lote com a meia espessura de cada lado.
+  const box = stroke.gradient ? boxOfSegments(chains.flatMap((c) => c.edges.map((e) => e.seg))) : null;
+  return {
+    batch,
+    rough,
+    width,
+    raster,
+    cap: stroke.pattern ? (raster.butt ? 'butt' : 'round') : raster.butt && stroke.hinting ? 'butt' : cap === 'none' ? 'butt' : cap === 'square' ? 'square' : 'round',
+    join: stroke.pattern ? 'round' : strokeJoin(stroke),
+    miter: strokeMiter(stroke),
+    lineWidth: stroke.hinting || raster.snap ? raster.widthPx * pixel : width,
+    dotted: stroke.pattern?.kind === 'dotted',
+    grown: box && { minX: box.minX - stroke.thickness / 2, minY: box.minY - stroke.thickness / 2, maxX: box.maxX + stroke.thickness / 2, maxY: box.maxY + stroke.thickness / 2 },
+    box: rough ? 'unbounded' : strokeBatchBox(batch, frame, pixel),
+  };
+}
+
+function strokeItemsOf(shape: Shape, pixel: number): StrokeItem[] {
+  const make = (): StrokeItem[] => {
+    const batches = batchesOf(shape);
+    const frame = placedFrame(shape);
+    return batches.map((batch) => strokeItem(batch, frame, pixel));
+  };
+  return cacheOn ? strokeMemo.get(shape, pixel, make) : make();
+}
+
+/** O Path2D do lote (ou o dos pontos, no Dotted), pelos mesmos passos de sempre com o `pixel`. */
+function strokePathOf(shape: Shape, item: StrokeItem, pixel: number): Path2D {
+  if (item.path) return item.path;
+  const { stroke, chains } = item.batch;
+  const frame = placedFrame(shape);
+  const { raster, width } = item;
+  const path = new Path2D();
+  const dots: Point[] = [];
+  for (const chain of chains) {
+    const { edges, closed } = chain;
+    const allStraight = edges.every((e) => e.seg.line);
+    if (stroke.pattern) {
+      const marks = marksOf(shape, chain, stroke);
+      for (const dash of marks.dashes) {
+        dash.segs.forEach((seg, k) => {
+          const a = raster.snap ? snapAcross(seg.a, seg, raster.widthPx, pixel) : seg.a;
+          const b = raster.snap ? snapAcross(seg.b, seg, raster.widthPx, pixel) : seg.b;
+          if (k === 0) path.moveTo(a[0], a[1]);
+          else path.lineTo(a[0], a[1]);
+          if (seg.line) path.lineTo(b[0], b[1]);
+          else path.quadraticCurveTo(seg.c[0], seg.c[1], b[0], b[1]);
+        });
+      }
+      for (const dot of marks.dots) dots.push(dot.center);
+      continue;
+    }
+    // O original alinha traços retos com a grade de pixels. Retas horizontais e verticais de 1 a 3 pixels de tela (ou com Hinting) ficam
+    // exatamente na grade (snapCoord); as outras de largura ímpar levam meio pixel para a direita e para baixo, e as de largura par
+    // nenhum. Só caminhos todos retos são encaixados, para não quebrar a continuidade entre retas e curvas.
+    const snap = raster.snap && edges.every((e) => isAxisAligned(e.seg));
+    const odd = Math.max(1, Math.round(width / pixel)) % 2 === 1;
+    const half = !snap && odd && allStraight ? pixel / 2 : 0;
+    const at = (q: Point): Point => (snap ? [snapCoord(q[0], raster.widthPx, pixel), snapCoord(q[1], raster.widthPx, pixel)] : [q[0] + half, q[1] + half]);
+    const first = at(edges[0]!.seg.a);
+    path.moveTo(first[0], first[1]);
+    for (const { seg } of edges) {
+      if (seg.line) {
+        const b = at(seg.b);
+        path.lineTo(b[0], b[1]);
+      } else path.quadraticCurveTo(seg.c[0], seg.c[1], seg.b[0], seg.b[1]);
+    }
+    if (closed) path.closePath();
+  }
+  let made = path;
+  if (item.dotted) {
+    // Um ponto é um círculo de diâmetro = espessura, levado pela parte linear da matriz do elemento (elipse num grupo esticado), sem mínimo de pixel.
+    const circle = new Path2D();
+    circle.arc(0, 0, drawnThickness(stroke, frame) / 2, 0, Math.PI * 2);
+    const m = frame?.matrix;
+    made = new Path2D();
+    for (const c of dots) made.addPath(circle, new DOMMatrix([m?.a ?? 1, m?.b ?? 0, m?.c ?? 0, m?.d ?? 1, c[0], c[1]]));
+  }
+  stats.strokePathsBuilt++;
+  item.path = made;
+  return made;
+}
+
+function strokePaintCached(ctx: CanvasRenderingContext2D, item: StrokeItem): string | CanvasGradient | null {
+  if (item.paint === undefined) item.paint = canvasPaint(ctx, strokePaintOf(item.batch.stroke), item.grown!);
+  return item.paint;
+}
+
+/** Traços por cima dos preenchimentos, como no original. */
+export function drawStrokes(ctx: CanvasRenderingContext2D, shape: Shape, pixel = 1) {
+  drawStrokesIn(ctx, shape, pixel, cullOf(ctx));
+}
+
+function drawStrokesIn(ctx: CanvasRenderingContext2D, shape: Shape, pixel: number, cull: Cull) {
+  const items = strokeItemsOf(shape, pixel);
+  // Um estilo de traço é pintado de uma vez só (um ctx.stroke por lote): com alfa, cantos e cruzamentos do mesmo traço não escurecem.
+  items.forEach((item, i) => {
+    const { stroke } = item.batch;
+    const skip = culled(cull, item.box);
+    if (skip) stats.skipped++;
+    // Ragged, Stipple e Hatched são desenhados pelas marcas de roughStroke (um ctx.stroke ou um ctx.fill por lote).
+    if (item.rough) {
+      drawRoughBatch(ctx, shape, item.batch, pixel, !skip);
+      return;
+    }
+    // O estado do contexto fica posto também no lote pulado: quem desenha depois (um destaque, a cruz do registro) herda lineCap e lineJoin.
+    ctx.lineCap = item.cap;
+    ctx.lineJoin = item.join;
+    ctx.miterLimit = item.miter;
+    ctx.lineWidth = item.lineWidth;
+    if (skip) {
+      if (!stroke.gradient) {
+        if (item.dotted) ctx.fillStyle = stroke.color;
+        else ctx.strokeStyle = stroke.color;
+      } else if (i === items.length - 1 && item.grown) {
+        const paint = strokePaintCached(ctx, item);
+        if (paint !== null) {
+          if (item.dotted) ctx.fillStyle = paint;
+          else ctx.strokeStyle = paint;
+        }
+      }
+      return;
+    }
+    const path = strokePathOf(shape, item, pixel);
+    const paint = item.grown ? strokePaintCached(ctx, item) : stroke.color;
+    if (item.dotted) {
+      if (paint === null) fillEllipse(ctx, path, stroke.gradient!, item.grown!);
+      else {
+        ctx.fillStyle = paint;
+        ctx.fill(path);
+      }
+      return;
+    }
+    if (paint === null) {
+      strokeEllipse(ctx, path, stroke.gradient!, item.grown!);
+      return;
+    }
+    ctx.strokeStyle = paint;
+    ctx.stroke(path);
+  });
+}
+
+/**
+ * Grupos por cima do desenho solto: a forma de cada um e, em cima dela, os grupos de dentro, de baixo para cima (recursivo).
+ * Desenha o conteúdo posto (a matriz do elemento já aplicada): o traço sai com a espessura gravada, sem escalar.
+ */
+export function drawElements(ctx: CanvasRenderingContext2D, elements: readonly GroupElement[], pixel = 1, insideLayer = false) {
+  drawElementsIn(ctx, elements, pixel, insideLayer, cullOf(ctx));
+}
+
+function drawElementsIn(ctx: CanvasRenderingContext2D, elements: readonly GroupElement[], pixel: number, insideLayer: boolean, cull: Cull) {
+  // O Color Effect das instâncias entra aqui, num ponto só (palco, onion, Library, esmaecido e compare); os recoloridos já não têm efeito.
+  // O quadro mostrado de uma instância sem nada a mostrar (Looping) não desenha nem o circulinho; a marca se perde no efeito de cor, por isso sai antes.
+  // O botão invisível aparece mesmo com o quadro mostrado vazio (a marca de Looping não o tira).
+  const visible = elements.some(isLoopBlank) ? elements.filter((e) => !isLoopBlank(e) || (hitAreasDraw && e.hitOnly !== undefined)) : elements;
+  for (const element of applyColorEffects(visible)) {
+    // O elemento inteiro fora da vista. Texto, bitmap, instância em raster e instância vazia fecham o desenho com save/restore, então nem são
+    // percorridos; grupo, Drawing Object e instância em vetor são percorridos com tudo pulado (o estado do contexto continua sendo posto).
+    const out = cull === 'all' || (cull !== null && canSkipElement(element, cull.view, cull.pixel, textLayoutOf));
+    if (out && cull !== 'all') stats.skipped++;
+    const inner: Cull = out ? 'all' : cull;
+    // O botão invisível (só o Hit desenha) aparece no palco como o Hit em ciano translúcido, no lugar do circulinho.
+    if (hitAreasDraw && element.hitOnly && isEmptyInstance(element)) {
+      if (!out) drawHitArea(ctx, element, pixel, inner);
+      continue;
+    }
+    // A instância de um símbolo vazio é só um circulinho no registro.
+    if (isEmptyInstance(element)) {
+      if (!out) drawEmptyInstance(ctx, instanceRegistration(element), pixel);
+      continue;
+    }
+    // O bitmap é desenhado pela matriz do elemento (a mídia nunca é refeita).
+    if (element.bitmap) {
+      if (!out) drawBitmapElement(ctx, element);
+      continue;
+    }
+    // O campo de texto é desenhado pelo rasterizador do core (as letras e a caixa), na matriz do elemento.
+    if (element.text) {
+      if (out) continue;
+      // O campo com filtro ligado passa pelo raster dos filtros, como a instância (sem Blending: o texto não tem).
+      const textPlan = rasterOf(element, insideLayer);
+      if (textPlan && textPlan !== 'skip') drawRasterElement(ctx, element, textPlan, pixel, insideLayer);
+      else drawTextElement(ctx, element);
+      continue;
+    }
+    // Filtros e Blending trabalham em pixels: a instância vai para o raster (o ponto único: palco, onion, Library, esmaecido, compare).
+    const plan = rasterOf(element, insideLayer);
+    if (plan === 'skip') continue;
+    if (plan) {
+      if (!out) drawRasterElement(ctx, element, plan, pixel, insideLayer);
+      continue;
+    }
+    const g = placedElement(element);
+    // A Mask de dentro de uma instância corta as mascaradas (o grupo `masking` que o conteúdo da instância traz); fora da vista não desenha nada.
+    if (g.masking) {
+      if (!out) {
+        const insideMask = childInsideLayer(element, insideLayer);
+        paintMaskedGroup(ctx, g, (target) => {
+          drawShapeIn(target, g.shape, pixel, inner);
+          drawElementsIn(target, g.elements.slice(0, -1), pixel, insideMask, inner);
+        });
+      }
+      continue;
+    }
+    drawShapeIn(ctx, g.shape, pixel, inner);
+    drawElementsIn(ctx, g.elements, pixel, childInsideLayer(element, insideLayer), inner);
+  }
+}
+
+/**
+ * Um bitmap no palco: a imagem inteira levada pela matriz do elemento; Allow smoothing desligado (o que a importação deixa) = vizinho mais
+ * próximo, ligado = interpolado. Enquanto a mídia decodifica não desenha nada (bitmapCache pede o redesenho).
+ */
+export function drawBitmapElement(ctx: CanvasRenderingContext2D, element: GroupElement): void {
+  const ref = element.bitmap;
+  const item = ref && activeBitmap(ref.mediaId);
+  const image = item && ref ? bitmapImage(item, ref.recolor, readsFrequently(ctx)) : null;
+  if (!item || !image) return;
+  const m = element.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+  ctx.save();
+  ctx.transform(m.a, m.b, m.c, m.d, m.tx, m.ty);
+  ctx.imageSmoothingEnabled = !!item.smoothing;
+  // O tamanho do item (a tela de um bitmap enorme é reduzida num eixo, bitmapCache).
+  ctx.drawImage(image, 0, 0, item.width, item.height);
+  ctx.restore();
+}
+
+/**
+ * O desenho do palco (e do compare) mostra o que é só de autoria, como o pontilhado da caixa do Dynamic e do Input; Export Image, GIF, vídeo,
+ * Library e o raster dos filtros não. O ponto único, em vez de um parâmetro por função: quem desenha para o palco embrulha o desenho aqui.
+ */
+let authoringDraw = false;
+/** A fase do pontilhado (r-dots): o padrão fica preso ao pixel (0, 0) do canvas do palco, que não se move com a janela; o compare passa a de cada captura. */
+let authoringPhase: DotPhase = [0, 0];
+/** Um canvas de fora do palco (máscara, filtros) não coincide com a grade da tela: a fase [0, 0] só vale no canvas do palco. */
+export function withTextAuthoring<T>(draw: () => T, phase: DotPhase = [0, 0], hitAreas = false): T {
+  const end = beginTextAuthoring(phase, hitAreas);
+  try {
+    return draw();
+  } finally {
+    end();
+  }
+}
+/** O mesmo em duas chamadas, para um desenho longo que não cabe numa função (o efeito do palco): devolve o que desfaz. */
+export function beginTextAuthoring(phase: DotPhase = [0, 0], hitAreas = true): () => void {
+  const before = authoringDraw;
+  const beforePhase = authoringPhase;
+  const beforeHits = hitAreasDraw;
+  authoringDraw = true;
+  authoringPhase = phase;
+  hitAreasDraw = hitAreas;
+  return () => {
+    authoringDraw = before;
+    authoringPhase = beforePhase;
+    hitAreasDraw = beforeHits;
+  };
+}
+
+/** O Hit dos botões invisíveis em ciano translúcido é do palco; o compare dos PNG exportados (sem ele) o desliga. */
+let hitAreasDraw = false;
+const HIT_COLOR = '#00ffff80'; // doc-color
+const hitTinted = new WeakMap<object, { shape: Shape; elements: readonly GroupElement[] }>();
+const tintedGroup = (g: GroupElement): GroupElement => ({ ...g, shape: recolorShape(g.shape, () => HIT_COLOR), elements: g.elements.map(tintedGroup) });
+function drawHitArea(ctx: CanvasRenderingContext2D, element: GroupElement, pixel: number, cull: Cull): void {
+  const hit = element.hitOnly!;
+  let tinted = hitTinted.get(hit);
+  if (!tinted) hitTinted.set(hit, (tinted = { shape: recolorShape(hit.shape, () => HIT_COLOR), elements: hit.elements.map(tintedGroup) }));
+  const m = element.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+  ctx.save();
+  ctx.transform(m.a, m.b, m.c, m.d, m.tx, m.ty);
+  drawShapeIn(ctx, tinted.shape, pixel, cull);
+  drawElementsIn(ctx, tinted.elements, pixel, false, cull);
+  ctx.restore();
+}
+
+/**
+ * As exportações (Export Image, GIF e vídeo) desenham o texto como o palco, mas o campo é composto pelo core (compositeText) sobre os pixels do canvas
+ * (getImageData/putImageData da caixa do raster) em vez do multiply + lighter, que pintam a caixa branca sobre fundo transparente; o core trata o alfa. Sem pontilhado.
+ */
+let exactText = false;
+export function withExactText<T>(draw: () => T): T {
+  const before = exactText;
+  exactText = true;
+  try {
+    return draw();
+  } finally {
+    exactText = before;
+  }
+}
+
+/** O raster do campo composto sobre os pixels do canvas (a transformação do contexto já é a identidade). */
+function compositeRaster(ctx: CanvasRenderingContext2D, raster: TextRaster): void {
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  const x0 = Math.max(0, raster.x);
+  const y0 = Math.max(0, raster.y);
+  const x1 = Math.min(w, raster.x + raster.width);
+  const y1 = Math.min(h, raster.y + raster.height);
+  if (x1 <= x0 || y1 <= y0) return;
+  const got = ctx.getImageData(x0, y0, x1 - x0, y1 - y0);
+  const under = { width: got.width, height: got.height, data: new Uint8Array(got.data.buffer, got.data.byteOffset, got.data.byteLength) };
+  const done = compositeText(under, { ...raster, x: raster.x - x0, y: raster.y - y0 });
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(done.data), done.width, done.height), x0, y0);
+}
+
+const textCanvases = new WeakMap<TextRaster, { cover: ScratchCanvas; ink: ScratchCanvas }>();
+
+/** As duas telas de um raster: 255 − cobertura (para o multiply) e a tinta (para o lighter), as dos três canais. */
+function textImages(raster: TextRaster): { cover: ScratchCanvas; ink: ScratchCanvas } {
+  const base = rasterBaseOf(raster);
+  let hit = textCanvases.get(base);
+  if (hit) return hit;
+  const make = (pick: (i: number) => number) => {
+    const canvas = newCanvas(raster.width, raster.height);
+    const image = new ImageData(raster.width, raster.height);
+    for (let i = 0; i < raster.width * raster.height; i++) {
+      for (let c = 0; c < 3; c++) image.data[i * 4 + c] = pick(i * 3 + c);
+      image.data[i * 4 + 3] = 255;
+    }
+    context2d(canvas).putImageData(image, 0, 0);
+    return canvas;
+  };
+  hit = { cover: make((i) => 255 - raster.coverage[i]!), ink: make((i) => raster.ink[i]!) };
+  textCanvases.set(base, hit);
+  return hit;
+}
+
+/**
+ * Um campo de texto no palco: o raster do core (cinza e Bitmap por cobertura igual nos três canais; subpixel por canal) em duas passadas, `multiply` com
+ * 1 − cobertura e `lighter` com a tinta (dst × (1 − cobertura) + tinta), e a caixa do Dynamic e do Input em pixels de tela (borda sempre; pontilhado só na autoria).
+ * Desenha em pixels de tela (a transformação do contexto vira a matriz do raster). Sobre fundo transparente (raster de filtros) o multiply deixa um fundo claro:
+ * o texto dentro de uma instância com filtro não foi conferido.
+ */
+export function drawTextElement(ctx: CanvasRenderingContext2D, element: GroupElement, authoring = authoringDraw): void {
+  const t = ctx.getTransform();
+  const stage: Matrix = { a: t.a, b: t.b, c: t.c, d: t.d, tx: t.e, ty: t.f };
+  const device = compose(stage, element.matrix ?? IDENTITY);
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const frame = textFrame(element, stage);
+  if (frame && (frame.kind === 'border' || (authoring && !exactText))) {
+    const { fill, black } = framePixels(frame, authoringPhase);
+    if (fill) {
+      ctx.fillStyle = '#ffffff'; // doc-color: marca do original, igual em qualquer tema
+      ctx.fillRect(fill[0], fill[1], fill[2] - fill[0] + 1, fill[3] - fill[1] + 1);
+    }
+    ctx.fillStyle = '#000000'; // doc-color: marca do original, igual em qualquer tema
+    for (const [x, y] of black) ctx.fillRect(x, y, 1, 1);
+  }
+  const raster = textRasterOf(element, device, Math.hypot(t.a, t.b));
+  if (raster && raster.width > 0 && exactText) compositeRaster(ctx, raster);
+  else if (raster && raster.width > 0) {
+    const { cover, ink } = textImages(raster);
+    ctx.imageSmoothingEnabled = false;
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.drawImage(cover, raster.x, raster.y);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(ink, raster.x, raster.y);
+  }
+  ctx.restore();
+}
+
+const alphaCanvases = new WeakMap<TextRaster, ScratchCanvas>();
+
+/**
+ * O campo sobre fundo transparente (o raster dos filtros): alfa = a média da cobertura dos três canais e a cor = a tinta dividida por ela (o raster do
+ * core guarda tinta já multiplicada pela cobertura). Sem a caixa do Dynamic e do Input (a autoria não passa pelos filtros).
+ */
+export function drawTextAlpha(ctx: CanvasRenderingContext2D, element: GroupElement): void {
+  const t = ctx.getTransform();
+  const stage: Matrix = { a: t.a, b: t.b, c: t.c, d: t.d, tx: t.e, ty: t.f };
+  const device = compose(stage, element.matrix ?? IDENTITY);
+  const raster = textRasterOf(element, device, Math.hypot(t.a, t.b));
+  if (!raster || raster.width <= 0) return;
+  const base = rasterBaseOf(raster);
+  let canvas = alphaCanvases.get(base);
+  if (!canvas) {
+    canvas = newCanvas(raster.width, raster.height);
+    const image = new ImageData(raster.width, raster.height);
+    for (let i = 0; i < raster.width * raster.height; i++) {
+      const alpha = (raster.coverage[i * 3]! + raster.coverage[i * 3 + 1]! + raster.coverage[i * 3 + 2]!) / 765;
+      for (let c = 0; c < 3; c++) image.data[i * 4 + c] = alpha > 0 ? Math.min(255, Math.round(raster.ink[i * 3 + c]! / alpha)) : 0;
+      image.data[i * 4 + 3] = Math.round(alpha * 255);
+    }
+    context2d(canvas).putImageData(image, 0, 0);
+    alphaCanvases.set(base, canvas);
+  }
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(canvas, raster.x, raster.y);
+  ctx.restore();
+}
+
+/** O quadrilátero de um bitmap em 1 pixel de tela na cor dada (camada em contorno e destaque da seleção). */
+export function strokeQuad(ctx: CanvasRenderingContext2D, quad: readonly Point[], color: string, pixel: number): void {
+  const half = pixel / 2;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = pixel;
+  ctx.beginPath();
+  quad.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x + half, y + half) : ctx.lineTo(x + half, y + half)));
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** O circulinho de uma instância de símbolo vazio: tamanho fixo de tela, no registro. */
+export function drawEmptyInstance(ctx: CanvasRenderingContext2D, at: Point, pixel: number): void {
+  ctx.save();
+  ctx.strokeStyle = '#000000'; // doc-color: marca do original, igual em qualquer tema
+  ctx.lineWidth = pixel;
+  ctx.beginPath();
+  ctx.arc(at[0] + pixel / 2, at[1] + pixel / 2, 4 * pixel, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Camada em contorno: cada aresta da forma, de traço ou só borda de preenchimento, vira uma linha de `widthPx` pixels de tela (1; 3 para o
+ * que está selecionado), sem preenchimento. As retas de largura ímpar levam o meio pixel de drawStrokes.
+ */
+export function drawOutline(ctx: CanvasRenderingContext2D, shape: Shape, color: string, pixel: number, widthPx = 1) {
+  drawOutlineIn(ctx, shape, color, pixel, widthPx, cullOf(ctx));
+}
+
+/** A caixa das arestas de uma forma que não mudou (o pulo do contorno não percorre as arestas a cada desenho). */
+const boundsCache = new WeakMap<Shape, Box | null>();
+function boundsOf(shape: Shape): Box | null {
+  let box = boundsCache.get(shape);
+  if (box === undefined) boundsCache.set(shape, (box = shapeBounds(shape)));
+  return box;
+}
+
+function drawOutlineIn(ctx: CanvasRenderingContext2D, shape: Shape, color: string, pixel: number, widthPx: number, cull: Cull) {
+  // A forma inteira fora da vista (a linha mais grossa do contorno tem 3 pixels); o desenho é fechado por save/restore, nada vaza.
+  if (cull) {
+    const box = boundsOf(shape);
+    if (culled(cull, box && grownBox(box, Math.max(3, widthPx + 1) * pixel))) {
+      stats.skipped++;
+      return;
+    }
+  }
+  ctx.save();
+  traceOutline(ctx, shape, widthPx % 2 === 1 ? pixel / 2 : 0);
+  ctx.lineWidth = widthPx * pixel;
+  ctx.lineCap = 'square';
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** O caminho de drawOutline: cada aresta solta, as retas deslocadas `half` (o meio pixel das larguras ímpares), as curvas não. */
+export function traceOutline(ctx: CanvasRenderingContext2D, shape: Shape, half: number) {
+  ctx.beginPath();
+  for (const { seg } of shape.edges) {
+    if (seg.line) {
+      ctx.moveTo(seg.a[0] + half, seg.a[1] + half);
+      ctx.lineTo(seg.b[0] + half, seg.b[1] + half);
+    } else {
+      ctx.moveTo(seg.a[0], seg.a[1]);
+      ctx.quadraticCurveTo(seg.c[0], seg.c[1], seg.b[0], seg.b[1]);
+    }
+  }
+}
+
+/**
+ * drawElements de uma camada em contorno: a forma de cada grupo (com a matriz aplicada) e os de dentro, em linhas de 1 pixel. o Color Effect de uma
+ * instância age na cor da linha dela e na dos de dentro (Tint vermelho 50% sobre #4fff4f dá #a77f27, como o original); a linha sai opaca, sem o alfa.
+ */
+export function drawElementsOutline(ctx: CanvasRenderingContext2D, elements: readonly GroupElement[], color: string, pixel: number, effect?: ColorTransform) {
+  drawElementsOutlineIn(ctx, elements, color, pixel, effect, cullOf(ctx));
+}
+
+function drawElementsOutlineIn(ctx: CanvasRenderingContext2D, elements: readonly GroupElement[], color: string, pixel: number, effect: ColorTransform | undefined, cull: Cull) {
+  for (const element of elements) {
+    // O elemento (com os de dentro) inteiro fora da vista: a caixa dos grupos + 3 pixels.
+    if (cull) {
+      const box = contentBounds(element);
+      if (culled(cull, box && grownBox(box, 3 * pixel))) {
+        stats.skipped++;
+        continue;
+      }
+    }
+    const own = element.instance?.colorEffect ? colorTransformOf(element.instance.colorEffect) : null;
+    const t = own ? (effect ? composeColorTransforms(effect, own) : own) : effect;
+    const line = t && !isIdentityTransform(t) ? transformColor(color, t).slice(0, 7) : color;
+    // O bitmap numa camada em contorno é o quadrilátero (não como o original); o texto também.
+    const quad = bitmapQuad(element) ?? textQuad(element);
+    if (quad) {
+      strokeQuad(ctx, quad, line, pixel);
+      continue;
+    }
+    const g = placedElement(element);
+    drawOutlineIn(ctx, g.shape, line, pixel, 1, cull);
+    // O que está dentro da instância leva o efeito dela por cima do que veio de fora (aplicado uma vez, já composto).
+    drawElementsOutlineIn(ctx, g.elements, color, pixel, t, cull);
+  }
+}

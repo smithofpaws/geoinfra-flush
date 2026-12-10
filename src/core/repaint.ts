@@ -1,0 +1,592 @@
+// Repintar a seleção: o que Properties, Color, Swatches e as caixas do Tools mudam quando algo está
+// selecionado, e a barra de ferramentas (a cor da próxima forma). Regras como o original
+//. Código puro e imutável: só troca estilos de aresta, nunca a geometria, e nunca
+// cria traço ou preenchimento onde não havia.
+
+import type { FrameContent, FrameElement } from './document';
+import { isDrawingObject, type PaintColors, type StrokeSummary } from './drawingObject';
+import { isEmptyGroup } from './editInPlace';
+import { groupsOnly, hasShapeParts, type FrameEdit, type FrameSelection } from './group';
+import { canonicalColor } from './color';
+import { tidyRuns } from './text/edit';
+import { ROUGH_DEFAULTS, type HatchedParams, type RaggedParams, type StippleParams } from './roughParams';
+import { gradientLook, withMatrix, type Gradient } from './gradient';
+import { fittedSideFills, wholeShapeStrokeGradient } from './gradientPlace';
+import type { PickedStyle } from './paint';
+import { commitSelection, reliftParts, toggleParts, type LiftedSelection, type SelectionParts } from './selection';
+import {
+  HAIRLINE_THICKNESS,
+  cleanupShape,
+  gradientFill,
+  sameFill,
+  sameStroke,
+  strokeCap,
+  strokeJoin,
+  strokeMiter,
+  strokeScale,
+  strokeStyleItem,
+  withStrokePaint,
+  withStrokeStyle,
+  type CapType,
+  type Edge,
+  type Fill,
+  type JoinType,
+  type Shape,
+  type Stroke,
+  type StrokePattern,
+  type StrokeScale,
+  type StrokeStyleItem,
+} from './shape';
+import { FILL_ONLY_TOOLS, STROKE_ONLY_TOOLS, type ToolId } from './tools';
+
+/** Ajustes de traço da barra: espessura, pontas, cantos, limite do canto vivo e o estilo. */
+export interface StrokeSettings {
+  thickness: number;
+  cap: CapType;
+  join: JoinType;
+  miterLimit: number;
+  /** o item da lista Style da barra. Com 'hairline', `thickness` é a espessura de antes (volta ao escolher outro estilo). */
+  style: StrokeStyleItem;
+  /** os últimos parâmetros de cada estilo usados na barra (a lista os aplica). Fábrica 6/6 e 3, não passam de uma sessão para outra. */
+  dash: { readonly dash: number; readonly gap: number };
+  dotSpace: number;
+  /** os últimos parâmetros de cada estilo dados na barra (janela, lista com seleção, Eyedropper). Fábrica: ROUGH_DEFAULTS. */
+  ragged: RaggedParams;
+  stipple: StippleParams;
+  hatched: HatchedParams;
+  sharpCorners: boolean;
+  scale: StrokeScale;
+  hinting: boolean;
+}
+/** Traço padrão do original: 1 px, round, round, miter 3, Solid, Dashed 6/6, Dotted 3, Scale Normal, sem Hinting nem Sharp corners. */
+export const DEFAULT_STROKE_SETTINGS: StrokeSettings = {
+  thickness: 1,
+  cap: 'round',
+  join: 'round',
+  miterLimit: 3,
+  style: 'solid',
+  dash: { dash: 6, gap: 6 },
+  dotSpace: 3,
+  ragged: ROUGH_DEFAULTS.ragged,
+  stipple: ROUGH_DEFAULTS.stipple,
+  hatched: ROUGH_DEFAULTS.hatched,
+  sharpCorners: false,
+  scale: 'normal',
+  hinting: false,
+};
+
+/** O gesto do Color que gerou a mudança: decide as linhas "Stroke Color" no History (paintStepLines). */
+export type GradientGesture = 'typeFromSolid' | 'typeSwitch' | 'addStop' | 'dragStop' | 'removeStop' | 'linearRGB' | 'overflow' | 'stopColor' | 'sample';
+/** 'refit': cada alvo é ajustado de novo (Type, Swatches, seletor); 'keep': quem já tem gradiente mantém a matriz (ponteiros, cor, Overflow, Linear RGB). */
+export type GradientFit = 'refit' | 'keep';
+
+/** Uma mudança pedida por um dos quatro caminhos (Properties, Color, Swatches, Tools). */
+export type PaintChange =
+  | { kind: 'fillColor'; color: string }
+  | { kind: 'noFill' }
+  | { kind: 'strokeColor'; color: string }
+  | { kind: 'noStroke' }
+  | { kind: 'thickness'; thickness: number }
+  | { kind: 'cap'; cap: CapType }
+  | { kind: 'join'; join: JoinType }
+  | { kind: 'miterLimit'; miterLimit: number }
+  /** lista Style: Solid (pattern null), Dashed ou Dotted; `thickness` = a que um Hairline selecionado recebe (a da barra). */
+  | { kind: 'strokePattern'; pattern: StrokePattern | null; thickness: number }
+  /** lista Style: Hairline (sem padrão, espessura HAIRLINE_THICKNESS). */
+  | { kind: 'hairline' }
+  /** OK da janela Stroke Style: padrão, espessura e Sharp corners em todos os traços. */
+  | { kind: 'strokeDialog'; pattern: StrokePattern | null; thickness: number; sharpCorners: boolean }
+  | { kind: 'strokeScale'; scale: StrokeScale }
+  | { kind: 'strokeHinting'; hinting: boolean }
+  | { kind: 'fillGradient'; gradient: Gradient; fit: GradientFit; gesture: GradientGesture; solid?: string }
+  | { kind: 'strokeGradient'; gradient: Gradient; fit: GradientFit; gesture: GradientGesture };
+
+/** "Sem cor": a mudança que apaga e solta a seleção (no original nada fica selecionado depois dela). */
+export const isClearChange = (c: PaintChange): boolean => c.kind === 'noFill' || c.kind === 'noStroke';
+
+/** Quais partes de uma aresta a mudança alcança: os dois lados do preenchimento e o traço. */
+interface Reach {
+  left: boolean;
+  right: boolean;
+  stroke: boolean;
+}
+const EVERYTHING: Reach = { left: true, right: true, stroke: true };
+
+// A cor sólida nova tira o gradiente: só é "igual" quem não tem gradiente e já tem a cor.
+const recolor = (f: Fill | null, color: string): Fill | null => (f && (f.gradient || f.color !== color) ? { color } : f);
+
+/** O traço com só o atributo da mudança trocado; o mesmo objeto quando o valor efetivo já é o pedido. */
+function restyle(t: Stroke, c: PaintChange): Stroke | null {
+  switch (c.kind) {
+    case 'noStroke':
+      return null;
+    case 'strokeColor':
+      return t.color === c.color && !t.gradient ? t : withStrokePaint(t, { color: c.color });
+    case 'thickness':
+      return t.thickness === c.thickness ? t : { ...t, thickness: c.thickness };
+    case 'cap':
+      return strokeCap(t) === c.cap ? t : { ...t, cap: c.cap };
+    case 'join':
+      return strokeJoin(t) === c.join ? t : { ...t, join: c.join };
+    case 'miterLimit':
+      return strokeMiter(t) === c.miterLimit ? t : { ...t, miterLimit: c.miterLimit };
+    case 'strokePattern': {
+      // Um Hairline selecionado recebe a espessura guardada na barra (escolha do Flush); os outros mantêm a deles.
+      const base = strokeStyleItem(t) === 'hairline' ? { ...t, thickness: c.thickness } : t;
+      return withStrokeStyle(base, { pattern: c.pattern });
+    }
+    case 'hairline':
+      return t.thickness === HAIRLINE_THICKNESS && !t.pattern ? t : withStrokeStyle({ ...t, thickness: HAIRLINE_THICKNESS }, { pattern: null });
+    case 'strokeDialog':
+      return withStrokeStyle(t.thickness === c.thickness ? t : { ...t, thickness: c.thickness }, { pattern: c.pattern, sharpCorners: c.sharpCorners });
+    case 'strokeScale':
+      return withStrokeStyle(t, { scale: c.scale });
+    case 'strokeHinting':
+      return withStrokeStyle(t, { hinting: c.hinting });
+    default:
+      return t;
+  }
+}
+
+/** Os gradientes já ajustados de uma mudança fillGradient/strokeGradient: o Fill de cada lado e o gradiente do traço. */
+interface Fit {
+  fills?: ReadonlyMap<string, Fill>;
+  stroke?: Gradient;
+  /** Os traços já trocados, um por traço de origem: as arestas de um mesmo traço continuam compartilhando o objeto. */
+  inked: Map<Stroke, Stroke>;
+}
+
+/** O traço com a tinta em gradiente do Fit: com 'keep' quem já tem gradiente mantém a matriz dele. */
+function inkedStroke(t: Stroke, c: Extract<PaintChange, { kind: 'strokeGradient' }>, fit: Fit): Stroke {
+  let next = fit.inked.get(t);
+  if (!next) {
+    const g = c.fit === 'keep' && t.gradient ? withMatrix(c.gradient, t.gradient.matrix) : fit.stroke!;
+    const made = withStrokePaint(t, gradientFill(g));
+    fit.inked.set(t, (next = sameStroke(made, t) ? t : made));
+  }
+  return next;
+}
+
+/** A aresta repintada só no que `reach` alcança; a mesma aresta se nada mudou. */
+function paintEdge(e: Edge, c: PaintChange, reach: Reach, index: number, fit: Fit): Edge {
+  let { left, right, stroke } = e;
+  if (c.kind === 'fillGradient') {
+    const pick = (old: Fill | null, key: string): Fill | null => {
+      const next = old && fit.fills?.get(key);
+      return next && !sameFill(next, old) ? next : old;
+    };
+    if (reach.left) left = pick(left, `${index}L`);
+    if (reach.right) right = pick(right, `${index}R`);
+  } else if (c.kind === 'strokeGradient') {
+    if (reach.stroke && stroke) stroke = inkedStroke(stroke, c, fit);
+  } else if (c.kind === 'fillColor') {
+    if (reach.left) left = recolor(left, c.color);
+    if (reach.right) right = recolor(right, c.color);
+  } else if (c.kind === 'noFill') {
+    if (reach.left) left = null;
+    if (reach.right) right = null;
+  } else if (reach.stroke && stroke) stroke = restyle(stroke, c);
+  return left === e.left && right === e.right && stroke === e.stroke ? e : { ...e, left, right, stroke };
+}
+
+/** A forma com cada aresta repintada em `reach(i)`; a própria forma se nenhuma mudou. Não mexe na geometria nem em `run`. */
+function paintEdges(shape: Shape, c: PaintChange, reach: (i: number) => Reach, fit: Fit): Shape {
+  let changed = false;
+  const edges = shape.edges.map((e, i) => {
+    const next = paintEdge(e, c, reach(i), i, fit);
+    if (next !== e) changed = true;
+    return next;
+  });
+  return changed ? { edges } : shape;
+}
+
+/**
+ * A mudança aplicada a TODA a forma (um Drawing Object inteiro; a parte flutuante, que só tem o selecionado):
+ * fillColor troca a cor de cada lado com preenchimento (lado vazio continua vazio); noFill esvazia todos os lados;
+ * strokeColor, thickness, cap, join e miterLimit trocam só o próprio atributo de cada aresta com traço (aresta sem traço
+ * continua sem); noStroke tira todos os traços. Aresta que não muda (valor efetivo igual) mantém a identidade; nada mudou
+ * → devolve o próprio `shape`. Não limpa nem funde.
+ */
+export function repaintShape(shape: Shape, change: PaintChange, whole: Shape = shape): Shape {
+  return paintEdges(shape, change, () => EVERYTHING, fitFor(shape, change, 'all', whole));
+}
+
+/**
+ * Os gradientes de `change` ajustados: cada região à sua caixa (os lados de `sides` em `shape`) e o traço à forma inteira
+ * `whole` (todo o desenho solto, com a espessura). Outras mudanças não precisam de ajuste.
+ */
+function fitFor(shape: Shape, change: PaintChange, sides: ReadonlySet<string> | 'all', whole: Shape): Fit {
+  if (change.kind === 'fillGradient') return { fills: fittedSideFills(shape, sides, change.gradient, change.fit === 'keep', change.solid), inked: new Map() };
+  if (change.kind === 'strokeGradient') return { stroke: wholeShapeStrokeGradient(whole, change.gradient), inked: new Map() };
+  return { inked: new Map() };
+}
+
+/** A aresta separa alguma coisa: tem traço ou cores diferentes dos dois lados (o que `cleanupShape` mantém). */
+const separates = (e: Edge): boolean => !!e.stroke || !sameFill(e.left, e.right);
+
+/**
+ * A seleção levantada repintada: em `original`, só os lados de `parts.fills` (mudanças de preenchimento) ou as arestas de
+ * `parts.strokes` (mudanças de traço); `floating` inteira por repaintShape (no lugar: o deslocamento e a Free Transform
+ * continuam valendo). `rest`, `parts`, `dx`, `dy` e `transform` não mudam. Em fillColor, `keep` ganha os índices de
+ * `original` que deixaram de separar algo por causa desta mudança (antes: traço ou cores diferentes; depois: sem traço e a
+ * mesma cor dos dois lados), para `commitSelection` parada não juntar as regiões.
+ * A seleção repintada leva `repainted` (o documento ainda não tem as cores novas: a Subselection a solta antes de editar).
+ * null = nada mudou (a seleção não tem o atributo, ou o valor é o mesmo).
+ */
+export function repaintLifted(s: LiftedSelection, change: PaintChange): LiftedSelection | null {
+  // o traço em gradiente é ajustado à forma inteira do desenho solto, a mesma matriz em `original` e em `floating`.
+  const fit = fitFor(s.original, change, s.parts.fills, s.original);
+  const original = paintEdges(s.original, change, (i) => ({ left: s.parts.fills.has(`${i}L`), right: s.parts.fills.has(`${i}R`), stroke: s.parts.strokes.has(i) }), fit);
+  const floating = repaintShape(s.floating, change, s.original);
+  if (original === s.original && floating === s.floating) return null;
+  const { keep: _old, ...rest } = s;
+  let keep = s.keep;
+  if (isClearChange(change) && keep) {
+    // "Sem cor" apaga na hora a aresta que ficou sem nada: o keep de uma repintura anterior não a segura.
+    const next = new Set([...keep].filter((i) => {
+      const e = original.edges[i];
+      return !e || !!e.stroke || !!e.left || !!e.right;
+    }));
+    keep = next.size ? next : undefined;
+  }
+  if (change.kind === 'fillColor' || change.kind === 'fillGradient') {
+    const next = new Set(s.keep);
+    s.original.edges.forEach((e, i) => {
+      const painted = original.edges[i]!;
+      if (painted !== e && separates(e) && !separates(painted)) next.add(i);
+    });
+    keep = next.size ? next : undefined;
+  }
+  return { ...rest, original, floating, repainted: true, ...(keep ? { keep } : {}) };
+}
+
+/** só o fillColor (sólido, com alfa) pinta o texto. O mesmo elemento quando nada muda. */
+function repaintText(e: FrameElement, change: PaintChange): FrameElement {
+  if (change.kind !== 'fillColor' || !e.text) return e;
+  const color = canonicalColor(change.color);
+  if (color === undefined || e.text.runs.every((r) => r.fillColor === color)) return e;
+  return { ...e, text: { ...e.text, runs: tidyRuns(e.text.runs.map((r) => (r.fillColor === color ? r : { ...r, fillColor: color })), e.text.runs[0]!) } };
+}
+
+/**
+ * A mudança na seleção de um quadro: a parte solta por repaintLifted; cada Drawing Object selecionado inteiro por
+ * repaintShape na forma dele, sem incorporar a matriz (o traço não escala, a geometria não muda); grupos comuns intactos
+ * (o original os ignora). Mudança comum: `content.shape` não muda (a parte solta repintada fica na seleção levantada até soltar)
+ * e a seleção continua com as mesmas partes e os mesmos `groups`. isClearChange: a parte solta é solta já repintada
+ * (`content.shape = commitSelection(...)`, que apaga as arestas sem nada), o Drawing Object passa por cleanupShape e some se
+ * ficar sem arestas, e `selection` é null. null = nada mudou em nada (só grupos, atributo ausente, valor igual): quem chama
+ * não grava passo de Desfazer.
+ */
+export function repaintFrameSelection(content: FrameContent, sel: FrameSelection, change: PaintChange): FrameEdit | null {
+  const clear = isClearChange(change);
+  const loose = hasShapeParts(sel) ? repaintLifted(sel.lifted, change) : null;
+  const picked = new Set(sel.groups);
+  let objectChanged = false;
+  const elements = content.elements.flatMap((e, i): FrameElement[] => {
+    // o campo de texto escolhido recebe a cor de preenchimento em todas as letras; gradiente, sem cor e traço não mexem no texto.
+    if (picked.has(i) && e.text) {
+      const painted = repaintText(e, change);
+      if (painted !== e) objectChanged = true;
+      return [painted];
+    }
+    if (!picked.has(i) || !isDrawingObject(e)) return [e];
+    const painted = repaintShape(e.shape, change);
+    if (painted === e.shape) return [e];
+    objectChanged = true;
+    const shape = clear ? cleanupShape(painted) : painted;
+    const next: FrameElement = { ...e, shape };
+    return clear && isEmptyGroup(next) ? [] : [next];
+  });
+  if (!loose && !objectChanged) return null;
+  // O mesmo objeto de conteúdo quando nada nele mudou (mudança comum só na parte solta): quem chama não precisa regravar o quadro.
+  const framed = (shape: Shape): FrameContent => (shape === content.shape && !objectChanged ? content : { shape, elements: objectChanged ? elements : content.elements });
+  if (!clear) return { content: framed(content.shape), selection: { ...sel, lifted: loose ?? sel.lifted } };
+  const shape = hasShapeParts(sel) ? commitSelection(loose ?? sel.lifted) : content.shape;
+  return { content: framed(shape), selection: null };
+}
+
+/**
+ * Shift+clique numa parte do desenho solto com a seleção parada: alterna `clicked` nas partes selecionadas (toggleParts) e refaz a
+ * seleção sobre o mesmo `original`, então a marca de repintada continua. Sobrando parte solta, só troca a seleção e o conteúdo é o
+ * mesmo objeto. Tirou a última: a cor repintada só existe na seleção levantada de antes (`content.shape` ainda tem as cores antigas,
+ * e quem trata "só grupos" ou nada selecionado toma o desenho solto como já gravado), então a seleção é solta (commitSelection) e
+ * funde no desenho, sem passo de Desfazer: a repintura já gravou o dela. Os grupos selecionados seguem (groupsOnly sobre a forma
+ * fundida); sem eles, `selection` é null. Pré-condição: a seleção não foi movida nem transformada (o StageArea só chama assim).
+ */
+export function toggleSelectedParts(content: FrameContent, sel: FrameSelection, clicked: SelectionParts): FrameEdit {
+  const next: FrameSelection = { lifted: reliftParts(sel.lifted, toggleParts(sel.lifted.parts, clicked)), groups: sel.groups };
+  if (hasShapeParts(next)) return { content, selection: next };
+  const shape = commitSelection(sel.lifted);
+  return { content: { shape, elements: content.elements }, selection: sel.groups.length ? groupsOnly(shape, sel.groups) : null };
+}
+
+/** A barra de ferramentas: a cor guardada continua quando "No color" está ligado (o Brush e o Paint Bucket a usam). */
+export interface ToolbarPaint {
+  fillColor: string;
+  noFill: boolean;
+  strokeColor: string;
+  noStroke: boolean;
+  stroke: StrokeSettings;
+  /** o preenchimento da barra é este gradiente (o Color e o Swatches dão identidade; o Eyedropper, a matriz da origem). Ausente = `fillColor`. */
+  fillGradient?: Gradient;
+  strokeGradient?: Gradient;
+  /** o último gradiente do Color (Solid → Linear parte dele); ausente = DEFAULT_GRADIENT. */
+  lastGradient?: Gradient;
+}
+/** Barra de um documento novo: preenchimento #7b7b7b, traço #000000 e DEFAULT_STROKE_SETTINGS. */
+export const DEFAULT_TOOLBAR: ToolbarPaint = { fillColor: '#7b7b7b', noFill: false, strokeColor: '#000000', noStroke: false, stroke: DEFAULT_STROKE_SETTINGS };
+
+/**
+ * o fillGradient sem `solid` leva a cor sólida da barra naquele momento (o original a guarda no estilo quando o gradiente é posto;
+ * o painel Info a mostra). As outras mudanças voltam iguais; o App passa toda mudança por aqui antes de repintar.
+ */
+export function withBarSolid(change: PaintChange, t: ToolbarPaint): PaintChange {
+  return change.kind === 'fillGradient' && change.solid === undefined ? { ...change, solid: t.fillColor } : change;
+}
+
+/**
+ * A barra depois da mudança: só o atributo mudado (fillColor → cor e noFill false; noFill → noFill true, a cor fica;
+ * strokeColor → cor e noStroke false; noStroke → noStroke true; thickness, cap, join e miterLimit → só o ajuste, noStroke
+ * como estava). Vale com ou sem seleção e mesmo quando nada foi repintado.
+ */
+export function toolbarAfter(t: ToolbarPaint, change: PaintChange): ToolbarPaint {
+  switch (change.kind) {
+    case 'fillGradient':
+      return { ...t, fillGradient: gradientLook(change.gradient), lastGradient: gradientLook(change.gradient), noFill: false };
+    case 'strokeGradient':
+      return { ...t, strokeGradient: gradientLook(change.gradient), lastGradient: gradientLook(change.gradient), noStroke: false };
+    case 'fillColor': {
+      const { fillGradient: _g, ...rest } = t;
+      return { ...rest, fillColor: change.color, noFill: false };
+    }
+    case 'noFill':
+      return { ...t, noFill: true };
+    case 'strokeColor': {
+      const { strokeGradient: _g, ...rest } = t;
+      return { ...rest, strokeColor: change.color, noStroke: false };
+    }
+    case 'noStroke':
+      return { ...t, noStroke: true };
+    case 'thickness':
+      // Digitar uma espessura com o Hairline escolhido vira Solid com ela.
+      return { ...t, stroke: { ...t.stroke, thickness: change.thickness, ...(t.stroke.style === 'hairline' ? { style: 'solid' as const } : {}) } };
+    case 'cap':
+      return { ...t, stroke: { ...t.stroke, cap: change.cap } };
+    case 'join':
+      return { ...t, stroke: { ...t.stroke, join: change.join } };
+    case 'miterLimit':
+      return { ...t, stroke: { ...t.stroke, miterLimit: change.miterLimit } };
+    case 'strokePattern':
+      return {
+        ...t,
+        stroke: {
+          ...t.stroke,
+          style: change.pattern ? patternItem(change.pattern) : 'solid',
+          ...rememberPattern(change.pattern),
+        },
+      };
+    case 'hairline':
+      return { ...t, stroke: { ...t.stroke, style: 'hairline' } };
+    case 'strokeDialog': {
+      const hairline = !change.pattern && change.thickness === HAIRLINE_THICKNESS;
+      return {
+        ...t,
+        stroke: {
+          ...t.stroke,
+          style: change.pattern ? patternItem(change.pattern) : hairline ? 'hairline' : 'solid',
+          ...rememberPattern(change.pattern),
+          // A espessura de antes do Hairline fica guardada na barra.
+          ...(hairline ? {} : { thickness: change.thickness }),
+          sharpCorners: change.sharpCorners,
+        },
+      };
+    }
+    case 'strokeScale':
+      return { ...t, stroke: { ...t.stroke, scale: change.scale } };
+    case 'strokeHinting':
+      return { ...t, stroke: { ...t.stroke, hinting: change.hinting } };
+  }
+}
+
+/** O item da lista Style de um padrão (o Stipple é "Stippled" na lista). */
+const patternItem = (p: StrokePattern): StrokeStyleItem => (p.kind === 'stipple' ? 'stippled' : p.kind);
+
+/** o que a memória da barra guarda de um padrão: os parâmetros do estilo dele (cada estilo com os seus). */
+function rememberPattern(p: StrokePattern | null | undefined): Partial<StrokeSettings> {
+  if (!p) return {};
+  switch (p.kind) {
+    case 'dashed':
+      return { dash: { dash: p.dash, gap: p.gap } };
+    case 'dotted':
+      return { dotSpace: p.space };
+    case 'ragged':
+      return { ragged: { pattern: p.pattern, waveHeight: p.waveHeight, waveLength: p.waveLength } };
+    case 'stipple':
+      return { stipple: { dotSize: p.dotSize, variation: p.variation, density: p.density } };
+    case 'hatched':
+      return { hatched: { hatchThickness: p.hatchThickness, space: p.space, jiggle: p.jiggle, rotate: p.rotate, curve: p.curve, length: p.length } };
+  }
+}
+
+/** O padrão do item da lista Style com os parâmetros da memória da barra; null para Solid e Hairline. */
+function itemPattern(s: StrokeSettings, item: StrokeStyleItem): StrokePattern | null {
+  switch (item) {
+    case 'dashed':
+      return { kind: 'dashed', dash: s.dash.dash, gap: s.dash.gap };
+    case 'dotted':
+      return { kind: 'dotted', space: s.dotSpace };
+    case 'ragged':
+      return { kind: 'ragged', ...s.ragged };
+    case 'stippled':
+      return { kind: 'stipple', ...s.stipple };
+    case 'hatched':
+      return { kind: 'hatched', ...s.hatched };
+    default:
+      return null;
+  }
+}
+
+/**
+ * O traço da barra (sem a cor "No color"): o Hairline vira HAIRLINE_THICKNESS sem padrão; Dashed e Dotted levam os parâmetros
+ * da memória da barra; normalizado por withStrokeStyle (sem chaves para Solid, Scale normal e os desligados). todo lugar
+ * que monta um traço da barra passa por aqui (espalhar `t.stroke` num Stroke levaria os campos da barra para o documento).
+ */
+export function toolbarStroke(t: ToolbarPaint): Stroke {
+  const s = t.stroke;
+  const pattern = itemPattern(s, s.style);
+  const base: Stroke = { color: t.strokeColor, thickness: s.style === 'hairline' ? HAIRLINE_THICKNESS : s.thickness, cap: s.cap, join: s.join, miterLimit: s.miterLimit };
+  return withStrokeStyle(base, { pattern, sharpCorners: s.sharpCorners, scale: s.scale, hinting: s.hinting });
+}
+
+/**
+ * A mudança de um item da lista Style com a barra de agora (os parâmetros da memória, a espessura guardada). `selected` = a lista
+ * está mostrando uma seleção com traço: Ragged, Stippled e Hatched aplicam os de fábrica; sem seleção,
+ * a memória da barra. Os outros itens.
+ */
+export function styleListChange(t: ToolbarPaint, item: StrokeStyleItem, selected = false): PaintChange {
+  const s = t.stroke;
+  if (item === 'hairline') return { kind: 'hairline' };
+  const from = selected && (item === 'ragged' || item === 'stippled' || item === 'hatched') ? { ...s, ragged: ROUGH_DEFAULTS.ragged, stipple: ROUGH_DEFAULTS.stipple, hatched: ROUGH_DEFAULTS.hatched } : s;
+  return { kind: 'strokePattern', pattern: itemPattern(from, item), thickness: s.thickness };
+}
+
+/** O valor que o campo e o slider Stroke mostram: abaixo de STROKE_THICKNESS_LIMITS.min (o Hairline), o mínimo (0.10). */
+export const shownThickness = (thickness: number): number => (thickness < STROKE_THICKNESS_LIMITS.min ? STROKE_THICKNESS_LIMITS.min : thickness);
+
+/** O resumo que o Properties de uma ferramenta mostra (a barra), no formato de paintSummary. */
+export function toolbarStrokeSummary(t: ToolbarPaint): StrokeSummary {
+  const shown = toolbarStroke(t);
+  return {
+    color: t.strokeColor,
+    ...(t.strokeGradient ? { gradient: t.strokeGradient } : {}),
+    thickness: shown.thickness,
+    cap: strokeCap(shown),
+    join: strokeJoin(shown),
+    miterLimit: strokeMiter(shown),
+    style: strokeStyleItem(shown),
+    shown,
+    scale: strokeScale(shown),
+    hinting: !!shown.hinting,
+  };
+}
+
+/**
+ * O estilo que a ferramenta `tool` usa para desenhar (e o que as caixas mostram): "No color" do traço não vale para as de
+ * STROKE_ONLY_TOOLS e o do preenchimento não vale para as de FILL_ONLY_TOOLS (como o original com no-color*.json). O
+ * traço leva os quatro ajustes.
+ */
+export function toolbarStyle(t: ToolbarPaint, tool: ToolId): { fill: Fill | null; stroke: Stroke | null } {
+  const fill = t.noFill && !FILL_ONLY_TOOLS.has(tool) ? null : t.fillGradient ? gradientFill(t.fillGradient, t.fillColor) : { color: t.fillColor };
+  const base: Stroke = toolbarStroke(t);
+  const stroke = t.noStroke && !STROKE_ONLY_TOOLS.has(tool) ? null : t.strokeGradient ? withStrokePaint(base, gradientFill(t.strokeGradient)) : base;
+  return { fill, stroke };
+}
+
+/** Limites da espessura do traço no Properties (campo e slider): 0,1 a 200 px. Única fonte; o SidePanels importa daqui. */
+export const STROKE_THICKNESS_LIMITS = { min: 0.1, max: 200 } as const;
+/** Limites do Miter no Properties (0, -4 e letra viram 1; 100 vira 60). */
+export const MITER_LIMITS = { min: 1, max: 60 } as const;
+
+/** O que o Properties aceita na espessura do traço: 0,1 a 200 px, com duas casas. */
+export const clampThickness = (v: number): number => Math.min(STROKE_THICKNESS_LIMITS.max, Math.max(STROKE_THICKNESS_LIMITS.min, Math.round(v * 100) / 100));
+/** O que o Properties aceita no Miter: 1 a 60. Não arredonda: o original guarda os decimais. */
+export const clampMiterLimit = (v: number): number => Math.min(MITER_LIMITS.max, Math.max(MITER_LIMITS.min, v));
+
+/**
+ * O texto confirmado no campo Miter vira o valor guardado: vírgula vale ponto; o que não é número
+ * finito (letra, vazio) vira o mínimo; o resto passa por clampMiterLimit, com os decimais.
+ */
+export function parseMiterText(text: string): number {
+  const n = Number(text.trim().replace(',', '.'));
+  return Number.isFinite(n) && text.trim() !== '' ? clampMiterLimit(n) : MITER_LIMITS.min;
+}
+
+/** O texto do número Miter no Properties: o inteiro mais próximo (2,4 vira "2", 2,5 e 2,6 viram "3"); misturado, vazio. */
+export const miterFieldText = (v: number | 'mixed'): string => (v === 'mixed' ? '' : String(Math.round(v)));
+
+/** Um gesto no campo Miter do Properties. `text` null = confirmado sem ter digitado nada. */
+export type MiterFieldGesture = { kind: 'open' } | { kind: 'confirm'; text: string | null } | { kind: 'cancel' };
+
+/**
+ * O que o gesto grava e muda, como no original: abrir grava um passo "Filter Order" vazio; confirmar grava
+ * outro, mesmo com o valor igual; o Esc não grava nada. `records` só vale com seleção: quem chama não grava passo sem ela.
+ */
+export function miterFieldStep(g: MiterFieldGesture): { records: boolean; change: PaintChange | null } {
+  if (g.kind === 'open') return { records: true, change: null };
+  if (g.kind === 'cancel') return { records: false, change: null };
+  return { records: true, change: g.text === null ? null : { kind: 'miterLimit', miterLimit: parseMiterText(g.text) } };
+}
+
+// ---- Alfa de cor: quem decide a cor que o Color mostra e aplica ----
+
+export type PaintTarget = 'fill' | 'stroke';
+
+/** A cor `color` no atributo `target`; null = "sem cor" (noFill/noStroke). */
+export const colorChangeFor = (target: PaintTarget, color: string | null): PaintChange =>
+  color === null ? { kind: target === 'fill' ? 'noFill' : 'noStroke' } : { kind: target === 'fill' ? 'fillColor' : 'strokeColor', color };
+
+/**
+ * A cor que o painel Color mostra e de onde partem Alpha, R, G e B: a da seleção (`selection`, firstPaintColors) quando ela
+ * tem o atributo; senão a da barra para a ferramenta ativa (`bar`, a cor de toolbarStyle; null = "sem cor").
+ */
+export function colorPanelColor(target: PaintTarget, selection: PaintColors | null, bar: string | null): string | null {
+  const own = selection ? selection[target] : null;
+  return own ?? bar;
+}
+
+/**
+ * Clique numa amostra do Swatches: a cor da amostra, com o alfa dela, no atributo do Color; null (nada muda) com o Color em "sem cor".
+ * As amostras de fábrica são opacas (a regra conferida "volta a 100%" vale para elas); uma amostra com alfa acrescentada pelo clique no vazio o conserva.
+ */
+export function swatchesChange(target: PaintTarget, shown: string | null, swatch: string): PaintChange | null {
+  return shown === null ? null : colorChangeFor(target, canonicalColor(swatch) ?? swatch);
+}
+
+/** Eyedropper: o estilo pego vai para a barra, com o alfa (a cor inteira), e a ferramenta seguinte é o Ink Bottle ou o Paint Bucket. */
+export function toolbarAfterEyedropper(t: ToolbarPaint, picked: PickedStyle): { toolbar: ToolbarPaint; tool: 'inkBottle' | 'paintBucket' } {
+  if (picked.kind === 'stroke') {
+    const { color, thickness, cap = 'round', join = 'round', miterLimit = 3, gradient, pattern } = picked.stroke;
+    const item = strokeStyleItem(picked.stroke);
+    // o gradiente do traço pego vai para a barra com a matriz da origem (o original a mostra assim).
+    const painted: ToolbarPaint = gradient
+      ? { ...t, strokeGradient: gradient, lastGradient: gradientLook(gradient), noStroke: false }
+      : toolbarAfter(t, { kind: 'strokeColor', color });
+    // leva também o estilo, o parâmetro do padrão (na memória da barra), Sharp corners, Scale e Hinting; do Hairline fica a espessura de antes.
+    const stroke: StrokeSettings = {
+      ...t.stroke,
+      thickness: item === 'hairline' ? t.stroke.thickness : thickness,
+      cap,
+      join,
+      miterLimit,
+      style: item,
+      ...rememberPattern(pattern),
+      sharpCorners: !!picked.stroke.sharpCorners,
+      scale: strokeScale(picked.stroke),
+      hinting: !!picked.stroke.hinting,
+    };
+    return { toolbar: { ...painted, stroke }, tool: 'inkBottle' };
+  }
+  // (decisão 10): a barra do preenchimento fica com a aparência (identidade); a matriz da origem vai para o Lock Fill (lockFillAfterEyedropper).
+  if (picked.fill.gradient) return { toolbar: { ...t, fillGradient: gradientLook(picked.fill.gradient), lastGradient: gradientLook(picked.fill.gradient), noFill: false }, tool: 'paintBucket' };
+  return { toolbar: toolbarAfter(t, { kind: 'fillColor', color: picked.fill.color }), tool: 'paintBucket' };
+}

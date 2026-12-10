@@ -1,0 +1,3912 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, protocol, screen, shell, WebContentsView, webContents, type WebContents } from 'electron';
+import { spawn } from 'node:child_process';
+import { connect as netConnect, createServer as createNetServer, type Server as NetServer } from 'node:net';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { homedir, totalmem } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { inflateSync } from 'node:zlib';
+import { APP_ID, APP_NAME, USER_DATA_FOLDER } from '../core/packaging';
+import { userDataDir } from './userData';
+import { ICON_ICO, iconHicolorPath } from '../core/appIcon';
+import { windowsDocumentIcon } from '../core/fileAssociation';
+import { argumentPaths, type OpenRequest } from '../core/launchFiles';
+import { composeGifFrames, readGif } from '../core/gif';
+import { SWATCH_OPEN_FILTERS } from '../core/swatchFiles';
+import { activeShortcutSet, electronAccelerator, parseShortcutPrefs, testMovieKeys } from '../core/shortcuts';
+import { movieLinkHref } from '../core/testMovieControl';
+import { firstExistingDir, folderStartDirs, parseFolderPref } from '../core/extraOptions';
+import { IMPORT_FILTERS, MEDIA_SOURCE_FILTERS, parseImportDir, serializeImportDir } from '../core/importMedia';
+import { gifFrameMeans, gifStructureDifferences, gifTimelineFrames, overBackground } from '../core/gifCompare';
+import { decodePng, type RgbaImage } from '../core/png';
+import { measureStageRings, stageBorderProblems, stageCornerSheet, type PixelBox } from '../core/stageBorder';
+import { testMovieBounds } from '../core/publish';
+import { testMovieMenus, type MagnificationMark, type TestMovieCommand, type TestMovieMenu, type TestMovieMenuItem, type TestMovieState } from '../core/testMovieControl';
+import { PREVIEW_FOLDER, previewHref } from '../core/publishPreview';
+import { previewServer } from './previewServer';
+import { htmlServer } from './htmlServer';
+import { createMcpServer } from './mcpServer';
+import { createRecoveryStore, type RecoveryStore } from './recoveryStore';
+import { recoverySessionId, type RecoveryNowResult, type RecoveryWriteRequest } from '../core/autoRecovery';
+import { writeAtomic, writeAtomicSync, writeFailure } from './atomicWrite';
+import { LIBRARY_OPEN_FILTERS, OPEN_FILTERS, SAVE_AS_FILTERS } from '../core/session';
+import { writeFileChecked } from './checkedWrite';
+import { mcpCallDeadline, mcpDeadlineText } from '../core/mcp/fileTools';
+import type { McpToolResult } from '../core/mcp/protocol';
+import { MCP_PORT_RANGE } from '../core/mcp/settings';
+import { parseRecent, serializeRecent } from '../core/recent';
+import { launchArgument } from '../core/welcome';
+import { effectiveTheme, interfaceScaleOf, runInterfaceScale, runThemePref, themePrefOf, parsePreferences } from '../core/preferences';
+import { FACTORY_INTERFACE_SCALE, minWindowSizeOf, viewPoint, parseInterfaceScale, testMovieContentSize, titleBarHeightOf, viewRect, zoomFactorOf, type InterfaceScale } from '../core/interfaceScale';
+import { WINDOW_CHROME, parseThemePref, type ThemePref, type UiTheme } from '../core/uiTheme';
+import { associateNfl } from './association';
+import { readXflFolder } from './xflFolder';
+import { pickSystemColor } from './systemColor';
+import { clientToScreen, osMouse } from './osMouse';
+import type { PrintRequest, PrintResult, ReadBinaryResult, ReadResult, WriteResult } from './api';
+import { invalidateUserFonts, listAllFonts, listLoadedFonts, readCatalogFont, setHiddenFontFamilies, setUserFontsDir, userFontsDir } from './fonts';
+import { storeUserFonts } from './userFonts';
+import { FONT_FILE_FILTERS, USER_FONTS_FOLDER, checkFontFile, fontFileSizeProblem, type FontFilePick } from '../core/text/userFonts';
+import { substituteVars } from '../core/bench';
+import { COLLECTOR_SCRIPT, PAGE_ENV_SCRIPT, beginScript, endScript, phaseOf, type RawPhase } from './perfCollect';
+import type { PerfEnv, PerfPhase, PerfRun } from '../core/perf';
+import type { StressParams } from '../core/bench';
+import { COMPARISON_FILE, comparisonMode, loadComparison, type ComparisonHost, type ComparisonMode } from './comparisonHost';
+import { mimeOf, pngOf } from './imageFiles';
+import { runAcervoAction, type AcervoActionSpec } from './acervoAction';
+import type { PackageArch, PackagePlatform } from '../core/packaging';
+import { parseWaitPid, updateMode, updateOffText, type UpdateCheckReply, type UpdateEnvironment, type UpdateMode, type UpdateNotice, type UpdateNoticeAnswer } from '../core/update';
+import { linuxTarget, simulatedTarget, windowsTarget, type LinuxTarget, type WindowsTarget } from '../core/updateSwap';
+import { createUpdater, type UpdateSnapshot, type Updater } from './updater';
+import { createUpdateNet } from './updateNet';
+import { nodeUpdateFiles } from './updateFiles';
+
+// Modo: 1 px CSS = 1 px do print, qualquer que seja a escala do Windows.
+if (process.env.FLUSH_LAYOUT) app.commandLine.appendSwitch('force-device-scale-factor', '1');
+
+// Só para medida: simula a escala de tela alta (2 e 3). O pacote não liga a chave por conta própria.
+const measureScale = Number(process.env.FLUSH_SCALE);
+if (!process.env.FLUSH_LAYOUT && Number.isFinite(measureScale) && measureScale > 0 && measureScale <= 4) app.commandLine.appendSwitch('force-device-scale-factor', String(measureScale));
+
+// O Ruffle busca o .wasm com `fetch`, que não lê file://: a página do Test Movie é servida por um esquema próprio que serve out/renderer.
+protocol.registerSchemesAsPrivileged([{ scheme: 'flush-app', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+
+// A versão reaberta pelo atualizador espera o processo antigo sumir antes de pedir a trava de instância (senão a trava, ainda do antigo,
+// a faria sair). No máximo 15 s; o processo antigo é o que acabou de fechar a janela, então é rápido.
+{
+  const waitPid = parseWaitPid(process.env);
+  if (waitPid !== null) {
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (let waited = 0; waited < 15_000; waited += 100) {
+      try {
+        process.kill(waitPid, 0);
+      } catch {
+        break;
+      }
+      Atomics.wait(pause, 0, 0, 100);
+    }
+  }
+  delete process.env.FLUSH_UPDATE_WAIT_PID;
+}
+
+/** Modos de lote (screenshot, compare, layout, swf-check e a sonda) rodam com o Flush do usuário aberto: sem a trava de instância. */
+const batchMode = () => !!(process.env.FLUSH_COMPARE || process.env.FLUSH_LAYOUT || process.env.FLUSH_SWF_CHECK || process.env.FLUSH_PROBE || (process.env.FLUSH_SCREENSHOT && !process.env.FLUSH_ACTIONS));
+
+// Identidade do programa. a pasta de dados é <appData>/flush (nunca o nome do app: no Linux "Flush" seria outra pasta), decidida antes de o Chromium
+// abrir o perfil. O lote usa uma pasta descartável e o e2e o FLUSH_USER_DATA do roteiro: nenhum lê nem suja a do usuário.
+app.setName(APP_NAME);
+app.setPath('userData', userDataDir({ override: process.env.FLUSH_USER_DATA, batch: batchMode(), appData: app.getPath('appData'), temp: app.getPath('temp') }));
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
+
+/** O ícone das janelas: no Windows empacotado é o do próprio Flush.exe (undefined); fora dele, a cópia do ícone em icone/. */
+function windowIcon(): string | undefined {
+  if (process.platform === 'win32') return app.isPackaged ? undefined : join(app.getAppPath(), ...ICON_ICO.split('/'));
+  return join(app.isPackaged ? process.resourcesPath : app.getAppPath(), ...iconHicolorPath(256).split('/'));
+}
+
+// Os arquivos do argumento (o duplo clique é só o executável com o caminho). Instância única, como o original: a segunda execução
+// entrega os caminhos à primeira e termina.
+const launchPaths = batchMode() ? [] : argumentPaths(process.argv, process.defaultApp ? 2 : 1).map((p) => resolve(process.cwd(), p));
+const gotInstanceLock = batchMode() ? true : app.requestSingleInstanceLock({ files: launchPaths });
+if (!gotInstanceLock) {
+  console.log(`O ${APP_NAME} já está aberto: o pedido foi entregue a ele.`);
+  app.quit();
+}
+
+// As cópias do Auto-Recovery. O lote roda com o Flush do usuário aberto e sem a trava: veria as cópias vivas dela como queda, então não tem
+// pasta. No e2e vale o FLUSH_USER_DATA do roteiro, como o resto. Sem a trava (segunda execução) este processo termina e não cria nada.
+const recoveryStore: RecoveryStore | null =
+  batchMode() || !gotInstanceLock ? null : createRecoveryStore({ dir: join(app.getPath('userData'), 'recovery'), session: recoverySessionId(Date.now(), Math.random()), now: () => Date.now() });
+/** O renderer caiu (render-process-gone): as cópias ficam para a próxima abertura, o will-quit não as apaga. */
+let rendererGone = false;
+
+/** Automação = lote ou e2e sem a ação `startup` (que liga FLUSH_HONOR_ON_LAUNCH): nasce com o Untitled-1, como nas versões anteriores. */
+const automationLaunch = () => (batchMode() || !!process.env.FLUSH_ACTIONS) && !process.env.FLUSH_HONOR_ON_LAUNCH;
+
+/** Lote e e2e partem com a caixa "Hide features unavailable" desmarcada (a interface do original), salvo o roteiro com startup.honorHideUnavailable. */
+const originalInterfaceLaunch = () => (batchMode() || e2eMode()) && !process.env.FLUSH_HONOR_HIDE_UNAVAILABLE;
+
+const recentPath = () => join(app.getPath('userData'), 'recent-files.json');
+const layoutPath = () => join(app.getPath('userData'), 'panel-layout.json');
+// A Spelling Setup e o dicionário pessoal (preferências do programa); os dicionários embutidos ficam em resources/dictionaries (no pacote, ao lado do app.asar).
+const spellingSetupPath = () => join(app.getPath('userData'), 'spelling-setup.json');
+const personalDictionaryPath = () => join(app.getPath('userData'), 'personal-dictionary.txt');
+const dictionariesDir = () => (app.isPackaged ? join(process.resourcesPath, 'dictionaries') : join(app.getAppPath(), 'resources', 'dictionaries'));
+// O padrão do Save as Default do Swatches (os bytes de um .clr), preferência do programa.
+const swatchesDefaultPath = () => join(app.getPath('userData'), 'swatches-default.clr');
+const filterPresetsPath = () => join(app.getPath('userData'), 'filter-presets.json');
+const exportPrefsPath = () => join(app.getPath('userData'), 'export-image.json');
+const alignPrefsPath = () => join(app.getPath('userData'), 'align.json');
+const newDocPrefsPath = () => join(app.getPath('userData'), 'new-document.json');
+// Os documentos que estavam abertos ao sair (On launch = Last Documents Open), preferência do programa.
+const lastDocumentsPath = () => join(app.getPath('userData'), 'last-documents.json');
+const optimizePrefsPath = () => join(app.getPath('userData'), 'optimize-curves.json');
+const expandSoftenPrefsPath = () => join(app.getPath('userData'), 'expand-soften.json');
+const infoPrefsPath = () => join(app.getPath('userData'), 'info-panel.json');
+const colorPanelPrefsPath = () => join(app.getPath('userData'), 'color-panel.json');
+const fontMappingPath = () => join(app.getPath('userData'), 'font-mapping.json');
+const documentPrefsPath = () => join(app.getPath('userData'), 'document-prefs.json');
+// Edit > Preferences, preferência do programa.
+const preferencesPath = () => join(app.getPath('userData'), 'preferences.json');
+const viewPrefsPath = () => join(app.getPath('userData'), 'view.json');
+// A largura da coluna das camadas da Timeline (a alça da barra de baixo) é do programa e volta igual ao reabrir.
+const timelinePrefsPath = () => join(app.getPath('userData'), 'timeline.json');
+// Window > Toolbars (visibilidade das três barras e o lugar da Main e da Controller): do programa, não do workspace.
+const toolbarPrefsPath = () => join(app.getPath('userData'), 'toolbars.json');
+const toolsPanelPath = () => join(app.getPath('userData'), 'tools-panel.json');
+// Edit > Keyboard Shortcuts, o conjunto escolhido e os do usuário (preferência do programa).
+const shortcutsPath = () => join(app.getPath('userData'), 'keyboard-shortcuts.json');
+/** O último texto de atalhos que o renderer mandou (guardado também com o arquivo desligado: a janela do Test Movie do e2e usa o conjunto do roteiro). */
+let shortcutsText: string | null = null;
+// A última pasta de onde se importou (a mesma para Import to Stage e Import to Library).
+const importPrefsPath = () => join(app.getPath('userData'), 'import.json');
+// A pasta do último arquivo aberto pelo Open, Open Recent e Open External Library (mesmo formato do import.json).
+const openFolderPath = () => join(app.getPath('userData'), 'open-folder.json');
+// `npm run screenshot` sem userData próprio parte do layout padrão e não suja o do usuário.
+const layoutFileOff = () => (!!process.env.FLUSH_SCREENSHOT || !!process.env.FLUSH_COMPARE || !!process.env.FLUSH_LAYOUT) && !process.env.FLUSH_USER_DATA;
+// As fontes que o usuário carregou pela Font Mapping ficam em <userData>/fonts (desligada sem userData próprio, como as preferências).
+setUserFontsDir(layoutFileOff() ? null : join(app.getPath('userData'), USER_FONTS_FOLDER));
+
+/**
+ * Modo e2e (FLUSH_ACTIONS): os diálogos de arquivo não abrem; cada um tira a próxima resposta da
+ * fila do seu tipo. Diálogo com a fila vazia, ou resposta que sobra no fim, falha o roteiro.
+ */
+const e2eMode = () => !!process.env.FLUSH_ACTIONS;
+// `expectDir` e `expectName` conferem a pasta e o nome com que a janela abriria ({system} = o sistema escolhe, {documents} = Documentos).
+interface DialogAnswer {
+  path: string | null;
+  expectDir?: string;
+  expectName?: string;
+  /** Os nomes dos tipos que a janela do Save As lista, na ordem. */
+  expectFilters?: string[];
+}
+type DialogKind = 'open' | 'save' | 'folder';
+const dialogAnswers: Record<DialogKind, DialogAnswer[]> = { open: [], save: [], folder: [] };
+// As respostas da janela do Import no e2e (ação `dialog: "import"`): os caminhos escolhidos (null = Cancel) e o que a janela tem de mostrar ao abrir.
+const importAnswers: { paths: string[] | null; expectTitle?: string; expectDir?: string }[] = [];
+// Respostas da janela de cores do sistema no e2e (ação `colorDialog`); `initial` confere a cor com que ela abriu.
+const colorAnswers: { answer: string | null; initial?: string }[] = [];
+// Respostas da janela de impressão no e2e (ação `printDialog`): imprime em PDF (e confere folhas, papel e a 1ª folha) ou cancela.
+interface PrintAnswer {
+  answer: 'print' | 'cancel';
+  pdf?: string;
+  pages?: number;
+  media?: [number, number];
+  firstPage?: string;
+}
+const printAnswers: PrintAnswer[] = [];
+let e2eFailed = false;
+const e2eFail = (message: string) => {
+  e2eFailed = true;
+  console.log(`e2e: ${message}`);
+};
+/** `dir`: a pasta com que a janela abriria (null = o sistema escolhe; undefined = a janela não informa); `name`: o nome sugerido. */
+function nextAnswer(kind: DialogKind, dir?: string | null, name?: string, filters?: readonly string[]): string | null {
+  const answer = dialogAnswers[kind].shift();
+  if (answer === undefined) {
+    e2eFail(`o diálogo ${kind} abriu sem resposta na fila`);
+    return null;
+  }
+  if (answer.expectDir !== undefined) {
+    const want = answer.expectDir;
+    if (dir === undefined) e2eFail(`o diálogo ${kind} não informa a pasta, mas o roteiro espera "${want}"`);
+    else if (want === '{system}') {
+      if (dir !== null) e2eFail(`o diálogo ${kind} abriria na pasta "${dir}", esperado a escolha do sistema`);
+    } else if (dir === null || resolve(dir) !== resolve(want === '{documents}' ? app.getPath('documents') : want)) {
+      e2eFail(`o diálogo ${kind} abriria na pasta "${dir}", esperado "${want}"`);
+    }
+  }
+  if (answer.expectName !== undefined && answer.expectName !== name) e2eFail(`o diálogo ${kind} sugeriu o nome "${name}", esperado "${answer.expectName}"`);
+  if (answer.expectFilters !== undefined && JSON.stringify(answer.expectFilters) !== JSON.stringify(filters ?? [])) e2eFail(`o diálogo ${kind} lista os tipos ${JSON.stringify(filters ?? [])}, esperado ${JSON.stringify(answer.expectFilters)}`);
+  return answer.path;
+}
+
+let allowClose = false;
+let mainWindow: BrowserWindow | null = null;
+
+// ---------- Tema da interface ----------
+
+/** A escolha efetiva da execução: a do preferences.json com as regras da caixa do Flush (themePrefOf) e do lote (runThemePref: screenshot, compare, layout, swf-check e sonda ficam no Dark). */
+let themePref: ThemePref = 'dark';
+/** O tema mostrado e as cores da moldura aplicadas por último: a barra de título não tem leitor, então a ação e2e `expectTheme` as confere por aqui. */
+let appliedTheme: UiTheme = 'dark';
+let appliedChrome = WINDOW_CHROME.dark;
+/** A escala da interface aplicada (zoom da página, altura da barra de título, mínimo da janela) e a última altura posta no titleBarOverlay (a ação e2e `expectInterfaceScale` as confere). */
+let appliedScale: InterfaceScale = FACTORY_INTERFACE_SCALE;
+let appliedTitleBarHeight = titleBarHeightOf(FACTORY_INTERFACE_SCALE);
+/** O tema do sistema simulado no e2e (o roteiro parte com o sistema escuro e a ação `systemTheme` o muda); fora do e2e o sistema de verdade é o nativeTheme. */
+let simulatedSystemDark = true;
+
+/** A escolha de uma execução a partir do texto do preferences.json (sem userData próprio no screenshot, compare e layout não há arquivo: fábrica). */
+function themePrefOfStorage(): ThemePref {
+  let text: string | null = null;
+  if (!layoutFileOff()) {
+    try {
+      text = readFileSync(preferencesPath(), 'utf8');
+    } catch {
+      text = null;
+    }
+  }
+  return runThemePref(themePrefOf(parsePreferences(text)), batchMode());
+}
+
+/** A escala da partida a partir do preferences.json (caixa do Flush e lote como no tema); o roteiro e2e e o lote partem de 100%. */
+function interfaceScaleOfStorage(): InterfaceScale {
+  let text: string | null = null;
+  if (!layoutFileOff()) {
+    try {
+      text = readFileSync(preferencesPath(), 'utf8');
+    } catch {
+      text = null;
+    }
+  }
+  return runInterfaceScale(interfaceScaleOf(parsePreferences(text)), batchMode() || e2eMode());
+}
+
+/** O mínimo da janela principal na escala, preso à área de trabalho da tela onde ela está. */
+function minimumSizeFor(s: InterfaceScale, win: BrowserWindow | null): { w: number; h: number } {
+  const display = win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
+  return minWindowSizeOf(s, { w: display.workAreaSize.width, h: display.workAreaSize.height });
+}
+
+/** Troca a escala ao vivo: zoom da página, barra de título, tamanho mínimo e o Test Movie aberto. Devolve a escala aplicada. */
+function applyInterfaceScale(s: InterfaceScale): InterfaceScale {
+  appliedScale = s;
+  const f = zoomFactorOf(s);
+  const win = mainWindow;
+  if (win && !win.isDestroyed()) {
+    win.webContents.setZoomFactor(f);
+    appliedTitleBarHeight = titleBarHeightOf(s);
+    win.setTitleBarOverlay({ color: appliedChrome.titleBar, symbolColor: appliedChrome.titleSymbol, height: appliedTitleBarHeight });
+    const min = minimumSizeFor(s, win);
+    win.setMinimumSize(min.w, min.h);
+  }
+  const movie = testMovie;
+  if (movie && !movie.contents.isDestroyed()) {
+    movie.contents.setZoomFactor(f);
+    if (movie.win && !movie.win.isDestroyed()) movie.win.setContentSize(...sizeTuple(testMovieContentSize(movie.request, s)));
+  }
+  return s;
+}
+const sizeTuple = (z: { width: number; height: number }): [number, number] => [z.width, z.height];
+
+/**
+ * Põe a escolha no nativeTheme (menus, barras de rolagem e janelas do sistema seguem) e devolve o tema mostrado. No e2e o "sistema" é o simulado e o nativeTheme segue o tema
+ * efetivo, para a máquina do usuário não vazar no roteiro; fora dele, 'system' deixa o nativeTheme seguir o sistema de verdade.
+ */
+function settleTheme(): UiTheme {
+  if (e2eMode()) {
+    const theme = effectiveTheme(themePref, simulatedSystemDark);
+    nativeTheme.themeSource = theme;
+    return theme;
+  }
+  nativeTheme.themeSource = themePref;
+  return effectiveTheme(themePref, nativeTheme.shouldUseDarkColors);
+}
+
+/** A moldura da janela principal (barra de título e fundo) no tema; vale também para a janela que ainda vai nascer (createWindow lê appliedChrome). */
+function applyWindowChrome(theme: UiTheme): void {
+  appliedTheme = theme;
+  appliedChrome = WINDOW_CHROME[theme];
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  appliedTitleBarHeight = titleBarHeightOf(appliedScale);
+  win.setTitleBarOverlay({ color: appliedChrome.titleBar, symbolColor: appliedChrome.titleSymbol, height: appliedTitleBarHeight });
+  win.setBackgroundColor(appliedChrome.background);
+}
+
+/** A escolha das Preferences (o OK) ou a da partida: aplica e devolve o tema mostrado. */
+function applyThemePref(pref: ThemePref): UiTheme {
+  themePref = runThemePref(pref, batchMode());
+  const theme = settleTheme();
+  if (theme !== appliedTheme) applyWindowChrome(theme);
+  return theme;
+}
+
+/** O sistema mudou de tema (o evento `updated` do nativeTheme; no e2e, a ação `systemTheme`): com Use system setting a interface troca ao vivo. O evento também chega quando o próprio main troca o themeSource: só age se o tema efetivo mudou. */
+function onSystemThemeUpdated(): void {
+  if (themePref !== 'system') return;
+  const theme = settleTheme();
+  if (theme === appliedTheme) return;
+  applyWindowChrome(theme);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('theme:changed', theme);
+}
+nativeTheme.on('updated', () => {
+  if (!e2eMode()) onSystemThemeUpdated();
+});
+
+// ---------- Servidor MCP ----------
+
+/** O renderer registrou o ouvinte das chamadas (mcp:ready); some a cada carga da página. */
+let mcpRendererReady = false;
+let mcpCallId = 0;
+const mcpPending = new Map<number, { resolve: (r: McpToolResult) => void; timer: NodeJS.Timeout }>();
+const mcpError = (text: string): McpToolResult => ({ content: [{ type: 'text', text }], isError: true });
+/** Responde todas as chamadas que esperam (a página recarregou: a resposta não virá). */
+function mcpFailPending(text: string) {
+  for (const [id, p] of mcpPending) {
+    clearTimeout(p.timer);
+    p.resolve(mcpError(text));
+    mcpPending.delete(id);
+  }
+}
+const mcpServer = createMcpServer({
+  version: app.getVersion(),
+  // Leva a chamada ao renderer, que lê o documento aberto; o prazo é de 30 s (10 minutos nas ferramentas de arquivo).
+  callTool: (name, args) =>
+    new Promise<McpToolResult>((resolve) => {
+      const win = mainWindow;
+      if (!mcpRendererReady || !win || win.isDestroyed()) return resolve(mcpError(`${APP_NAME} is not ready.`));
+      const id = ++mcpCallId;
+      const timer = setTimeout(() => {
+        mcpPending.delete(id);
+        resolve(mcpError(mcpDeadlineText(name)));
+      }, mcpCallDeadline(name));
+      mcpPending.set(id, { resolve, timer });
+      win.webContents.send('mcp:call', { id, name, args });
+    }),
+  onStatus: (status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('mcp:status', status);
+  },
+});
+/** As portas que a ação holdPort ocupa até o fim do roteiro. */
+const heldPorts: NetServer[] = [];
+
+// ---------- Pedidos de abrir arquivo ----------
+
+/** Pedidos que esperam o renderer ligar o ouvinte (a partida) e depois de um reload. */
+const pendingOpen: OpenRequest[] = [];
+let rendererReady = false;
+/** Ms do início do processo até o primeiro `app:open-ready` (null se o sistema não informa a criação do processo). */
+let launchMs: number | null = null;
+let secondInstances = 0;
+
+function deliver(request: OpenRequest) {
+  pendingOpen.push(request);
+  flushOpenRequests();
+}
+function flushOpenRequests() {
+  if (!rendererReady || !mainWindow || mainWindow.isDestroyed()) return;
+  for (const request of pendingOpen.splice(0)) mainWindow.webContents.send('app:open-request', request);
+}
+/** Traz a janela para a frente, saindo do minimizado; no e2e sem roubar o foco (como o Test Movie `quiet`). */
+function bringToFront(win: BrowserWindow) {
+  if (win.isMinimized()) win.restore();
+  if (e2eMode()) win.showInactive();
+  else {
+    win.show();
+    win.focus();
+  }
+}
+
+// ---------- Test Movie ----------
+
+/** A caixa da área do palco na janela principal, em px de conteúdo (Open test movie in tabs). */
+interface TestMovieTabBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+/** Ver o tipo da ação `expectBrowserPreview`. */
+interface BrowserPreviewAction {
+  expectBrowserPreview: string;
+  screenshot: string;
+  size?: [number, number];
+  timeout?: number;
+  expect?: 'loaded' | 'failed';
+  swap?: { from: string; as: string };
+  language?: string;
+  block?: string[];
+  rightClick?: [number, number];
+  playerTexts?: { contains?: string[]; lacks?: string[] };
+}
+interface TestMovieRequest {
+  bytes: Uint8Array;
+  title: string;
+  width: number;
+  height: number;
+  background: string;
+  /** Com Open test movie in tabs, o filme abre numa vista sobre a área do palco da janela principal, não numa janela. */
+  tab?: TestMovieTabBox;
+  /** As fontes de dispositivo do filme (as faces que o Ruffle não tem) e o mapa _sans/_serif/_typewriter → famílias. */
+  deviceFonts?: readonly { readonly family: string; readonly style: string; readonly bytes: Uint8Array }[];
+  defaultFonts?: { readonly sans: readonly string[]; readonly serif: readonly string[]; readonly typewriter: readonly string[] };
+}
+interface TestMovieWindow {
+  /** A janela própria (null no modo aba). */
+  win: BrowserWindow | null;
+  /** A vista sobre a área do palco (null no modo janela). */
+  view: WebContentsView | null;
+  /** O webContents da página do filme (da janela ou da vista): captura e teclado simulado. */
+  contents: WebContents;
+  request: TestMovieRequest;
+  /** O último estado que a página mandou (null antes de o filme carregar) e o menu que dele saiu (o `expectTestMovieMenu` confere este descritor). */
+  state: TestMovieState | null;
+  menus: readonly TestMovieMenu[];
+  /** O descritor em JSON do menu montado na janela: só reconstruir quando muda, para não fechar um menu aberto a cada quadro. */
+  menuJson: string;
+  ready: Promise<void>;
+  markReady(): void;
+  /** Fecha o filme (Ctrl+W na página, o fechar da aba ou da janela). */
+  close(): void;
+}
+let testMovie: TestMovieWindow | null = null;
+/** A marca da Magnification do último Test Movie, lembrada na sessão do programa (a de fábrica é 100%, o estado em que o original abriu). */
+let rememberedMagnification: MagnificationMark = '100%';
+
+/** O descritor do menu vira menu do Electron; o clique chega à página como comando (o Close é do main). Aceleradores só mostrados: quem age é a tecla na página. */
+function movieMenuItem(entry: TestMovieWindow, item: TestMovieMenuItem): Electron.MenuItemConstructorOptions {
+  if (item.kind === 'separator') return { type: 'separator' };
+  const accelerator = menuAccelerator(item.accelerator);
+  const base: Electron.MenuItemConstructorOptions = {
+    id: item.id,
+    label: item.label,
+    enabled: item.enabled,
+    ...(accelerator ? { accelerator, registerAccelerator: false } : {}),
+  };
+  if (item.submenu) return { ...base, submenu: item.submenu.map((i) => movieMenuItem(entry, i)) };
+  if (item.checked !== undefined) {
+    base.type = 'checkbox';
+    base.checked = item.checked;
+  }
+  const command = item.command;
+  if (!command) return base;
+  return {
+    ...base,
+    click: () => {
+      if (command.kind === 'close') return entry.close();
+      sendMovieCommand(entry, command);
+      // O Electron troca a marca sozinho ao clicar; o menu volta ao estado do filme até a página responder.
+      entry.menuJson = '';
+      refreshMovieMenu(entry);
+    },
+  };
+}
+
+/** O item do descritor pelo id, em qualquer menu ou submenu. */
+function findMovieMenuItem(menus: readonly TestMovieMenu[], id: string): Extract<TestMovieMenuItem, { kind: 'item' }> | undefined {
+  const walk = (items: readonly TestMovieMenuItem[]): Extract<TestMovieMenuItem, { kind: 'item' }> | undefined => {
+    for (const item of items) {
+      if (item.kind !== 'item') continue;
+      if (item.id === id) return item;
+      const inner = item.submenu ? walk(item.submenu) : undefined;
+      if (inner) return inner;
+    }
+    return undefined;
+  };
+  for (const m of menus) {
+    const hit = walk(m.items);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function sendMovieCommand(entry: TestMovieWindow, cmd: TestMovieCommand): void {
+  if (!entry.contents.isDestroyed()) entry.contents.send('testMovie:command', cmd);
+}
+
+/** Monta o menu da janela a partir do estado; o modo aba não tem menu nativo (as teclas valem igual). */
+function refreshMovieMenu(entry: TestMovieWindow): void {
+  entry.menus = testMovieMenus(entry.state, movieShortcutSet());
+  const json = JSON.stringify(entry.menus);
+  if (json === entry.menuJson) return;
+  entry.menuJson = json;
+  const win = entry.win;
+  if (!win || win.isDestroyed()) return;
+  win.setMenu(Menu.buildFromTemplate(entry.menus.map((m) => ({ label: m.label, submenu: m.items.map((i) => movieMenuItem(entry, i)) }))));
+}
+
+/** O conjunto de atalhos de agora (o último texto recebido do renderer; sem ele, o de fábrica). */
+const movieShortcutSet = () => activeShortcutSet(parseShortcutPrefs(shortcutsText));
+/** A tecla vira acelerador do menu da janela do filme; o que o Electron não entende fica sem acelerador (nunca derruba a janela). */
+function menuAccelerator(name: string | undefined): string | undefined {
+  if (!name) return undefined;
+  const accelerator = electronAccelerator(name).replace(/^Ctrl\+/, 'CmdOrCtrl+');
+  const key = /(?:^|\+)(F(?:[1-9]|1\d|2[0-4])|[A-Z0-9]|Enter|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Up|Down|Left|Right|Space|[=,.;'/`[\]\\-])$/;
+  return /^(?:(?:CmdOrCtrl|Ctrl|Alt|Shift)\+)*[^+]+$/.test(accelerator) && key.test(accelerator) ? accelerator : undefined;
+}
+
+/** O filme em aba. A vista usa a mesma página e o mesmo preload da janela; fechar tira a vista e avisa o renderer (a aba .swf some). */
+/**
+ * O clique num link do filme sai do programa, como no player do original: o Ruffle navega pelo window.open ou pela própria página (_self); os dois são interceptados e o
+ * endereço (só http, https e mailto absolutos) vai ao navegador padrão. Nenhuma janela nova e a página do filme nunca navega.
+ */
+function guardMovieLinks(contents: WebContents): void {
+  const open = (url: string): void => {
+    const href = movieLinkHref(url);
+    if (!href) return;
+    if (e2eMode()) browserOpens.push(href);
+    else void shell.openExternal(href);
+  };
+  contents.setWindowOpenHandler(({ url }) => {
+    open(url);
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', (e, url) => {
+    e.preventDefault();
+    open(url);
+  });
+}
+
+async function openTestMovieTab(request: TestMovieRequest, tab: TestMovieTabBox): Promise<void> {
+  const main = mainWindow;
+  if (!main || main.isDestroyed()) return;
+  const view = new WebContentsView({ webPreferences: { contextIsolation: true, sandbox: true, preload: join(import.meta.dirname, 'preload.cjs') } });
+  view.setBackgroundColor(request.background);
+  let markReady = () => {};
+  const ready = new Promise<void>((r) => (markReady = r));
+  let closed = false;
+  const entry: TestMovieWindow = {
+    win: null,
+    view,
+    contents: view.webContents,
+    request,
+    state: null,
+    menus: [],
+    menuJson: '',
+    ready,
+    markReady,
+    close() {
+      if (closed) return;
+      closed = true;
+      if (testMovie === entry) testMovie = null;
+      if (!main.isDestroyed()) {
+        main.contentView.removeChildView(view);
+        main.webContents.send('testMovie:closed');
+        // A vista tinha o foco do teclado; sem devolvê-lo à janela principal, o clique seguinte num campo não seleciona o texto.
+        main.webContents.focus();
+      }
+      if (!view.webContents.isDestroyed()) view.webContents.close();
+    },
+  };
+  testMovie = entry;
+  guardMovieLinks(view.webContents);
+  main.contentView.addChildView(view);
+  view.setBounds(viewRect(tab, zoomFactorOf(appliedScale)));
+  await loadPage(view.webContents, 'testmovie');
+  view.webContents.setZoomFactor(zoomFactorOf(appliedScale));
+  // O Ctrl+W da página (e o teclado do filme) precisam do foco na vista.
+  if (!e2eMode() && !main.isDestroyed()) view.webContents.focus();
+}
+
+/** A janela do Test Movie (decisão 12): moldura nativa, área do tamanho do documento, título `<nome>.swf`, centrada na janela principal, menus File, View e Control (só o Close age). */
+/** Os bytes que a próxima abertura do Test Movie toca no lugar dos do pedido (ação `nextTestMovieBytes` do e2e; vale uma vez). */
+let nextTestMovieBytes: Uint8Array | null = null;
+
+async function openTestMovie(asked: TestMovieRequest): Promise<void> {
+  const request = nextTestMovieBytes && e2eMode() ? { ...asked, bytes: nextTestMovieBytes } : asked;
+  if (e2eMode()) nextTestMovieBytes = null;
+  const previous = testMovie;
+  testMovie = null;
+  if (previous?.win) previous.win.destroy();
+  else previous?.close();
+  if (request.tab) return openTestMovieTab(request, request.tab);
+  const quiet = e2eMode() || !!process.env.FLUSH_SWF_CHECK;
+  const content = testMovieContentSize(request, appliedScale);
+  const win = new BrowserWindow({
+    width: content.width,
+    height: content.height,
+    useContentSize: true,
+    title: request.title,
+    backgroundColor: request.background,
+    icon: windowIcon(),
+    show: false,
+    resizable: true,
+    minimizable: true,
+    webPreferences: { contextIsolation: true, sandbox: true, preload: join(import.meta.dirname, 'preload.cjs') },
+  });
+  let markReady = () => {};
+  const ready = new Promise<void>((r) => (markReady = r));
+  const entry: TestMovieWindow = { win, view: null, contents: win.webContents, request, state: null, menus: [], menuJson: '', ready, markReady, close: () => win.close() };
+  testMovie = entry;
+  guardMovieLinks(win.webContents);
+  // O título é o do arquivo, não o da página.
+  win.on('page-title-updated', (e) => e.preventDefault());
+  // Os menus File, View e Control vêm do core (testMovieMenus) com as teclas do conjunto escolhido em Edit > Keyboard Shortcuts; antes de o filme carregar só o Close age.
+  refreshMovieMenu(entry);
+  win.on('closed', () => {
+    if (testMovie === entry) testMovie = null;
+    // Fechar a janela devolve o foco à principal; e avisa, como a aba, que o filme parou (o adiantamento do palco volta).
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.focus();
+      mainWindow.webContents.send('testMovie:closed');
+    }
+  });
+  await loadPage(win, 'testmovie');
+  win.webContents.setZoomFactor(zoomFactorOf(appliedScale));
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const at = testMovieBounds(mainWindow.getBounds(), win.getBounds());
+    win.setPosition(at.x, at.y);
+  }
+  if (quiet) win.showInactive();
+  else win.show();
+}
+
+/** Os endereços que a prévia HTML abriria no navegador do sistema (no e2e não abre: o roteiro os confere e os abre numa janela própria). */
+const browserOpens: string[] = [];
+
+/** A pasta do Ruffle que o servidor da prévia serve: a do build/pacote; no dev, a da dependência. */
+function ruffleDir(): string {
+  const built = join(import.meta.dirname, '../renderer/ruffle');
+  return existsSync(built) ? built : join(app.getAppPath(), 'node_modules/@ruffle-rs/ruffle');
+}
+
+/**
+ * A impressão do e2e: o PDF das folhas (printToPDF, o tamanho de página do CSS) vai para `answer.pdf`; confere o número de folhas (`/Count`) e o papel da 1ª folha
+ * (`/MediaBox`, ±1 pt) e, com `firstPage`, mostra a janela sem foco no tamanho da 1ª folha (pt × 4/3 px) e grava a captura. Cada diferença falha o roteiro.
+ */
+async function printToPdfAnswer(win: BrowserWindow, r: PrintRequest, answer: PrintAnswer): Promise<PrintResult> {
+  const pdf = await win.webContents.printToPDF({ preferCSSPageSize: true, printBackground: true, margins: { top: 0, bottom: 0, left: 0, right: 0 } });
+  if (answer.pdf) {
+    await mkdir(dirname(answer.pdf), { recursive: true });
+    await writeAtomic(answer.pdf, pdf);
+  }
+  const text = pdf.toString('latin1');
+  if (answer.pages !== undefined) {
+    const count = /\/Type\s*\/Pages[^>]*?\/Count\s+(\d+)/.exec(text) ?? /\/Count\s+(\d+)/.exec(text);
+    const got = count ? Number(count[1]) : NaN;
+    if (got !== answer.pages) e2eFail(`printDialog: o PDF tem ${got} folha(s), esperado ${answer.pages}`);
+  }
+  if (answer.media) {
+    const m = /\/MediaBox\s*\[\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\]/.exec(text);
+    const size = m ? [Number(m[3]) - Number(m[1]), Number(m[4]) - Number(m[2])] : [NaN, NaN];
+    if (!(Math.abs(size[0]! - answer.media[0]) <= 1 && Math.abs(size[1]! - answer.media[1]) <= 1)) e2eFail(`printDialog: o papel do PDF é ${size.map((v) => v.toFixed(2)).join(' x ')} pt, esperado ${answer.media.join(' x ')}`);
+  }
+  if (answer.firstPage) {
+    win.setContentSize(Math.round((r.paper.width * 4) / 3), Math.round((r.paper.height * 4) / 3));
+    win.showInactive();
+    await new Promise((done) => setTimeout(done, 400));
+    const image = await win.webContents.capturePage();
+    await mkdir(dirname(answer.firstPage), { recursive: true });
+    await writeAtomic(answer.firstPage, image.toPNG());
+  }
+  return { printed: true };
+}
+
+function registerIpc() {
+  // A pasta com que o Open e o Open External Library abrem: null = o sistema escolhe (opção desligada); senão a primeira candidata que existe, ou Documentos.
+  const lerOpenFolder = (): string | null => {
+    if (layoutFileOff()) return null;
+    try {
+      return parseImportDir(readFileSync(openFolderPath(), 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  const openStartDir = (folder: unknown): string | null => {
+    const dirs = folderStartDirs(parseFolderPref(folder), lerOpenFolder());
+    return dirs === null ? null : firstExistingDir(dirs, existsSync, app.getPath('documents'));
+  };
+  ipcMain.handle('file:open-dialog', async (e, folder?: unknown) => {
+    const dir = openStartDir(folder);
+    if (e2eMode()) return nextAnswer('open', dir, undefined, OPEN_FILTERS.map((f) => f.name));
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: OPEN_FILTERS.map(({ name, extensions }) => ({ name, extensions: [...extensions] })), ...(dir !== null ? { defaultPath: dir } : {}) });
+    return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
+  // O arquivo aberto pelo programa (Open, Open Recent, Open External Library): a pasta dele vira a "última usada" do Open (sempre, com a caixa marcada ou não).
+  ipcMain.on('folders:remember-open', (_e, filePath: unknown) => {
+    if (layoutFileOff() || typeof filePath !== 'string' || filePath === '') return;
+    try {
+      mkdirSync(dirname(openFolderPath()), { recursive: true });
+      writeAtomicSync(openFolderPath(), serializeImportDir(dirname(filePath)));
+    } catch (err) {
+      console.log(`open: não gravou a pasta: ${(err as Error).message}`);
+    }
+  });
+  // O Browse... da página Flush das Preferences: escolhe uma pasta; null = Cancel.
+  ipcMain.handle('file:folder-dialog', async (e, current: unknown): Promise<string | null> => {
+    const start = typeof current === 'string' && current !== '' && existsSync(current) ? current : null;
+    if (e2eMode()) return nextAnswer('folder', start);
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const r = await dialog.showOpenDialog(win, { title: 'Select Folder', properties: ['openDirectory'], ...(start !== null ? { defaultPath: start } : {}) });
+    return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
+  // File > Import > Open External Library: a janela "Open as Library" com os tipos do File > Open; no e2e, a próxima resposta da fila 'open'.
+  ipcMain.handle('file:external-library-dialog', async (e, folder?: unknown) => {
+    const dir = openStartDir(folder);
+    if (e2eMode()) return nextAnswer('open', dir);
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const r = await dialog.showOpenDialog(win, { title: 'Open as Library', properties: ['openFile'], filters: LIBRARY_OPEN_FILTERS.map(({ name, extensions }) => ({ name, extensions: [...extensions] })), ...(dir !== null ? { defaultPath: dir } : {}) });
+    return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
+  // Add Colors e Replace Colors do Swatches; no e2e, a próxima resposta da fila 'open'.
+  ipcMain.handle('file:swatch-open-dialog', async (e) => {
+    if (e2eMode()) return nextAnswer('open');
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const r = await dialog.showOpenDialog(win, { title: 'Import Color Swatch', properties: ['openFile'], filters: SWATCH_OPEN_FILTERS.map((f) => ({ name: f.name, extensions: [...f.extensions] })) });
+    return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
+  ipcMain.handle('swatches:get-default', (): Uint8Array | null => {
+    if (layoutFileOff()) return null;
+    try {
+      return new Uint8Array(readFileSync(swatchesDefaultPath()));
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('swatches:set-default', (_e, bytes: Uint8Array) => {
+    if (layoutFileOff() || !(bytes instanceof Uint8Array)) return;
+    try {
+      mkdirSync(dirname(swatchesDefaultPath()), { recursive: true });
+      writeAtomicSync(swatchesDefaultPath(), bytes);
+    } catch (err) {
+      console.log(`swatches: não gravou o padrão: ${(err as Error).message}`);
+    }
+  });
+  // Import to Stage e Import to Library. A pasta é uma só para os dois (import.json); no e2e, a janela confere o título e a pasta com que abriria.
+  const importDir = (): string | null => {
+    if (layoutFileOff()) return null;
+    try {
+      return parseImportDir(readFileSync(importPrefsPath(), 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  const rememberImportDir = (dir: string): void => {
+    if (layoutFileOff()) return;
+    try {
+      mkdirSync(dirname(importPrefsPath()), { recursive: true });
+      writeAtomicSync(importPrefsPath(), serializeImportDir(dir));
+    } catch (err) {
+      console.log(`import: não gravou a pasta: ${(err as Error).message}`);
+    }
+  };
+  ipcMain.handle('file:import-dialog', async (e, title: 'Import' | 'Import to Library' | 'Import Bitmap' | 'Import Sound'): Promise<string[] | null> => {
+    const dir = importDir();
+    let picked: string[] | null;
+    if (e2eMode()) {
+      const answer = importAnswers.shift();
+      if (!answer) {
+        e2eFail('a janela do Import abriu sem resposta na fila');
+        return null;
+      }
+      if (answer.expectTitle !== undefined && answer.expectTitle !== title) e2eFail(`a janela do Import abriu com o título "${title}", esperado "${answer.expectTitle}"`);
+      if (answer.expectDir !== undefined && (dir === null || resolve(dir) !== resolve(answer.expectDir))) e2eFail(`a janela do Import abriria na pasta "${dir}", esperado "${answer.expectDir}"`);
+      picked = answer.paths;
+    } else {
+      const win = BrowserWindow.fromWebContents(e.sender)!;
+      // O Update e o Import... das janelas de propriedades escolhem um arquivo só, com os tipos da mídia.
+      const single = title === 'Import Bitmap' || title === 'Import Sound';
+      const filters = title === 'Import Bitmap' ? MEDIA_SOURCE_FILTERS.bitmap : title === 'Import Sound' ? MEDIA_SOURCE_FILTERS.sound : IMPORT_FILTERS;
+      const r = await dialog.showOpenDialog(win, {
+        title,
+        properties: single ? ['openFile'] : ['openFile', 'multiSelections'],
+        ...(dir && existsSync(dir) ? { defaultPath: dir } : {}),
+        filters: filters.map((f) => ({ name: f.name, extensions: [...f.extensions] })),
+      });
+      picked = r.canceled ? null : r.filePaths;
+    }
+    if (!picked || picked.length === 0) return null;
+    rememberImportDir(dirname(picked[0]!));
+    return picked;
+  });
+  ipcMain.handle('file:import-read', async (_e, path: string) => {
+    try {
+      const [bytes, info] = await Promise.all([readFile(path), stat(path)]);
+      return { ok: true as const, bytes: new Uint8Array(bytes), modified: Math.floor(info.mtimeMs / 1000) };
+    } catch (err) {
+      return { ok: false as const, message: (err as Error).message };
+    }
+  });
+  ipcMain.handle('file:list-dir', async (_e, dir: string): Promise<string[]> => {
+    try {
+      return (await readdir(dir, { withFileTypes: true })).filter((d) => d.isFile()).map((d) => d.name);
+    } catch {
+      return [];
+    }
+  });
+  ipcMain.handle('file:save-dialog', async (e, suggestedPath: string) => {
+    if (e2eMode()) return nextAnswer('save', undefined, basename(suggestedPath), SAVE_AS_FILTERS.map((f) => f.name));
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const defaultPath = isAbsolute(suggestedPath) ? suggestedPath : join(app.getPath('documents'), suggestedPath);
+    const r = await dialog.showSaveDialog(win, { defaultPath, filters: SAVE_AS_FILTERS.map(({ name, extensions }) => ({ name, extensions: [...extensions] })) });
+    return r.canceled ? null : (r.filePath ?? null);
+  });
+  // Export Image: janela de arquivo com o título e os tipos do original; no e2e, a próxima resposta da fila 'save'.
+  // Com `dirs` (as pastas candidatas das opções do Flush) a janela abre na primeira que existe, senão em Documentos, com o nome sugerido de sempre; sem `dirs`, o caminho de hoje.
+  ipcMain.handle('file:export-dialog', async (e, defaultPath: string, filters: { name: string; extensions: string[] }[], title?: string, dirs?: unknown) => {
+    const candidates = Array.isArray(dirs) ? dirs.filter((d): d is string => typeof d === 'string' && d !== '') : null;
+    const path = candidates ? join(firstExistingDir(candidates, existsSync, app.getPath('documents')), basename(defaultPath)) : isAbsolute(defaultPath) ? defaultPath : join(app.getPath('documents'), defaultPath);
+    if (e2eMode()) return nextAnswer('save', dirname(path), basename(path));
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const r = await dialog.showSaveDialog(win, { title: title === 'Export Movie' || title === 'Export Color Swatch' || title === 'Export Set as HTML' || title === 'Export HTML Canvas' ? title : 'Export Image', defaultPath: path, filters });
+    return r.canceled ? null : (r.filePath ?? null);
+  });
+  // Test Movie e Publish de um documento nunca salvo gravam o Untitled-N na pasta temporária (no e2e, a do roteiro).
+  ipcMain.handle('app:temp-dir', () => process.env.FLUSH_TEMP ?? app.getPath('temp'));
+  ipcMain.handle('testMovie:open', (_e, request: TestMovieRequest) => openTestMovie(request));
+  ipcMain.handle('testMovie:data', () => (testMovie ? { ...testMovie.request, keys: testMovieKeys(movieShortcutSet()), remembered: rememberedMagnification } : null));
+  // O estado do filme depois de cada comando: guarda a Magnification lembrada e reconstrói o menu da janela só se mudou.
+  ipcMain.on('testMovie:state', (e, state: TestMovieState) => {
+    const entry = testMovie;
+    if (!entry || entry.contents !== e.sender || !state || typeof state !== 'object') return;
+    entry.state = state;
+    if (state.remembered === '100%' || state.remembered === 'showAll') rememberedMagnification = state.remembered;
+    refreshMovieMenu(entry);
+  });
+  ipcMain.on('testMovie:ready', () => testMovie?.markReady());
+  ipcMain.on('testMovie:close', () => testMovie?.close());
+  // A aba .swf acompanha a área do palco (redimensionar) e some ao trocar para a aba do documento.
+  ipcMain.on('testMovie:set-tab', (_e, state: { bounds?: TestMovieTabBox; visible?: boolean }) => {
+    const view = testMovie?.view;
+    if (!view || view.webContents.isDestroyed() || !state || typeof state !== 'object') return;
+    const b = state.bounds;
+    if (b && [b.x, b.y, b.width, b.height].every((n) => Number.isFinite(n))) view.setBounds(viewRect({ x: b.x, y: b.y, width: Math.max(1, b.width), height: Math.max(1, b.height) }, zoomFactorOf(appliedScale)));
+    if (typeof state.visible === 'boolean') {
+      view.setVisible(state.visible);
+      if (state.visible && !e2eMode()) view.webContents.focus();
+    }
+  });
+  ipcMain.handle('file:write-binary', async (_e, path: string, bytes: Uint8Array): Promise<WriteResult> => {
+    try {
+      // A prévia HTML grava a cópia numa pasta temporária que ainda não existe.
+      await mkdir(dirname(path), { recursive: true });
+      await writeAtomic(path, bytes);
+      return { ok: true };
+    } catch (err) {
+      return writeFailure(path, err);
+    }
+  });
+  // A gravação do MCP (absoluto, pasta existente, sem sobrescrever sem overwrite, temporário + rename). Nunca rejeita.
+  ipcMain.handle('file:write-checked', async (_e, path: unknown, data: unknown, overwrite: unknown) => {
+    if (typeof path !== 'string' || !(typeof data === 'string' || data instanceof Uint8Array)) return { ok: false, code: 'other', message: 'Invalid write request.' };
+    return writeFileChecked(path, data, { overwrite: overwrite === true });
+  });
+  ipcMain.handle('file:read',async (_e, path: string): Promise<ReadResult> => {
+    try {
+      return { ok: true, text: await readFile(path, 'utf8') };
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      return { ok: false, missing: e.code === 'ENOENT', message: e.message };
+    }
+  });
+  ipcMain.handle('file:read-binary', async (_e, path: string): Promise<ReadBinaryResult> => {
+    try {
+      return { ok: true, bytes: new Uint8Array(await readFile(path)) };
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      return { ok: false, missing: e.code === 'ENOENT', message: e.message };
+    }
+  });
+  // A pasta de um .xfl (o XFL descompactado), lida aqui porque só o main tem o sistema de arquivos.
+  ipcMain.handle('file:read-xfl-folder', (_e, path: string) => readXflFolder(path));
+  ipcMain.handle('file:write', async (_e, path: string, text: string): Promise<WriteResult> => {
+    try {
+      await writeAtomic(path, text);
+      return { ok: true };
+    } catch (err) {
+      return writeFailure(path, err);
+    }
+  });
+  // A partida pergunta se esta carga da página começa com arquivos do argumento (só a primeira; um `reload` refaz a partida sem eles).
+  let launchAsked = false;
+  ipcMain.handle('launch:get', () => {
+    const startupFiles = !launchAsked && launchPaths.length > 0;
+    launchAsked = true;
+    return { startupFiles };
+  });
+  // Last-documents.json, o mesmo par do preferences.json (desligado sem userData próprio).
+  ipcMain.handle('lastDocuments:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(lastDocumentsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('lastDocuments:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(lastDocumentsPath()), { recursive: true });
+      writeAtomicSync(lastDocumentsPath(), text);
+    } catch (err) {
+      console.log(`lastDocuments: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Para cada caminho, se é um arquivo que existe (a tela inicial e o Last Documents Open pulam os ausentes). Nunca rejeita.
+  ipcMain.handle('files:exist', async (_e, paths: unknown) => {
+    if (!Array.isArray(paths)) return [];
+    return Promise.all(
+      paths.map(async (p) => {
+        try {
+          return typeof p === 'string' && (await stat(p)).isFile();
+        } catch {
+          return false;
+        }
+      }),
+    );
+  });
+  ipcMain.handle('recent:get', async () => {
+    try {
+      return parseRecent(await readFile(recentPath(), 'utf8'));
+    } catch {
+      return [];
+    }
+  });
+  ipcMain.handle('recent:set', async (_e, list: string[]) => {
+    await mkdir(dirname(recentPath()), { recursive: true });
+    await writeAtomic(recentPath(), serializeRecent(list));
+  });
+  // Layout dos painéis: preferência do programa. A escrita é síncrona e atômica (arquivo temporário + rename): o `send` chega
+  // antes do `window:close` mandado depois, então o arquivo já está gravado quando a janela fecha.
+  ipcMain.handle('layout:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(layoutPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('layout:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(layoutPath()), { recursive: true });
+      writeAtomicSync(layoutPath(), text);
+    } catch (err) {
+      console.log(`layout: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Ortografia: os dicionários embutidos, a Spelling Setup e o dicionário pessoal.
+  ipcMain.handle('spelling:list', async (): Promise<string[]> => {
+    try {
+      const ids: string[] = [];
+      for (const d of await readdir(dictionariesDir(), { withFileTypes: true })) {
+        if (d.isDirectory() && existsSync(join(dictionariesDir(), d.name, `${d.name}.aff`)) && existsSync(join(dictionariesDir(), d.name, `${d.name}.dic`))) ids.push(d.name);
+      }
+      return ids;
+    } catch {
+      return [];
+    }
+  });
+  ipcMain.handle('spelling:load', async (_e, id: string): Promise<{ aff: string; dic: string } | null> => {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_]+$/.test(id)) return null;
+    try {
+      const [aff, dic] = await Promise.all([readFile(join(dictionariesDir(), id, `${id}.aff`)), readFile(join(dictionariesDir(), id, `${id}.dic`))]);
+      // O SET do .aff diz o conjunto de caracteres (UTF-8 ou ISO8859-n, windows-125x).
+      const set = /^\s*SET\s+(\S+)/m.exec(aff.toString('latin1', 0, 4096))?.[1] ?? 'UTF-8';
+      const label = /^utf-?8$/i.test(set) ? 'utf-8' : set.replace(/^ISO8859-/i, 'iso-8859-').toLowerCase();
+      let decoder: TextDecoder;
+      try {
+        decoder = new TextDecoder(label);
+      } catch {
+        decoder = new TextDecoder('utf-8');
+      }
+      return { aff: decoder.decode(aff), dic: decoder.decode(dic) };
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle('spelling:setup-get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(spellingSetupPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('spelling:setup-set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(spellingSetupPath()), { recursive: true });
+      writeAtomicSync(spellingSetupPath(), text);
+    } catch (err) {
+      console.log(`spelling: não gravou a Setup: ${(err as Error).message}`);
+    }
+  });
+  ipcMain.handle('spelling:personal-default', () => personalDictionaryPath());
+  // Arquivo faltando (apagado entre duas sessões): nada é avisado, um dicionário vazio é criado.
+  ipcMain.handle('spelling:personal-read', (_e, path: string): string => {
+    // Screenshot, compare e layout sem userData próprio: nada de arquivo (não mexe nos dados reais do usuário).
+    if (layoutFileOff() || typeof path !== 'string' || path === '') return '';
+    try {
+      return readFileSync(path, 'utf8');
+    } catch {
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        writeAtomicSync(path, '');
+      } catch {
+        /* sem permissão: o dicionário fica vazio na memória */
+      }
+      return '';
+    }
+  });
+  ipcMain.on('spelling:personal-write', (_e, path: string, text: string) => {
+    if (layoutFileOff() || typeof path !== 'string' || path === '' || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      writeAtomicSync(path, text);
+    } catch (err) {
+      console.log(`spelling: não gravou o dicionário pessoal: ${(err as Error).message}`);
+    }
+  });
+  ipcMain.handle('spelling:personal-browse', async (e, current: string): Promise<string | null> => {
+    if (e2eMode()) return nextAnswer('open');
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Personal Dictionary',
+      defaultPath: typeof current === 'string' && current !== '' ? current : undefined,
+      properties: ['openFile'],
+      filters: [{ name: 'Text files (*.txt)', extensions: ['txt'] }, { name: 'All files', extensions: ['*'] }],
+    });
+    return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
+  // Presets de filtros: preferência do programa, como o layout (desligado no screenshot, compare e layout sem userData próprio).
+  ipcMain.handle('filterPresets:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(filterPresetsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('filterPresets:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(filterPresetsPath()), { recursive: true });
+      writeAtomicSync(filterPresetsPath(), text);
+    } catch (err) {
+      console.log(`filterPresets: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Preferência do Export Image: pasta, formato e opções da última exportação; como o layout, desligada sem userData próprio.
+  ipcMain.handle('exportPrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(exportPrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('exportPrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(exportPrefsPath()), { recursive: true });
+      writeAtomicSync(exportPrefsPath(), text);
+    } catch (err) {
+      console.log(`exportPrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Preferência do Align: o To stage é do programa, não do documento; como o export-image.json, desligada sem userData próprio.
+  ipcMain.handle('alignPrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(alignPrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('alignPrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(alignPrefsPath()), { recursive: true });
+      writeAtomicSync(alignPrefsPath(), text);
+    } catch (err) {
+      console.log(`alignPrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Preferência da janela New Document: a aba e a escolha de cada aba do último documento criado pela janela; o mesmo par do alignPrefs.
+  ipcMain.handle('newDocPrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(newDocPrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('newDocPrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(newDocPrefsPath()), { recursive: true });
+      writeAtomicSync(newDocPrefsPath(), text);
+    } catch (err) {
+      console.log(`newDocPrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Preferência da janela Optimize Curves: as caixas lembradas do último OK são do programa e sobrevivem a fechá-lo; o mesmo par do alignPrefs.
+  ipcMain.handle('optimizePrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(optimizePrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('optimizePrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(optimizePrefsPath()), { recursive: true });
+      writeAtomicSync(optimizePrefsPath(), text);
+    } catch (err) {
+      console.log(`optimizePrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Preferência das janelas Expand Fill e Soften Fill Edges: os campos lembrados do último OK são do programa e sobrevivem a fechá-lo; o mesmo par do optimizePrefs.
+  ipcMain.handle('expandSoftenPrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(expandSoftenPrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('expandSoftenPrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(expandSoftenPrefsPath()), { recursive: true });
+      writeAtomicSync(expandSoftenPrefsPath(), text);
+    } catch (err) {
+      console.log(`expandSoftenPrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Preferência do painel Info: o modo do botão de registro é do programa, não do documento; o mesmo par do alignPrefs, desligado sem userData próprio.
+  ipcMain.handle('infoPrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(infoPrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('infoPrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(infoPrefsPath()), { recursive: true });
+      writeAtomicSync(infoPrefsPath(), text);
+    } catch (err) {
+      console.log(`infoPrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // As fontes do sistema e a Font Mapping lembrada (preferência do programa, como o color-panel.json).
+  ipcMain.handle('fonts:list', () => listAllFonts());
+  // Load Font File... da Font Mapping. O main lê e confere o arquivo (a interface não trava); só o que ele devolveu aqui pode ser guardado pelo OK.
+  const pickedFontFiles = new Set<string>();
+  ipcMain.handle('fonts:pick-file', async (e): Promise<FontFilePick | null> => {
+    let name = '';
+    try {
+      let path: string | null;
+      if (e2eMode()) path = nextAnswer('open', undefined, undefined, FONT_FILE_FILTERS.map((f) => f.name));
+      else {
+        const win = BrowserWindow.fromWebContents(e.sender)!;
+        const r = await dialog.showOpenDialog(win, { title: 'Load Font File', properties: ['openFile'], filters: FONT_FILE_FILTERS.map((f) => ({ name: f.name, extensions: [...f.extensions] })) });
+        path = r.canceled ? null : (r.filePaths[0] ?? null);
+      }
+      if (path === null || path === '') return null;
+      name = basename(path);
+      const info = await stat(path);
+      const sizeProblem = info.isFile() ? fontFileSizeProblem(info.size) : 'invalid';
+      if (sizeProblem) return { ok: false, name, problem: sizeProblem };
+      const checked = checkFontFile(new Uint8Array(await readFile(path)), path);
+      if (!checked.ok) return { ok: false, name, problem: checked.problem };
+      pickedFontFiles.add(path);
+      return { ok: true, path, name, faces: checked.faces };
+    } catch {
+      return { ok: false, name, problem: 'invalid' };
+    }
+  });
+  ipcMain.handle('fonts:store', async (_e, paths: unknown) => {
+    const asked = Array.isArray(paths) ? paths.filter((p): p is string => typeof p === 'string') : [];
+    const allowed = asked.filter((p) => pickedFontFiles.has(p));
+    const refused = asked.filter((p) => !pickedFontFiles.has(p)).map((path) => ({ path, message: 'The file was not chosen with Load Font File.' }));
+    const dir = userFontsDir();
+    if (dir === null) return { stored: [], removed: [], failed: [...allowed.map((path) => ({ path, message: 'The font folder is not available.' })), ...refused] };
+    const r = await storeUserFonts(dir, allowed, await listLoadedFonts());
+    invalidateUserFonts();
+    return { ...r, failed: [...r.failed, ...refused] };
+  });
+  ipcMain.handle('fonts:read', (_e, file: string) => readCatalogFont(file));
+  ipcMain.handle('fontMapping:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(fontMappingPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('fontMapping:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(fontMappingPath()), { recursive: true });
+      writeAtomicSync(fontMappingPath(), text);
+    } catch (err) {
+      console.log(`fontMapping: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Preferência do painel Color: o modo RGB/HSB é do programa, não do documento; o mesmo par do infoPrefs, desligado sem userData próprio.
+  ipcMain.handle('colorPanelPrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(colorPanelPrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('colorPanelPrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(colorPanelPrefsPath()), { recursive: true });
+      writeAtomicSync(colorPanelPrefsPath(), text);
+    } catch (err) {
+      console.log(`colorPanelPrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Preferência do View: o último Preview Mode escolhido é do programa (o documento novo começa com ele); o mesmo par do alignPrefs, desligado sem userData próprio.
+  ipcMain.handle('viewPrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(viewPrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('viewPrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(viewPrefsPath()), { recursive: true });
+      writeAtomicSync(viewPrefsPath(), text);
+    } catch (err) {
+      console.log(`viewPrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Preferência da Timeline: a largura da coluna das camadas; o mesmo par do viewPrefs, desligado sem userData próprio.
+  ipcMain.handle('timelinePrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(timelinePrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('timelinePrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(timelinePrefsPath()), { recursive: true });
+      writeAtomicSync(timelinePrefsPath(), text);
+    } catch (err) {
+      console.log(`timelinePrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Barras (Window > Toolbars): o mesmo par do timelinePrefs, desligado sem userData próprio.
+  ipcMain.handle('toolbarPrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(toolbarPrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('toolbarPrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(toolbarPrefsPath()), { recursive: true });
+      writeAtomicSync(toolbarPrefsPath(), text);
+    } catch (err) {
+      console.log(`toolbarPrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Lugares do Tools (Edit > Customize Tools Panel): o mesmo par do toolbarPrefs, desligado sem userData próprio.
+  ipcMain.handle('toolsPanel:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(toolsPanelPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('toolsPanel:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(toolsPanelPath()), { recursive: true });
+      writeAtomicSync(toolsPanelPath(), text);
+    } catch (err) {
+      console.log(`toolsPanel: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Atalhos de teclado (Edit > Keyboard Shortcuts): o mesmo par do toolsPanel, desligado sem userData próprio; o texto recebido fica em memória.
+  ipcMain.handle('shortcuts:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      const text = readFileSync(shortcutsPath(), 'utf8');
+      shortcutsText = text;
+      return text;
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('shortcuts:set', (_e, text: string) => {
+    if (typeof text !== 'string') return;
+    shortcutsText = text;
+    if (layoutFileOff()) return;
+    try {
+      mkdirSync(dirname(shortcutsPath()), { recursive: true });
+      writeAtomicSync(shortcutsPath(), text);
+    } catch (err) {
+      console.log(`shortcuts: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Preferências (Edit > Preferences): do programa, como no original; o mesmo par do timelinePrefs, desligado sem userData próprio.
+  ipcMain.handle('prefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(preferencesPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  // O tema da interface (Preferences > Flush > Theme). A escolha já chega com a regra da caixa do Flush; devolve o tema mostrado.
+  ipcMain.handle('theme:set', (_e, pref: unknown) => {
+    const valid = parseThemePref(pref);
+    return valid === null ? appliedTheme : applyThemePref(valid);
+  });
+  // A escala da interface (Preferences > Flush > Interface scale). A escolha já chega com a regra da caixa do Flush; devolve a escala aplicada.
+  ipcMain.handle('ui:scale', (_e, s: unknown) => {
+    const v = parseInterfaceScale(s);
+    return v === null ? appliedScale : applyInterfaceScale(v);
+  });
+  ipcMain.on('prefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(preferencesPath()), { recursive: true });
+      writeAtomicSync(preferencesPath(), text);
+      updater?.preferencesChanged();
+    } catch (err) {
+      console.log(`preferences: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  // Help > Updates... e o aviso de atualização. Sem atualizador (lote) ou com ele desligado, a resposta é a frase do motivo.
+  ipcMain.handle('update:check', async (): Promise<UpdateCheckReply> => (updater ? await updater.checkNow() : { kind: 'error', message: updateOffText('automation') }));
+  ipcMain.handle('update:get-notice', (): UpdateNotice | null => updater?.notice() ?? null);
+  ipcMain.on('update:answer', (_e, answer: unknown) => {
+    if (answer === 'restart' || answer === 'later' || answer === 'open-release' || answer === 'close') updater?.answer(answer as UpdateNoticeAnswer);
+  });
+  // Preferência do documento novo e das seções do Properties: do programa, como no original; o mesmo par do alignPrefs, desligado sem userData próprio.
+  ipcMain.handle('documentPrefs:get', () => {
+    if (layoutFileOff()) return null;
+    try {
+      return readFileSync(documentPrefsPath(), 'utf8');
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.on('documentPrefs:set', (_e, text: string) => {
+    if (layoutFileOff() || typeof text !== 'string') return;
+    try {
+      mkdirSync(dirname(documentPrefsPath()), { recursive: true });
+      writeAtomicSync(documentPrefsPath(), text);
+    } catch (err) {
+      console.log(`documentPrefs: não gravou o arquivo: ${(err as Error).message}`);
+    }
+  });
+  ipcMain.on('app:open-ready', () => {
+    // A partida medida, do nascimento do processo à primeira vez que a página fica pronta.
+    if (launchMs === null) {
+      const born = process.getCreationTime();
+      launchMs = born ? Date.now() - born : null;
+    }
+    rendererReady = true;
+    flushOpenRequests();
+  });
+  // O servidor MCP. Os modos de lote não abrem a porta (rodam com o Flush do usuário aberto).
+  ipcMain.handle('mcp:configure', async (_e, config: unknown) => {
+    if (batchMode()) return { state: 'off' };
+    const port = typeof config === 'object' && config !== null ? (config as { port?: unknown }).port : null;
+    const valid = typeof port === 'number' && Number.isInteger(port) && port >= MCP_PORT_RANGE.min && port <= MCP_PORT_RANGE.max;
+    return mcpServer.configure(valid ? { port } : null);
+  });
+  ipcMain.on('mcp:ready', () => {
+    mcpRendererReady = true;
+  });
+  ipcMain.on('mcp:result', (_e, id: unknown, result: unknown) => {
+    const pending = typeof id === 'number' ? mcpPending.get(id) : undefined;
+    if (!pending) return;
+    mcpPending.delete(id as number);
+    clearTimeout(pending.timer);
+    const valid = typeof result === 'object' && result !== null && Array.isArray((result as McpToolResult).content);
+    pending.resolve(valid ? (result as McpToolResult) : mcpError(`${APP_NAME} returned an invalid result.`));
+  });
+  // Auto-Recovery. Sem o store (lote) nada grava nem lista; os argumentos vêm do renderer e são conferidos aqui.
+  ipcMain.handle('recovery:write', async (_e, req: unknown) => {
+    const r = req as Partial<RecoveryWriteRequest> | null;
+    const valid =
+      !!recoveryStore &&
+      typeof r === 'object' &&
+      r !== null &&
+      typeof r.docId === 'number' &&
+      Number.isInteger(r.docId) &&
+      r.docId >= 0 &&
+      typeof r.text === 'string' &&
+      typeof r.name === 'string' &&
+      (r.originalPath === null || typeof r.originalPath === 'string') &&
+      (r.replaces === undefined || typeof r.replaces === 'string');
+    if (!valid || !recoveryStore) return { ok: false, message: 'Auto-Recovery is not available.' };
+    return recoveryStore.write(r as RecoveryWriteRequest);
+  });
+  ipcMain.handle('recovery:remove', async (_e, docId: unknown) => {
+    if (recoveryStore && typeof docId === 'number' && Number.isInteger(docId) && docId >= 0) await recoveryStore.remove(docId);
+  });
+  ipcMain.handle('recovery:list', async () => (recoveryStore ? await recoveryStore.list() : []));
+  ipcMain.handle('recovery:discard', async (_e, keys: unknown) => {
+    if (recoveryStore && Array.isArray(keys)) await recoveryStore.discard(keys.filter((k): k is string => typeof k === 'string'));
+  });
+  ipcMain.on('recovery:end-session', (e) => {
+    recoveryStore?.endSessionSync();
+    e.returnValue = null;
+  });
+  ipcMain.on('recovery:now-done', (_e, id: unknown, result: unknown) => {
+    const resolve = typeof id === 'number' ? recoveryNowWaiting.get(id) : undefined;
+    if (!resolve) return;
+    recoveryNowWaiting.delete(id as number);
+    resolve(result as RecoveryNowResult);
+  });
+  ipcMain.handle('app:associate-nfl', () => {
+    const exe = process.platform === 'linux' && process.env.APPIMAGE ? process.env.APPIMAGE : process.execPath;
+    const resources = app.isPackaged ? process.resourcesPath : app.getAppPath();
+    return associateNfl({
+      platform: process.platform,
+      target: { executable: exe, args: process.defaultApp ? [app.getAppPath()] : [] },
+      tempDirs: [app.getPath('temp')],
+      windowsIcon: windowsDocumentIcon({ packaged: app.isPackaged, execPath: process.execPath, appPath: app.getAppPath() }),
+      iconRoot: resources,
+      home: homedir(),
+      ...(process.env.XDG_DATA_HOME ? { dataHome: process.env.XDG_DATA_HOME } : {}),
+      ...(process.env.XDG_CONFIG_HOME ? { configHome: process.env.XDG_CONFIG_HOME } : {}),
+      ...(e2eMode() ? { dryRunDir: join(process.env.FLUSH_TEMP ?? app.getPath('temp'), 'association') } : {}),
+    });
+  });
+  // A área de transferência do sistema (o preload é sandbox e não alcança o módulo `clipboard`). Ler devolve o texto puro; escrever '' limpa.
+  ipcMain.handle('clipboard:read-text', async (): Promise<string> => await clipboard.readText());
+  // A imagem que outro programa copiou: os bytes do 'image/png' do primeiro item que o tem e os tipos dele (o Chromium monta o PNG de um bitmap sozinho). Nunca rejeita.
+  ipcMain.handle('clipboard:read-image', async (): Promise<{ png: Uint8Array; types: string[] } | null> => {
+    try {
+      for (const item of await clipboard.read()) {
+        if (!item.types.includes('image/png')) continue;
+        const blob = await item.getType('image/png');
+        return { png: new Uint8Array(await blob.arrayBuffer()), types: [...item.types] };
+      }
+    } catch {
+      /* sem imagem legível */
+    }
+    return null;
+  });
+  ipcMain.handle('clipboard:has-image', async (): Promise<boolean> => {
+    try {
+      return await clipboard.has('image/png');
+    } catch {
+      return false;
+    }
+  });
+  ipcMain.on('clipboard:write-text', (_e, text: unknown) => {
+    if (typeof text !== 'string') return;
+    if (text === '') clipboard.clear();
+    else clipboard.writeText(text);
+  });
+  // O botão System color picker. No e2e a janela não abre: a resposta sai da fila `colorAnswers`, depois de conferir a cor inicial.
+  ipcMain.handle('color:system-picker', async (e, initial: unknown): Promise<string | null> => {
+    const color = typeof initial === 'string' ? initial : '#ffffff';
+    if (e2eMode()) {
+      const next = colorAnswers.shift();
+      if (!next) {
+        e2eFail('a janela de cores do sistema abriu sem resposta na fila');
+        return null;
+      }
+      if (next.initial !== undefined && next.initial.toLowerCase() !== color.toLowerCase()) e2eFail(`a janela de cores abriu com ${color}, esperado ${next.initial}`);
+      return next.answer;
+    }
+    return pickSystemColor(process.platform, color, BrowserWindow.fromWebContents(e.sender));
+  });
+
+  // File > Print. O HTML das folhas (printHtml) vai para uma pasta temporária e abre numa janela escondida; `webContents.print` mostra a janela de impressão do
+  // sistema. No e2e a janela não abre: a resposta sai da fila `printAnswers` e imprimir é um PDF (printToPDF) conferido (folhas, papel e a 1ª folha).
+  ipcMain.handle('print:run', async (e, request: unknown): Promise<PrintResult> => {
+    try {
+      const r = request as PrintRequest;
+      if (!r || typeof r.html !== 'string' || !r.paper || !(r.paper.width > 0) || !(r.paper.height > 0)) return { printed: false, message: 'Pedido de impressão inválido.' };
+      const e2e = e2eMode();
+      let answer: PrintAnswer | undefined;
+      if (e2e) {
+        answer = printAnswers.shift();
+        if (!answer) {
+          e2eFail('a janela de impressão abriu sem resposta na fila');
+          return { printed: false };
+        }
+        if (answer.answer === 'cancel') return { printed: false };
+      }
+      const dir = join(process.env.FLUSH_TEMP ?? app.getPath('temp'), 'flush-print');
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, 'print.html');
+      await writeAtomic(file, r.html);
+      const parent = BrowserWindow.fromWebContents(e.sender) ?? undefined;
+      const win = new BrowserWindow({ show: false, ...(parent ? { parent } : {}), width: 800, height: 600, webPreferences: { sandbox: true, javascript: false, contextIsolation: true } });
+      try {
+        await win.loadFile(file);
+        if (answer) return await printToPdfAnswer(win, r, answer);
+        const micron = (pt: number) => Math.round((pt * 25400) / 72);
+        const portrait = { width: Math.min(r.paper.width, r.paper.height), height: Math.max(r.paper.width, r.paper.height) };
+        return await new Promise<PrintResult>((done) => {
+          win.webContents.print(
+            { silent: false, printBackground: true, margins: { marginType: 'none' }, pageSize: { width: micron(portrait.width), height: micron(portrait.height) }, landscape: r.paper.width > r.paper.height },
+            (success, reason) => {
+              if (success) done({ printed: true });
+              else if (!reason || /cancel/i.test(reason)) done({ printed: false });
+              else done({ printed: false, message: reason });
+            },
+          );
+        });
+      } finally {
+        if (!win.isDestroyed()) win.destroy();
+      }
+    } catch (err) {
+      return { printed: false, message: (err as Error).message };
+    }
+  });
+  // A prévia HTML: a cópia (dentro de <temp>/flush-preview) sai por um servidor local; no e2e só anota o endereço.
+  ipcMain.handle('app:open-preview', async (_e, htmlPath: string): Promise<WriteResult> => {
+    try {
+      const previewRoot = join(process.env.FLUSH_TEMP ?? app.getPath('temp'), PREVIEW_FOLDER);
+      const rel = relative(previewRoot, String(htmlPath));
+      if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return { ok: false, message: 'A prévia fica fora da pasta temporária.' };
+      const { port } = await previewServer(previewRoot, ruffleDir());
+      const href = previewHref(port, rel.split(sep));
+      if (e2eMode()) browserOpens.push(href);
+      else await shell.openExternal(href);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, message: (err as Error).message };
+    }
+  });
+  // O Ctrl+Q da página do Test Movie: o Exit do programa (a pergunta é do renderer da janela principal).
+  ipcMain.on('app:exit', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    bringToFront(mainWindow);
+    mainWindow.webContents.send('app:exit-requested');
+  });
+  ipcMain.on('window:close', (e, options: unknown) => {
+    // O Restart now passa pelo fechamento normal; o main só anota que a versão nova deve abrir depois da troca.
+    if ((options as { restartForUpdate?: unknown } | null | undefined)?.restartForUpdate === true) updater?.armRestart();
+    allowClose = true;
+    BrowserWindow.fromWebContents(e.sender)?.close();
+  });
+}
+
+async function loadPage(win: BrowserWindow | WebContents, page: 'index' | 'compare' | 'testmovie', query?: Record<string, string>) {
+  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  if (devUrl) {
+    const url = new URL(`${page}.html`, devUrl);
+    for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, v);
+    await win.loadURL(url.href);
+  } else if (page === 'testmovie') await win.loadURL(`flush-app://app/${page}.html`);
+  else await win.loadFile(join(import.meta.dirname, `../renderer/${page}.html`), query ? { query } : undefined);
+}
+
+async function createWindow() {
+  const screenshotPath = process.env.FLUSH_SCREENSHOT;
+  const win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: minimumSizeFor(appliedScale, null).w,
+    minHeight: minimumSizeFor(appliedScale, null).h,
+    title: APP_NAME,
+    backgroundColor: appliedChrome.background,
+    icon: windowIcon(),
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: appliedChrome.titleBar, symbolColor: appliedChrome.titleSymbol, height: titleBarHeightOf(appliedScale) },
+    show: !screenshotPath,
+    // A janela já nasce sabendo se é automação (screenshot, compare, e2e sem `startup`: On launch = New Document fixo) ou partida de verdade.
+    webPreferences: { contextIsolation: true, sandbox: true, zoomFactor: zoomFactorOf(appliedScale), preload: join(import.meta.dirname, 'preload.cjs'), additionalArguments: [launchArgument({ automation: automationLaunch(), totalMemory: totalmem(), theme: appliedTheme, ...(originalInterfaceLaunch() ? { originalInterface: true as const } : {}) })] },
+  });
+  mainWindow = win;
+  win.webContents.on('render-process-gone', () => {
+    rendererGone = true;
+  });
+  // Rede de segurança do soltar: um arquivo solto fora dos ouvintes do renderer nunca troca a página pelo arquivo (file://). Só a própria página (a recarga) navega.
+  win.webContents.on('will-navigate', (e, url) => {
+    const bare = (u: string): string => u.split(/[?#]/)[0]!;
+    if (bare(url) !== bare(win.webContents.getURL())) e.preventDefault();
+  });
+  // A carga da página (o `reload` do e2e) não pode voltar ao fator da criação.
+  win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(zoomFactorOf(appliedScale)));
+  // O ouvinte do renderer some a cada carga da página (o `reload` do e2e): os pedidos esperam o próximo `app:open-ready`.
+  win.webContents.on('did-start-loading', () => {
+    rendererReady = false;
+    mcpRendererReady = false;
+    mcpFailPending(`${APP_NAME} is not ready.`);
+  });
+  // Fechar a janela passa pela pergunta de alterações não salvas, que é do renderer.
+  win.on('close', (e) => {
+    if (allowClose || win.webContents.isLoading() || win.webContents.isCrashed()) return;
+    e.preventDefault();
+    win.webContents.send('window:close-requested');
+  });
+  // Fechar a principal (o Exit ou o X) fecha também o Test Movie, em janela ou em aba: o programa termina.
+  win.on('closed', () => {
+    const movie = testMovie;
+    testMovie = null;
+    if (movie?.win && !movie.win.isDestroyed()) movie.win.destroy();
+    else if (movie?.view && !movie.view.webContents.isDestroyed()) movie.view.webContents.close();
+    // Com um pacote pronto, fechar o programa instala (o ajudante do Windows ou a renomeação do AppImage); antes do finishExpectedExit, que confere a intenção.
+    updateIntent = updater?.applyOnExit() ?? 'none';
+    if (exitExpectation) finishExpectedExit();
+  });
+  // Em modo e2e a página leva `?e2e` (a sonda da chave do caminho guardado, drawCacheProbe.ts, só existe assim).
+  await loadPage(win, 'index', e2eMode() ? { e2e: '1' } : undefined);
+  // O atualizador começa depois da carga da página (o 1º ciclo ainda espera 10 s): não atrasa a janela.
+  updater?.start();
+  // A partida por um arquivo: o pedido espera o renderer ligar o ouvinte (app:open-ready).
+  if (launchPaths.length > 0) deliver({ paths: launchPaths, startup: true });
+
+  if (screenshotPath) {
+    // Dá tempo para fontes e layout assentarem antes de capturar.
+    await new Promise((r) => setTimeout(r, 500));
+    if (process.env.FLUSH_ACTIONS) {
+      // O Chromium entrega eventos de mouse junto com os quadros de desenho, que uma janela oculta
+      // não produz; a janela aparece sem roubar o foco enquanto as ações rodam.
+      win.showInactive();
+      // Um erro de ação (clickOn sem alvo, waitFor que estoura...) falha o roteiro na hora: sem o catch a rejeição fica sem tratamento e a janela
+      // continua aberta até o tempo-limite de quem a lançou (15 a 26 minutos nos roteiros de exportação).
+      try {
+        await playActions(win, JSON.parse(process.env.FLUSH_ACTIONS));
+      } catch (error) {
+        e2eFail(error instanceof Error ? error.message : String(error));
+      }
+    }
+    const image = await win.webContents.capturePage();
+    await mkdir(dirname(screenshotPath), { recursive: true });
+    await writeAtomic(screenshotPath, image.toPNG());
+    const leftover = dialogAnswers.open.length + dialogAnswers.save.length + dialogAnswers.folder.length + importAnswers.length + colorAnswers.length + printAnswers.length;
+    if (leftover > 0) e2eFail(`sobraram ${leftover} respostas de diálogo na fila`);
+    // O adiantamento para antes de a janela fechar: um quadro no meio da leitura de pixel (síncrona) quando a GPU é desligada vira o erro "GPU state invalid" na saída.
+    // O script roda entre duas tarefas da página, então depois dele nenhum quadro está em andamento.
+    await win.webContents.executeJavaScript('window.probeFrameCache?.prefetch(false)').catch(() => undefined);
+    allowClose = true;
+    if (e2eFailed) app.exit(1);
+    else app.quit();
+  }
+}
+
+type StagePoint = [number, number];
+
+/** Ação simulada na interface. Pontos em coordenadas do palco. */
+type Action =
+  // `repeat`: depois do aperto, mais `repeat` keydowns de repetição do teclado (tecla segurada), e só então o soltar.
+  // `holdMs`: depois do aperto (e dos `repeat`), espera esse tempo com a tecla apertada e só então solta: a seta do raio da Rectangle conta tempo de tecla, não keydown.
+  | { key: string; ctrl?: boolean; shift?: boolean; alt?: boolean; repeat?: number; holdMs?: number; window?: 'test' }
+  // Espera o primeiro quadro do Test Movie, captura a página dele em `captureTestMovie` (caminho absoluto) e copia para `copyTo`.
+  | { captureTestMovie: string; copyTo?: string }
+  // A janela do Test Movie tem o título, a área e a posição centrada na principal (±1 px); null = nenhuma janela.
+  // `tab: true` confere o filme em aba (a vista existe, o título do arquivo e nenhuma janela nova).
+  // `content` pode faltar (o estresse-exportar-swf mede também o Aula 02, de outro tamanho): confere só o título.
+  | { expectTestMovie: { title: string; content?: [number, number]; centered?: boolean } | { tab: true; title: string } | null }
+  // Clica o item do menu da janela do filme pelo id do descritor (testMovieMenus); `expectTestMovieMenu` confere o último descritor montado.
+  | { testMovieMenu: string }
+  | { expectTestMovieMenu: Record<string, { label?: string; enabled?: boolean; checked?: boolean }> }
+  // Executa o programa de novo com os caminhos (o duplo clique de um arquivo com o Flush aberto): o processo novo tem de sair com 0 em `timeout` ms
+  // (padrão 15000), o `second-instance` tem de chegar e nenhuma janela nova pode abrir.
+  | { launch: string[]; timeout?: number }
+  // Roda (o cliente do SDK oficial) contra a porta; `out` recebe as respostas; código ≠ 0 falha o roteiro.
+  // 'files', 'files-save' e 'files-long' (arquivos e exportação). `background`: o cliente inicia e o roteiro segue (o processo fica guardado pelo nome do passo);
+  // `mcpClientWait` espera esse processo (código ≠ 0 falha). Sem `timeout`, o do cliente em segundo plano é de 10 minutos (o prazo das ferramentas de arquivo).
+  // 'worker-export', 'worker-long', 'worker-queue' e 'bench-export' (as exportações do MCP no Worker); `tag` (FLUSH_MCP_TAG) é o sufixo dos arquivos que o passo grava,
+  // para o mesmo passo rodar com o Worker desligado ("hoje") e ligado e o roteiro comparar os arquivos.
+  // 'hostile' (pedidos que têm de dar erro, pelo HTTP de verdade: o documento não muda) e 'hostile-limit' (no limite de 10.000 caracteres, tem de dar certo e responder rápido).
+  // 'svg' (import_svg pelo caminho e pelo texto, no palco e na Library, e as recusas).
+  | { mcpClient: 'all' | 'selection' | 'draw' | 'rect-radius' | 'oval-arcs' | 'recovery' | 'timeline' | 'files' | 'files-save' | 'files-long' | 'mid-edit' | 'mid-drag' | 'worker-export' | 'worker-long' | 'worker-queue' | 'bench-export' | 'hostile' | 'hostile-limit' | 'svg' | 'html' | 'close-setup' | 'close-back' | 'close-front' | 'close-dirty' | 'close-last'; port: number; out: string; timeout?: number; background?: true; layer?: number; tag?: string }
+  | { mcpClientWait: string; timeout?: number }
+  // Os dois arquivos têm os mesmos bytes; senão falha com o primeiro índice diferente (ou os tamanhos).
+  | { expectSameBytes: [string, string] }
+  // O runner ocupa a porta em 127.0.0.1 até o fim do roteiro (o Flush acha a porta em uso).
+  | { holdPort: number }
+  // Conecta (TCP) em 127.0.0.1:<porta> e confere se há (listening) ou não alguém ouvindo; espera até 3 s pela troca.
+  | { expectPort: number; listening: boolean }
+  // Minimiza a janela principal.
+  | { minimize: true }
+  // A cópia de recuperação de todo documento com asterisco, na hora (planRecovery com force), esperando as gravações. Falha se o número de cópias ≠ `expectCopies` ou
+  // alguma passou de `maxMs` na thread da interface; empurra a fase `auto-recovery` (a maior) em perfPhases.
+  | { autoRecoveryNow: { maxMs?: number; expectCopies?: number } }
+  // O processo morre como numa queda (app.exit na hora, sem will-quit, sem leave() e sem final.png): as cópias ficam. Última ação do roteiro.
+  | { simulateCrash: true }
+  // O texto já composto entra na página como as teclas mortas o entregam (insertText); `compose` + `commit` simulam o IME (composição e confirmação).
+  | { typeText: string }
+  | { compose: string; commit: string }
+  // Põe e confere o texto puro da área de transferência do sistema (o que outro programa copiaria ou receberia).
+  | { setClip: string }
+  | { expectClip: string }
+  // Põe imagem na área de transferência do sistema por (Windows): `set` (pasta de formatos gravados, -Set, com `only` opcional) ou `png` + `make` (-Png -Make).
+  // Caminhos relativos à raiz do app. Falha o roteiro se o script sai com código diferente de 0 ou fora do Windows.
+  | { clipImage: { set?: string; only?: string[]; png?: string; make?: string[] } }
+  // Confere se a área de transferência do sistema tem (true) ou não (false) imagem.
+  | { expectClipImage: boolean }
+  // O primeiro elemento do seletor tem o atributo `name` com o valor `value` (null = o atributo não existe).
+  | { expectAttribute: string; name: string; value: string | null }
+  // Guarda o valor numérico do atributo do primeiro elemento do seletor sob o nome `as` e depois o compara com o de agora: `is` 'above' (agora é maior) ou 'same' (igual).
+  // A barra de progresso da exportação (data-done) só anda com a exportação andando.
+  | { noteAttribute: string; name: string; as: string }
+  | { expectAttributeVs: string; name: string; note: string; is: 'above' | 'same'; tolerance?: number }
+  // Nenhum pedido a http, https, ws ou wss desde o começo do roteiro (o app roda de file://, então qualquer um é rede); falha o roteiro listando os endereços vistos.
+  | { expectNoNetwork: true }
+  // Espera até `timeout` ms (padrão 2000) que: data-theme da raiz = tema, getComputedStyle(raiz).colorScheme = tema, o tema efetivo do main = tema, o último titleBarOverlay
+  // aplicado = WINDOW_CHROME[tema], o fundo da janela = o de WINDOW_CHROME[tema] e nativeTheme.shouldUseDarkColors = (tema === 'dark'); `pref` confere a escolha que o main recebeu. Falha o roteiro com os valores lidos.
+  | { expectTheme: UiTheme; pref?: ThemePref; timeout?: number }
+  /** A escala da interface aplicada: zoom da página, altura da barra de título, mínimo da janela, devicePixelRatio, Test Movie com o mesmo zoom e as outras páginas em 1; com `fits`, a página não rola e os grupos de painéis cabem na janela. */
+  | { expectInterfaceScale: InterfaceScale; fits?: boolean; timeout?: number }
+  /** O canto de cima à esquerda do primeiro elemento do seletor cai a `tolerance` px CSS (padrão 2) do ponto do palco (o menu de contexto abre no ponteiro). */
+  | { expectNear: string; stage: StagePoint; tolerance?: number }
+  // Só no e2e: o tema do sistema muda (o que o Windows faria), pelo mesmo caminho do nativeTheme 'updated'; espera dois requestAnimationFrame. O e2e começa com o sistema escuro.
+  | { systemTheme: UiTheme }
+  // Esconde (true) ou mostra (false) texto e ícones da página (um <style id="e2e-hide-ink">: color e -webkit-text-fill-color transparentes, text-shadow e caret, em *, ::before e ::after;
+  // svg e img com visibility: hidden; canvas fica) e espera dois requestAnimationFrame. A máscara do tema claro é a diferença das duas capturas.
+  | { hideInk: boolean }
+  // A janela inteira com a moldura nativa (PrintWindow -Hwnd): 'main' ou 'test' (o Test Movie em janela). `out` vai para a pasta do roteiro (o script de e2e resolve
+  // como o `screenshot`). Fora do Windows, ou sem a janela, falha o roteiro.
+  | { osCapture: 'main' | 'test'; out: string }
+  // O ícone que a janela principal tem de verdade (WM_GETICON, pequeno e grande) contra o `ico` (relativo à raiz do app) carregado como o Electron o carrega
+  //. `expectWindowIcon` é o prefixo dos PNG gravados na pasta do roteiro. Só no Windows; falha o roteiro se o script sair diferente de 0.
+  | { expectWindowIcon: string; ico: string; tolerance?: number }
+  // O título da janela principal e se está minimizada.
+  | { expectWindow: { title?: string; minimized?: boolean; maximized?: boolean; timeout?: number } }
+  // Clique com o mouse do sistema (cursor de verdade, passa pelo hit-test do Windows: a área de arrastar da barra) no ponto `at`
+  // (fração x, y; padrão o centro) do primeiro elemento do seletor (com `text`, o que contém o texto). `double`: duplo clique.
+  | { osClick: string; text?: string; at?: [number, number]; double?: boolean }
+  // Arraste com o mouse do sistema a partir do ponto `at` do elemento, andando `by` px (DIP) em `steps` passos (padrão 12).
+  // `moves`: true = a janela tem de ter andado `by` (±2 px em x e y); false = não pode ter andado.
+  | { osDrag: string; text?: string; at?: [number, number]; by: [number, number]; steps?: number; moves?: boolean }
+  /** Os rótulos das `.document-tab` de documento (com asterisco), na ordem da barra, e o da `.active` (diferente falha o roteiro). */
+  | { expectTabs: string[]; current?: string }
+  // Mede o painel contra um cada caixa de `panelLocal` (e dos `buttons`) tem de estar, em relação à caixa de `root` (o seletor da moldura do painel),
+  // no elemento [data-layout="<prefix>.<chave>"] a `tolerance` px (padrão 2) em x, y, largura e altura; `prefix` padrão "scene". O roteiro falha em cada diferença.
+  | { expectBoxes: string; root: string; tolerance?: number; prefix?: string }
+  // Os textos (textContent, sem espaço nas pontas) de todos os elementos do seletor, na ordem do documento, têm de ser `texts`. Serve para a lista de um <select>: o popup
+  // nativo não sai no capturePage nem no PrintWindow.
+  | { expectTexts: string; texts: string[] }
+  // O arquivo gravado (aceita `*` no nome) existe com a assinatura (os 3 primeiros bytes) e os textos dados, ou `absent` não existe.
+  // `lastByte` = o valor do último byte do arquivo (o trailer 0x3B = 59 de um GIF fechado).
+  | { expectFile: string; signature?: string; contains?: string[]; lacks?: string[]; absent?: true; lastByte?: number }
+  // O Worker de exportação pela sonda (window.probeExport): `exportWorker` liga (true) ou desliga (false) o Worker; desligado, o GIF sai pelo caminho de antes
+  // `expectExport` confere a última exportação: espera até `timeout` ms (10 s sem ele) por `runs` exportações já
+  // registradas (uma sem `runs`) e, com `workersAlive`, pelos Workers que terminam; confere o caminho, completa, os quadros (número ou [mínimo, máximo]) e, com
+  // `sameFramesAs` (-2 = a penúltima), os mesmos hashes de quadro na mesma ordem. `exportHash` liga (true, de fábrica na sonda) ou desliga (false) o hash dos quadros: o roteiro
+  // que mede o tempo (estresse-exportar) o desliga, porque o hash entra no tempo dos dois caminhos e diluiria a razão Worker/hoje.
+  | { exportWorker: boolean }
+  | { exportHash: boolean }
+  // `window` = o título da última janela de progresso aberta ("Exporting SWF Movie", "Publishing", "Exporting"); `windows` = quantas janelas de progresso abriram até agora (o aviso de
+  // tamanho do Export Image não abre nenhuma); `origin` ('ui' ou 'mcp') e `kind` ('gif', 'mp4', 'webm', 'swf', 'png', 'jpeg' ou 'svg') da última exportação; `queued` = a última só começou
+  // (marks.begun) depois de a penúltima terminar (marks.done): a fila de uma exportação de cada vez; `workerSpawned` = a última criou (true) ou não (false) o Worker (marks.spawned): o Yes dado
+  // na fila passa pela vez dele sem fontes e sem Worker.
+  | { expectExport: { path?: 'worker' | 'main'; complete?: boolean; frames?: number | [number, number]; sameFramesAs?: number; workersAlive?: number; runs?: number; timeout?: number; window?: string; windows?: number; origin?: 'ui' | 'mcp'; kind?: string; queued?: boolean; workerSpawned?: boolean } }
+  // Apaga um arquivo: o arquivo que sumiu por fora.
+  | { deleteFile: string }
+  // Cria uma pasta: a "pasta nova" do Save As, que o diálogo do e2e não cria.
+  | { makeDir: string }
+  // Copia um arquivo na hora da ação: o arquivo de origem trocado por fora, antes do Update.
+  // No roteiro, `{ fixture, as }` copia uma fixture e `{ file, as }` copia outro arquivo de <pasta do roteiro>/files (a saída de uma exportação, guardada antes de a seguinte a trocar).
+  | { copyFile: { from: string; to: string } }
+  // Arma a espera do Exit: quando a janela principal fechar, não pode sobrar janela (a do Test Movie) e, com `layoutSaved`, o panel-layout.json tem de existir;
+  // então o programa sai (sem final.png). Se as ações acabarem sem a janela fechar (3 s), falha. Fica ANTES do gesto que fecha.
+  | { expectExit: { layoutSaved?: boolean; update?: 'restart' | 'later' | 'none' } }
+  // Um ciclo automático do atualizador (e espera o segundo plano do Updates... assentar); com o atualizador desligado não faz nada.
+  | { updateCycle: true }
+  // Confere só os campos dados do estado do atualizador (UpdateSnapshot).
+  | { expectUpdate: Partial<UpdateSnapshot> }
+  // Espera (até `timeout` ms, padrão 20000) o endereço novo da prévia HTML que termine em /<nome codificado>, abre-o numa janela própria (sem foco, `size` padrão 600 x 450),
+  // espera o Ruffle carregar (readyState 2) e dois quadros, captura em `screenshot` e fecha.
+  // `expect` 'loaded' (padrão, readyState 2) ou 'failed' (o player tem #panic no shadow root); `swap`: depois de o endereço aparecer e antes do loadURL, grava `from` como
+  // <pasta do .html da prévia>/<as>; `language`: pelo CDP, o idioma do navegador da página (a ação falha
+  // se navigator.languages[0] não for este); `block`: pelo CDP, as URLs bloqueadas (ex.: ["*.wasm"]); `rightClick`: o botão direito de verdade neste ponto, esperando o menu do player
+  // aparecer; `playerTexts`: o texto visível do player (`contains` exige cada trecho, `lacks` recusa cada trecho, sem diferenciar maiúsculas).
+  | BrowserPreviewAction
+  // A próxima abertura do Test Movie toca estes bytes no lugar dos do pedido (só no e2e; vale uma vez). O resolve a fixture.
+  | { nextTestMovieBytes: string }
+  // O player da página do Test Movie: failed (#panic presente ou não), menuVisible (#context-menu-overlay sem .hidden e com visibility visível), contains/lacks como em playerTexts.
+  | { expectTestMoviePlayer: { failed?: boolean; menuVisible?: boolean; contains?: string[]; lacks?: string[] } }
+  // `right` aperta, anda e solta com o botão direito (o menu de contexto do palco abre ao soltar).
+  | { drag: [StagePoint, StagePoint]; pressed?: boolean; right?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; window?: 'test' }
+  // Arraste passando pelos pontos dados (lápis, pincel e Free Transform), com o botão apertado o tempo todo.
+  // `hold`: não solta o botão no fim (para capturar a tela no meio do arraste); `{ up: true }` solta no último ponto.
+  // `altFrom`: índice do ponto do caminho a partir do qual os movimentos levam o Alt (o botão desceu sem Alt: o Alt da Pen
+  // no meio do arraste); sem ele, o `alt` vale desde o aperto. `altUntil`: o aperto e os movimentos até o ponto de índice menor que
+  // ele levam o Alt, os seguintes e o soltar não (o Alt solto antes de soltar o botão).
+  | { path: StagePoint[]; pressed?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; hold?: boolean; altFrom?: number; altUntil?: number }
+  | { up: true }
+  // Espera `wait` ms sem mandar evento (a reprodução anda sozinha).
+  | { wait: number }
+  // Move o mouse sem apertar botão (o elástico do Polygon Mode do Lasso).
+  | { move: StagePoint }
+  // Clique num elemento da interface (seletor CSS; com `text`, o primeiro que contém esse texto), no centro da caixa dele ou em `at` (fração x, y da caixa).
+  // `double`: duplo clique; `right`: botão direito (abre o menu de contexto); `shift`, `ctrl` e `alt`: o modificador apertado.
+  | { clickOn: string; text?: string; double?: boolean; right?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; at?: [number, number] }
+  // Arraste de um elemento a outro (a Timeline: arrastar uma camada, e o olho, o cadeado e o contorno pela coluna): aperta no centro do primeiro elemento
+  // que casa com `dragFrom` (com `fromText`), anda em `steps` passos (padrão 5) com o botão apertado até a fração `at` (padrão o centro) do que casa com
+  // `to` (com `toText`) e solta. `hold`: não solta (para capturar o indicador); `{ up: true }` solta depois. `fromAt`: a fração (x, y) da caixa de
+  // onde o aperto começa (padrão o centro): as células da grade de quadros são fatias da linha.
+  // Escolhe a opção `value` de um <select> (seletor CSS) sem abrir a lista nativa, que não recebe o teclado simulado; dispara o mesmo `change` da escolha na lista.
+  | { selectOn: string; value: string }
+  | { dragFrom: string; fromText?: string; fromAt?: [number, number]; to: string; toText?: string; at?: [number, number]; steps?: number; hold?: boolean; ctrl?: boolean; shift?: boolean; alt?: boolean }
+  // Arraste dentro de um elemento da interface (o slider de espessura do Properties): aperta em `from` e solta em `to`, os dois como fração
+  // (0 a 1, x e y) da caixa do primeiro elemento que casa com o seletor; anda em `steps` passos (padrão 5), com o botão apertado.
+  | { dragOn: string; from: [number, number]; to: [number, number]; steps?: number }
+  // Variante de `dragOn` em pixels da janela: aperta na fração `from` da caixa e anda `by` px; `hold` não solta (solta com `{ up: true }`).
+  | { dragOn: string; from: [number, number]; by: [number, number]; steps?: number; hold?: boolean }
+  // Recarrega a página (o layout é lido de novo do arquivo) e espera ela assentar.
+  | { reload: true }
+  // Esconde as famílias de fonte dadas do catálogo (e dos arquivos que o renderer pode ler) até o próximo pedido; com o `reload` a página lê o catálogo de novo.
+  // É a máquina sem a fonte das fontes embutidas. `[]` volta tudo.
+  | { hideFonts: string[] }
+  // Muda o tamanho da janela (px de conteúdo) e espera 300 ms.
+  | { windowSize: [number, number] }
+  // O cursor no ponto `at` (fração x, y; padrão o centro) da caixa do primeiro elemento do seletor: diferente de `cursor`, o roteiro falha.
+  // `cursorIncludes` confere só um pedaço do cursor calculado (o final `x y, default` dos cursores desenhados pelo programa, que são url("data:…")).
+  | { expectCursor: string; at?: [number, number]; cursor?: string; cursorIncludes?: string }
+  // `right`: o botão direito, que abre o menu de contexto do palco; com um arraste preso (`path` com `hold`) é o botão direito no meio do arraste.
+  | { click: StagePoint; double?: boolean; right?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; window?: 'test' }
+  // O endereço que o clique num link do filme entregaria ao navegador (http, https, mailto); null = nenhum endereço novo em `timeout` ms (padrão 1500).
+  | { expectBrowserOpen: string | null; timeout?: number }
+  // Resposta do próximo diálogo de arquivo.
+  // `folder` é o Browse... das Preferences; `expectDir` ({system}, {documents} ou um caminho) e `expectName` (só no Export) falham o roteiro se a janela abrisse noutra pasta ou com outro nome.
+  | { dialog: 'open' | 'save' | 'folder'; path?: string; cancel?: boolean; expectDir?: string; expectName?: string; expectFilters?: string[] }
+  // A resposta da próxima janela do Import (resolve `fixture` em `paths`): os arquivos escolhidos, `cancel` = Cancel; `expectTitle` e `expectDir`
+  // (a pasta lembrada com que a janela abriria) falham o roteiro se forem outros.
+  | { dialog: 'import'; paths?: string[]; cancel?: boolean; expectTitle?: 'Import' | 'Import to Library' | 'Import Bitmap' | 'Import Sound'; expectDir?: string }
+  // A resposta da próxima janela de cores do sistema ('#rrggbb' = OK, null = Cancel); `initial` falha o roteiro se ela abrir com outra cor.
+  | { colorDialog: string | null; initial?: string }
+  // A resposta da próxima janela de impressão: `cancel` não imprime; `print` imprime em PDF (resolve `pdf` em <roteiro>/files e `firstPage` na pasta do
+  // roteiro): `pages` = o /Count do PDF, `media` = o /MediaBox da 1ª folha em pt (±1), `firstPage` = a captura da 1ª folha. Falha o roteiro se algo difere.
+  | { printDialog: 'print' | 'cancel'; pdf?: string; pages?: number; media?: [number, number]; firstPage?: string }
+  // Pede para fechar a janela, como o X: passa pela pergunta de alterações não salvas.
+  | { closeWindow: true }
+  // Uma linha de texto no roteiro (não faz nada): separa os casos e diz o que cada um prova.
+  | { comment: string }
+  // Injeta na página o coletor de desempenho: carimbos de requestAnimationFrame, o rastro [ms, quadro] lido de `.timeline-status.current` a cada rAF em que o
+  // texto muda e um PerformanceObserver de 'long-animation-frame' (duração, renderStart e os 5 scripts mais longos). Tudo no relógio performance.now() da página.
+  | { perfStart: true }
+  // Abre (perfBegin) e fecha (perfEnd) a fase `name`. O perfEnd espera a página assentar (dois rAF e um setTimeout 0) antes de carimbar o fim e guarda ms e os
+  // long-animation-frames da fase; `frames` (gesto e reprodução) acrescenta o frameTimeStats dos carimbos e `playback` o playbackStats do rastro (e liga `frames`).
+  // Com `maxSkipped`, falha o roteiro se skipped.length passa dele (e imprime os perdidos).
+  | { perfBegin: string }
+  // `paint` grava na fase os tempos do desenho do palco com documento novo desde o perfBegin (count, mean, max e as decisões: edit, full, cached...), lidos de window.probeStagePaint.
+  // `exportSpan` grava na fase `exportMs` = a soma de done − start das exportações que a sonda registrou desde o perfBegin (o tempo da exportação, sem a janela de arquivo e o OK do gesto).
+  | { perfEnd: string; frames?: boolean; playback?: { fps: number; first: number; last: number }; maxSkipped?: number; paint?: boolean; exportSpan?: boolean }
+  // Grava em <roteiro>/files/<arquivo> o PerfRun: kind pelo app.isPackaged, scale pelo FLUSH_SCALE ou 1, launchMs, env e as fases.
+  | { perfReport: string }
+  // O documento do caso de estresse. `generate`: grava serializeDocument(stressDocument(generate)) em `path`
+  // (writeAtomic); depois, nos dois casos, põe `path` na fila de respostas da janela Open.
+  // `generate: 'borda'` grava serializeDocument(cullEdgeDocument()), o documento dos casos de borda do pulo fora da vista.
+  | { stressDoc: { path: string; generate: StressParams | 'borda' | null } }
+  // O acervo dos .fla reais: abre cada arquivo pela sonda do renderer (window.probeAcervo) e grava o .nfl, o palco e a janela de cada um em `dir`, mais o run.json.
+  // Sonda ausente, tempo estourado num arquivo ou exceção do próprio main falham o roteiro.
+  | { acervo: AcervoActionSpec }
+  // Liga (true) ou desliga (false) o caminho guardado e o pulo fora da vista pela sonda do palco (window.probeDrawCache) e espera o palco desenhar de novo
+  // (dois requestAnimationFrame). Ligar com ele já ligado só redesenha.
+  | { stageCache: boolean }
+  // Troca o teto de memória do Desfazer (bytes do modelo de undoMemory.ts) pela sonda window.probeUndoCeiling; null volta ao de fábrica. Espera o palco assentar (dois requestAnimationFrame).
+  | { undoCeiling: number | null }
+  // Confere a sonda: removed (linhas tiradas pelo teto) número ou [mínimo, máximo], warnings (avisos no Output) exato, withinCeiling (a soma cabe no teto ou só sobram passos atuais) e stepMaxFraction (todo passo medido <= f vezes o Snapshot inteiro).
+  | { expectUndoMemory: { removed?: number | [number, number]; warnings?: number; withinCeiling?: true; stepMaxFraction?: number } }
+  // O canvas do palco (.stage-paint) por toDataURL('image/png'), gravado em `stageCanvas` e copiado para `copyTo`.
+  // `stageBox` recorta o canvas na caixa do palco (dataset.stageBox, a mesma do acervo): o PNG fica do tamanho do documento e se compara com o recorte do palco do original.
+  | { stageCanvas: string; copyTo: string; stageBox?: true }
+  // Zera os contadores do caminho guardado.
+  | { drawCacheReset: true }
+  // Confere os contadores da sonda: número = exato, [mínimo, máximo] = faixa; falha o roteiro com os valores lidos.
+  | { expectDrawCache: Partial<Record<'fillPathsBuilt' | 'strokePathsBuilt' | 'skipped', number | [number, number]>> }
+  // Liga (true) ou desliga (false) o desenho do palco em camadas pela sonda (window.probeStagePaint) e espera o palco desenhar de novo (dois requestAnimationFrame).
+  // Desligado, todo quadro é o desenho inteiro com os auxílios logo depois (o caminho das versões anteriores).
+  | { stageLayers: boolean }
+  // Zera os contadores do desenho em camadas.
+  | { stagePaintReset: true }
+  // O cache de quadros pela sonda (window.probeFrameCache). `frameCache`: liga (true) ou desliga (false) e espera dois requestAnimationFrame (desligado, o
+  // caminho das versões anteriores: nem leitura, nem gravação, nem adiantamento); `framePrefetch`: liga e desliga só o adiantamento; `frameCacheClear`: solta todas as imagens
+  // sem redesenhar; `frameCacheRedraw`: o palco desenha de novo o mesmo quadro (espera dois rAF); `frameCacheReset`: zera os contadores.
+  | { frameCache: boolean }
+  | { framePrefetch: boolean }
+  | { frameCacheClear: true }
+  | { frameCacheRedraw: true }
+  | { frameCacheReset: true }
+  // Confere os contadores do cache (espera dois requestAnimationFrame antes): número = exato, [mínimo, máximo] = faixa; `prefetch` é o estado do adiantamento (um ou vários
+  // aceitos). Imprime sempre os valores lidos e falha o roteiro com eles.
+  | { expectFrameCache: Partial<Record<'hits' | 'misses' | 'stores' | 'refused' | 'evictions' | 'prefetchDraws' | 'prefetchHits' | 'prefetchAborts' | 'prefetchPerTaskMax' | 'prefetchMinIdleMs' | 'entries' | 'owners' | 'usedBytes' | 'budget', number | [number, number]>> & { prefetch?: string | string[] } }
+  // A mediana do ms das fases perfBegin/perfEnd cujo nome começa por `phases` menos a das que começam por `than`; falha se passar de `maxMs`.
+  | { expectPerfMedian: { phases: string; than: string; maxMs: number } }
+  // Confere os contadores (espera dois requestAnimationFrame antes): número = exato, [mínimo, máximo] = faixa; imprime sempre os valores lidos e falha o roteiro com eles.
+  // `editPasses`, `belowBuilds` e `editMisses` também; `lastEditMiss` (texto ou null) e `belowReady` (booleano) são comparados por igualdade.
+  | { expectStagePaint: Partial<Record<'documentDraws' | 'stillBuilds' | 'movePasses' | 'aidPasses' | 'fallbacks' | 'stillImages' | 'editPasses' | 'belowBuilds' | 'editMisses', number | [number, number]>> & { lastEditMiss?: string | null; belowReady?: boolean } }
+  // Com um arraste preso (`hold`), move o mouse por cada ponto com o botão apertado (4 passos entre pontos, um tick entre eles, como o `path`) e atualiza o ponto do `up`.
+  | { moveHeld: StagePoint[] }
+  // Gira a roda do mouse no ponto (com o botão apertado se há arraste preso) e espera dois requestAnimationFrame.
+  | { wheel: StagePoint; deltaX?: number; deltaY: number }
+  // Troca a escala de tela da janela (enableDeviceEmulation com esse deviceScaleFactor, no tamanho atual) ou volta ao normal (null); espera dois requestAnimationFrame e imprime o devicePixelRatio lido.
+  | { deviceScale: number | null }
+  // Espera (de 50 em 50 ms) até um elemento casar com o seletor (com `text`: contém o texto, como o clickOn; com `equals`: o texto aparado é igual);
+  // `absent`: até nenhum casar. Falha o roteiro passado `timeout` ms (padrão 30000).
+  | { waitFor: string; text?: string; equals?: string; absent?: true; timeout?: number }
+  // Espera o arquivo existir com o tamanho parado em duas leituras seguidas (50 ms); falha passado `timeout` (padrão 120000).
+  | { waitForFile: string; timeout?: number }
+  // Arrasta arquivos (relativos ao repositório) até o ponto `at` do palco (padrão o centro) ou o centro de `on` (+ `text`) pela sonda window.probeDrop: `phase` 'over' só
+  // entra e fica sobre o ponto (realce, cursor), 'drop' (padrão) entra e solta; `dropLeave` sai. `expectEffect` confere o dropEffect do último dragover; diferente falha o roteiro.
+  // Volta depois do despacho (o roteiro segue com `wait`/`waitFor` para os avisos).
+  | { dropFiles: string[]; at?: [number, number]; on?: string; text?: string; phase?: 'over' | 'drop'; expectEffect?: 'move' | 'copy' | 'none' }
+  | { dropLeave: true }
+  // Aperta no centro do elemento (com `text`, o primeiro que contém o texto), espera `ms` (padrão 450) com o botão apertado, procura
+  // `releaseOn` (com `releaseText`), a lista que só abre segurando (primitivos e Spray Brush), move até o centro dele com o
+  // botão apertado e solta ali.
+  | { holdOn: string; text?: string; ms?: number; releaseOn: string; releaseText?: string }
+  // `clip`: recorta a captura pela união das caixas de todos os elementos que casam com os seletores, mais `pad` px (padrão 4), dentro da
+  // janela. Sem `clip`, a janela inteira.
+  | { screenshot: string; clip?: string | string[]; pad?: number }
+  // Mede a borda do palco na janela: `pasteboard` = anéis 1..3 na cor de --pasteboard e o anel 0 no fundo do documento; `off` = anel 1 em --pasteboard-off-edge e 2..3 em
+  // --pasteboard-off. `screenshot` grava a folha dos quatro cantos ampliados. Falha o roteiro com cada diferença (stageBorderProblems) e imprime a contagem dos anéis.
+  | { expectStageBorder: 'pasteboard' | 'off'; screenshot?: string }
+  // Troca tokens do :root ao vivo (document.documentElement.style.setProperty) e espera dois requestAnimationFrame. Falha o roteiro se um nome não começa com "--" ou não existe
+  // no :root (getPropertyValue vazio antes da troca). Não repinta canvas: o roteiro faz o gesto que o redesenha (o canvas lê o token na hora do desenho, uiColor).
+  | { cssVars: Record<string, string> }
+  // Compara o arquivo `a` (o que o Flush gravou: PNG, JPEG ou SVG) com a referência `b` (PNG ou JPEG) pela página de compare, numa janela escondida; grava o composto
+  // (referência | arquivo | diferenças) em `screenshot` e falha o roteiro se os tamanhos diferem, se há mais de `max` pixels (padrão 0) fora de `tolerance` (só miolo), de `all`
+  // (todos) ou de `smooth` (só lisos), ou se a diferença média por canal passa de `maxMean`.
+  | { compareImages: [string, string]; screenshot: string; tolerance?: number; all?: number; smooth?: number; max?: number; maxMean?: number }
+  // A página do Export HTML Canvas numa janela à parte. `htmlCanvas`: o arquivo ("http:<nome>" serve a pasta files em http://127.0.0.1) ou "close". `size` = o tamanho
+  // da área útil (px CSS), `dpr` = a densidade da tela (enableDeviceEmulation), `screenshot` grava a captura da página. Espera `CanvasPlayer.ready`.
+  | { htmlCanvas: string; size?: [number, number]; dpr?: number; screenshot?: string; timeout?: number; files?: string }
+  // Confere o layout da página aberta: a caixa do canvas (Fit to window = o palco inteiro com a proporção, centrado; senão 100%), o tamanho da tela de desenho = CSS × devicePixelRatio e o fundo do body = `background`.
+  | { expectHtmlLayout: { fit: boolean; background: string; stage: [number, number] } }
+  // O quadro da página (renderFrame) contra o do Export Image do documento da frente (sonda probeHtmlCanvas), quadro a quadro e em cada escala; falha se algum canal passa de `maxChannel`
+  // (padrão 2) ou a média passa de `maxMean` (padrão 0,01). `report` (na pasta do roteiro) guarda a diferença por quadro; `side` grava (página | Export Image | diferença ×16) dos quadros pedidos.
+  | { htmlCanvasCompare: { scales: number[]; frames?: number[]; report: string; maxChannel?: number; maxMean?: number; side?: { frames: number[]; name: string }; dir: string } }
+  // O ponteiro de verdade (sendInputEvent) na página aberta, num ponto em px do palco: `expectOver` confere o Button sob ele, `down` aperta, `screenshot` captura, e `compare` confere o quadro da página com o do Export
+  // Image com aquele Button no estado dado (a sonda monta o elemento por buttonStateElement).
+  | { htmlCanvasPointer: { at: [number, number]; down?: boolean; release?: boolean; expectOver?: string | null; expectDown?: string | null; screenshot?: string; compare?: { layer: number; index: number; state: 'over' | 'down'; maxChannel?: number } } }
+  // Rola a página aberta (window.scrollTo, em px CSS) e falha se ela não chegou lá (palco maior que a janela e sem Fit to window; com Fit o corpo não rola). O htmlCanvasPointer seguinte
+  // acha o canvas pela caixa real na janela, então o ponteiro de verdade passa pela conta com rolagem da página.
+  | { htmlScroll: [number, number] }
+  // O GIF gravado (caminho em <roteiro>/files) e a referência lidos pelo readGif: falha se gifStructureDifferences não é vazio (boxTolerance padrão 2,
+  // table padrão true) ou se algum gifFrameMeans passa de maxMean (sobre `background`, padrão o branco). Grava em `screenshot` o quadro composto `frame` (padrão 1, da linha
+  // do tempo) dos dois lado a lado e, ao lado do gravado, <gravado>.f01.png: o quadro 1 composto dele (o compareImages confere que o Chromium lê o arquivo igual).
+  // `structure: false` pula gifStructureDifferences e fica só com as médias por quadro e a captura (o exemplo do usuário tem outra paleta e outro número de quadros de propósito).
+  | { compareGif: [string, string]; fps: number; frameCount: number; background?: string; maxMean?: number; boxTolerance?: number | null; table?: boolean; structure?: boolean; screenshot: string; frame?: number }
+  // Falha se `document.querySelector(seletor)` acha algo (ex.: ".modal" depois de abrir um .fla: nenhum aviso).
+  | { expectAbsent: string }
+  // O vídeo gravado (caminho em <roteiro>/files) contra o documento `nfl` pela página de compare numa janela escondida (window.runVideoCompare).
+  // Falha se o contêiner não é o de `format`, se o tamanho do arquivo e o do <video> não são os do videoMovieOf, se o número de quadros não é `frames` (ou fora de
+  // `minFrames`..`maxFrames`), se o fps do arquivo não é `fps`, se a duração do arquivo ou do <video> difere de quadros / fps por mais de 1 ms, se o VideoDecoder não devolve
+  // todos os quadros, se o primeiro não é chave ou se a média de algum quadro comparado passa de `maxMean`. Grava `screenshot` (o composto do quadro `frame`, padrão 1) e
+  // <gravado>.fNNN.png (o quadro decodificado); imprime a média de cada quadro e a menor, a média e a maior.
+  | { compareVideo: string; nfl: string; format: 'mp4' | 'webm'; size: [number, number]; fps: number; frames?: number; minFrames?: number; maxFrames?: number; sample?: number[]; maxMean: number; screenshot: string; frame?: number };
+
+/** A ação compareGif (ver Action). */
+async function compareGifAction(a: Extract<Action, { compareGif: [string, string] }>) {
+  const [oursPath, refPath] = a.compareGif;
+  try {
+    const ours = readGif(new Uint8Array(await readFile(oursPath)));
+    const refGif = readGif(new Uint8Array(await readFile(refPath)));
+    const bg = a.background ?? '#ffffff';
+    const diffs = a.structure === false ? [] : gifStructureDifferences(ours, refGif, { boxTolerance: a.boxTolerance === undefined ? 2 : a.boxTolerance, ...(a.table !== undefined ? { table: a.table } : {}) });
+    const means = gifFrameMeans(ours, refGif, a.frameCount, a.fps, bg);
+    const worst = Math.max(...means);
+    const composed = [composeGifFrames(ours), composeGifFrames(refGif)];
+    const shown = [ours, refGif].map((g, i) => overBackground(composed[i]![gifTimelineFrames(g, a.frameCount, a.fps)[(a.frame ?? 1) - 1] ?? 0]!, bg));
+    // Lado a lado: a referência | o arquivo.
+    const [l, r] = [shown[1]!, shown[0]!];
+    const both = new Uint8Array(l.width * 2 * l.height * 4);
+    for (let y = 0; y < l.height; y++) {
+      both.set(l.data.subarray(y * l.width * 4, (y + 1) * l.width * 4), y * l.width * 8);
+      both.set(r.data.subarray(y * r.width * 4, (y + 1) * r.width * 4), y * l.width * 8 + l.width * 4);
+    }
+    await mkdir(dirname(a.screenshot), { recursive: true });
+    await writeAtomic(a.screenshot, pngOf({ width: l.width * 2, height: l.height, data: both }));
+    await writeAtomic(`${oursPath}.f01.png`, pngOf(composed[0]![0]!));
+    if (diffs.length) e2eFail(`compareGif: ${diffs.join('; ')}`);
+    if (a.maxMean !== undefined && worst > a.maxMean) e2eFail(`compareGif: diferença média ${worst.toFixed(3)} num quadro (máximo ${a.maxMean})`);
+    console.log(`compareGif ${oursPath}: ${ours.frames.length} quadros, média por quadro até ${worst.toFixed(3)}`);
+  } catch (err) {
+    e2eFail(`compareGif: ${(err as Error).message}`);
+  }
+}
+
+/** A ação compareVideo (ver Action). */
+async function compareVideoAction(a: Extract<Action, { compareVideo: string }>) {
+  const win = new BrowserWindow({ show: false, webPreferences: { contextIsolation: true, sandbox: true } });
+  try {
+    const bytes = await readFile(a.compareVideo);
+    await loadPage(win, 'compare');
+    const frame = a.frame ?? 1;
+    const input = { video: bytes.toString('base64'), nfl: await readFile(a.nfl, 'utf8'), nflName: a.nfl, format: a.format, size: a.size, sample: a.sample ?? null, frame };
+    const r = await win.webContents.executeJavaScript(`window.runVideoCompare(${JSON.stringify(input)})`);
+    await mkdir(dirname(a.screenshot), { recursive: true });
+    await writeAtomic(a.screenshot, Buffer.from(r.composite.split(',')[1], 'base64'));
+    await writeAtomic(`${a.compareVideo}.f${String(frame).padStart(3, '0')}.png`, Buffer.from(r.framePng.split(',')[1], 'base64'));
+    const n = r.info.frames as number;
+    const expected = n / a.fps;
+    const fails: string[] = [];
+    if (r.info.container !== a.format) fails.push(`contêiner ${r.info.container}, esperado ${a.format}`);
+    if (r.info.width !== r.movie.width || r.info.height !== r.movie.height) fails.push(`arquivo ${r.info.width}x${r.info.height}, esperado ${r.movie.width}x${r.movie.height}`);
+    if ('error' in r.media) fails.push(`o <video> do Chromium: ${r.media.error}`);
+    else {
+      if (r.media.width !== r.movie.width || r.media.height !== r.movie.height) fails.push(`o <video> vê ${r.media.width}x${r.media.height}, esperado ${r.movie.width}x${r.movie.height}`);
+      if (Math.abs(r.media.duration - expected) > 0.001) fails.push(`o <video> dá ${r.media.duration} s, esperado ${expected} s`);
+    }
+    if (a.frames !== undefined && n !== a.frames) fails.push(`${n} quadros, esperado ${a.frames}`);
+    if (a.minFrames !== undefined && n < a.minFrames) fails.push(`${n} quadros, no mínimo ${a.minFrames}`);
+    if (a.maxFrames !== undefined && n > a.maxFrames) fails.push(`${n} quadros, no máximo ${a.maxFrames}`);
+    if (Math.abs(r.info.fps - a.fps) > 0.001) fails.push(`fps ${r.info.fps}, esperado ${a.fps}`);
+    if (Math.abs(r.info.durationSeconds - expected) > 0.001) fails.push(`duração ${r.info.durationSeconds} s, esperado ${expected} s`);
+    if (r.decoded !== n) fails.push(`o VideoDecoder devolveu ${r.decoded} de ${n} quadros`);
+    if (r.info.keyFrames[0] !== 0) fails.push('o primeiro quadro não é chave');
+    const means = (r.means as (number | null)[]).filter((m): m is number => m !== null);
+    if (means.length === 0) fails.push('nenhum quadro foi comparado');
+    const worst = Math.max(...means);
+    if (worst > a.maxMean) fails.push(`diferença média ${worst.toFixed(3)} num quadro (máximo ${a.maxMean})`);
+    console.log(`compareVideo ${a.compareVideo}: ${r.info.container} ${r.info.width}x${r.info.height}, ${n} quadros a ${r.info.fps} fps (${r.info.durationSeconds.toFixed(4)} s), média por quadro: ${means.map((m) => m.toFixed(2)).join(' ')}; menor ${Math.min(...means).toFixed(3)}, média ${(means.reduce((x, y) => x + y, 0) / means.length).toFixed(3)}, maior ${worst.toFixed(3)}`);
+    if (fails.length) e2eFail(`compareVideo: ${fails.join('; ')}`);
+  } catch (err) {
+    e2eFail(`compareVideo: ${(err as Error).message}`);
+  } finally {
+    win.destroy();
+  }
+}
+
+/** A ação launch (ver Action). */
+async function launchAction(a: Extract<Action, { launch: string[] }>) {
+  const env = { ...process.env };
+  delete env.FLUSH_ACTIONS;
+  delete env.FLUSH_SCREENSHOT;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const before = secondInstances;
+  const windows = BrowserWindow.getAllWindows().length;
+  const args = [...(process.defaultApp ? [app.getAppPath()] : []), ...a.launch];
+  const code = await new Promise<number | null>((done) => {
+    const child = spawn(process.execPath, args, { env, stdio: 'ignore', cwd: process.cwd(), windowsHide: true });
+    const timer = setTimeout(() => {
+      child.kill();
+      done(null);
+    }, a.timeout ?? 15000);
+    child.on('exit', (c) => {
+      clearTimeout(timer);
+      done(c);
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      done(null);
+    });
+  });
+  if (code !== 0) e2eFail(`launch: o processo novo não saiu com 0 (${code === null ? 'não saiu a tempo' : code})`);
+  // O second-instance chega por um canal do sistema: pode vir um instante depois do exit.
+  for (let i = 0; i < 20 && secondInstances === before; i++) await new Promise((r) => setTimeout(r, 100));
+  if (secondInstances === before) e2eFail('launch: o second-instance não chegou');
+  if (BrowserWindow.getAllWindows().length !== windows) e2eFail('launch: apareceu outra janela');
+  // Dá tempo de o renderer ler o arquivo e trocar o documento antes da próxima ação.
+  await new Promise((r) => setTimeout(r, 600));
+}
+
+/** Os pedidos de cópia forçada esperando o renderer (recovery:now-done), por id. */
+const recoveryNowWaiting = new Map<number, (r: RecoveryNowResult) => void>();
+let recoveryNowSeq = 0;
+/** Manda o renderer copiar já todo documento com asterisco e espera o resultado (null = não respondeu em 30 s). */
+function recoveryNowRequest(wc: WebContents): Promise<RecoveryNowResult | null> {
+  const id = ++recoveryNowSeq;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      recoveryNowWaiting.delete(id);
+      resolve(null);
+    }, 30000);
+    recoveryNowWaiting.set(id, (r) => {
+      clearTimeout(timer);
+      resolve(r);
+    });
+    wc.send('recovery:now', id);
+  });
+}
+
+/** Os clientes em segundo plano (mcpClient com background), pelo nome do passo: o que o mcpClientWait espera. */
+const mcpBackground = new Map<string, Promise<{ code: number | null; stderr: string }>>();
+
+/** A ação mcpClient (ver Action): o cliente de teste roda no Node do próprio Electron (ELECTRON_RUN_AS_NODE). */
+async function mcpClientAction(a: Extract<Action, { mcpClient: string }>) {
+  const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+  delete env.FLUSH_ACTIONS;
+  delete env.FLUSH_SCREENSHOT;
+  // `layer` (mid-edit e mid-drag): o índice da camada em que o retângulo do MCP entra (FLUSH_MCP_LAYER); sem ele, a atual.
+  if (a.layer !== undefined) env.FLUSH_MCP_LAYER = String(a.layer);
+  else delete env.FLUSH_MCP_LAYER;
+  // O sufixo dos arquivos dos passos worker-* e bench-export.
+  if (a.tag !== undefined) env.FLUSH_MCP_TAG = a.tag;
+  else delete env.FLUSH_MCP_TAG;
+  const script = join(app.getAppPath(), 'tools', 'mcp-client.mjs');
+  const url = `http://127.0.0.1:${a.port}/mcp`;
+  let stderr = '';
+  const running = new Promise<{ code: number | null; stderr: string }>((finish) => {
+    const done = (code: number | null) => finish({ code, stderr });
+    const child = spawn(process.execPath, [script, url, a.out, a.mcpClient], { env, stdio: ['ignore', 'inherit', 'pipe'], cwd: app.getAppPath(), windowsHide: true });
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    const timer = setTimeout(() => {
+      child.kill();
+      done(null);
+    }, a.timeout ?? (a.background ? 600000 : 90000));
+    child.on('exit', (c) => {
+      clearTimeout(timer);
+      done(c);
+    });
+    child.on('error', (err) => {
+      stderr += err.message;
+      clearTimeout(timer);
+      done(null);
+    });
+  });
+  if (a.background) {
+    mcpBackground.set(a.mcpClient, running);
+    return;
+  }
+  const { code } = await running;
+  if (code !== 0) e2eFail(`mcpClient ${a.mcpClient}: ${code === null ? 'não terminou a tempo' : `saiu com ${code}`}: ${stderr.slice(-1500)}`);
+}
+
+/** A ação mcpClientWait: espera o cliente em segundo plano do passo e falha se saiu com código ≠ 0 ou não terminou em `timeout` ms (padrão 600000). */
+async function mcpClientWaitAction(step: string, timeout = 600000) {
+  const running = mcpBackground.get(step);
+  if (!running) return e2eFail(`mcpClientWait: nenhum cliente em segundo plano chamado "${step}"`);
+  mcpBackground.delete(step);
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<'late'>((r) => (timer = setTimeout(() => r('late'), timeout)));
+  const result = await Promise.race([running, late]);
+  clearTimeout(timer);
+  if (result === 'late') return e2eFail(`mcpClientWait: "${step}" não terminou em ${timeout} ms`);
+  if (result.code !== 0) e2eFail(`mcpClientWait ${step}: ${result.code === null ? 'não terminou a tempo' : `saiu com ${result.code}`}: ${result.stderr.slice(-1500)}`);
+}
+
+/** Roda `script` na página; sem window.probeDrawCache (página sem `?e2e`) falha o roteiro com mensagem clara e devolve null. */
+async function drawCacheProbeAction(wc: WebContents, script: string, name: string): Promise<unknown> {
+  const has = await wc.executeJavaScript('!!window.probeDrawCache');
+  if (!has) {
+    e2eFail(`${name}: a página não tem window.probeDrawCache (só existe em modo e2e, com ?e2e na URL)`);
+    return null;
+  }
+  return wc.executeJavaScript(script);
+}
+
+/** Roda `script` na página; sem window.probeUndoCeiling (página sem `?e2e`) falha o roteiro com mensagem clara e devolve null. */
+async function undoCeilingProbeAction(wc: WebContents, script: string, name: string): Promise<unknown> {
+  const has = await wc.executeJavaScript('!!window.probeUndoCeiling');
+  if (!has) {
+    e2eFail(`${name}: a página não tem window.probeUndoCeiling (só existe em modo e2e, com ?e2e na URL)`);
+    return null;
+  }
+  return wc.executeJavaScript(script);
+}
+
+/** Roda `script` na página; sem window.probeStagePaint (página sem `?e2e`) falha o roteiro com mensagem clara e devolve null. */
+async function stagePaintProbeAction(wc: WebContents, script: string, name: string): Promise<unknown> {
+  const has = await wc.executeJavaScript('!!window.probeStagePaint');
+  if (!has) {
+    e2eFail(`${name}: a página não tem window.probeStagePaint (só existe em modo e2e, com ?e2e na URL)`);
+    return null;
+  }
+  return wc.executeJavaScript(script);
+}
+
+/** Roda `script` na página; sem window.probeFrameCache (página sem `?e2e`) falha o roteiro com mensagem clara e devolve null. */
+async function frameCacheProbeAction(wc: WebContents, script: string, name: string): Promise<unknown> {
+  const has = await wc.executeJavaScript('!!window.probeFrameCache');
+  if (!has) {
+    e2eFail(`${name}: a página não tem window.probeFrameCache (só existe em modo e2e, com ?e2e na URL)`);
+    return null;
+  }
+  return wc.executeJavaScript(script);
+}
+
+/** Quantas exportações a sonda tinha registrado no perfBegin de cada fase (o exportSpan do perfEnd soma as seguintes). */
+const exportRunsAtBegin = new Map<string, number>();
+
+/** Os valores que o noteAttribute guardou, por nome. */
+const attributeNotes = new Map<string, number>();
+
+/** Roda `script` na página; sem window.probeExport (página sem `?e2e`) falha o roteiro com mensagem clara e devolve null. */
+async function exportProbeAction(wc: WebContents, script: string, name: string): Promise<unknown> {
+  const has = await wc.executeJavaScript('!!window.probeExport');
+  if (!has) {
+    e2eFail(`${name}: a página não tem window.probeExport (só existe em modo e2e, com ?e2e na URL)`);
+    return null;
+  }
+  return wc.executeJavaScript(script);
+}
+
+interface ExportProbeRead {
+  runs: { path: string; kind: string; origin: 'ui' | 'mcp'; frames: number; complete: boolean; bytes: number; frameHashes: string[]; marks?: Record<string, number> }[];
+  workersStarted: number;
+  workersTerminated: number;
+  workersAlive: number;
+  windows: string[];
+}
+
+/** A ação expectExport (ver Action). */
+async function expectExportAction(wc: WebContents, want: Extract<Action, { expectExport: unknown }>['expectExport']): Promise<void> {
+  const deadline = Date.now() + (want.timeout ?? 10_000);
+  let got: ExportProbeRead | null = null;
+  for (;;) {
+    got = (await exportProbeAction(wc, 'window.probeExport.stats()', 'expectExport')) as ExportProbeRead | null;
+    if (!got) return;
+    if (got.runs.length >= (want.runs ?? 1) && (want.workersAlive === undefined || got.workersAlive === want.workersAlive)) break;
+    if (Date.now() > deadline) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const last = got.runs.at(-1);
+  const summary = `${got.runs.length} exportação(ões); última: ${last ? `${last.kind} (${last.origin}) pelo ${last.path}, ${last.frames} quadros, completa ${last.complete}, ${last.bytes} bytes, ${last.frameHashes.length} hashes` : 'nenhuma'}; Workers: ${got.workersStarted} criados, ${got.workersTerminated} terminados, ${got.workersAlive} vivos; janelas de progresso: ${got.windows.length ? got.windows.map((w) => `"${w}"`).join(', ') : 'nenhuma'}`;
+  console.log(`expectExport: ${summary}`);
+  // Os instantes da última exportação, em ms desde o começo dela (o custo fixo do Worker).
+  const t0 = last?.marks?.start;
+  if (last?.marks && t0 !== undefined) {
+    console.log(`expectExport marcas (ms): ${Object.entries(last.marks).filter(([name]) => name !== 'start').map(([name, at]) => `${name} ${Math.round(at - t0)}`).join(', ')}`);
+  }
+  // As janelas de progresso valem também sem exportação registrada (o aviso de tamanho do Export Image não abre nenhuma).
+  if (want.windows !== undefined && got.windows.length !== want.windows) e2eFail(`expectExport: ${got.windows.length} janela(s) de progresso abriram, esperado ${want.windows} (${summary})`);
+  if (want.window !== undefined && got.windows.at(-1) !== want.window) e2eFail(`expectExport: a última janela de progresso foi "${got.windows.at(-1) ?? 'nenhuma'}", esperado "${want.window}" (${summary})`);
+  if (!last) return e2eFail(`expectExport: nenhuma exportação registrada (${summary})`);
+  if (want.origin !== undefined && last.origin !== want.origin) e2eFail(`expectExport: a origem foi ${last.origin}, esperado ${want.origin} (${summary})`);
+  if (want.kind !== undefined && last.kind !== want.kind) e2eFail(`expectExport: o tipo foi ${last.kind}, esperado ${want.kind} (${summary})`);
+  if (want.queued !== undefined) {
+    const before = got.runs.at(-2);
+    const begun = last.marks?.begun;
+    const finished = before?.marks?.done;
+    if (begun === undefined || finished === undefined) e2eFail(`expectExport: queued pede a vez (marks.begun) da última e o fim (marks.done) da penúltima (${summary})`);
+    else if ((begun >= finished) !== want.queued) e2eFail(`expectExport: a última começou ${Math.round(begun - finished)} ms depois do fim da penúltima, esperado queued ${want.queued} (${summary})`);
+  }
+  if (want.workerSpawned !== undefined && (last.marks?.spawned !== undefined) !== want.workerSpawned) e2eFail(`expectExport: a última ${last.marks?.spawned !== undefined ? 'criou' : 'não criou'} o Worker, esperado workerSpawned ${want.workerSpawned} (${summary})`);
+  if (want.path !== undefined && last.path !== want.path) e2eFail(`expectExport: o caminho foi ${last.path}, esperado ${want.path} (${summary})`);
+  if (want.complete !== undefined && last.complete !== want.complete) e2eFail(`expectExport: completa é ${last.complete}, esperado ${want.complete} (${summary})`);
+  if (want.frames !== undefined) {
+    const [lo, hi] = Array.isArray(want.frames) ? want.frames : [want.frames, want.frames];
+    if (!(last.frames >= lo && last.frames <= hi)) e2eFail(`expectExport: ${last.frames} quadros, esperado ${Array.isArray(want.frames) ? `de ${lo} a ${hi}` : lo} (${summary})`);
+  }
+  if (want.workersAlive !== undefined && got.workersAlive !== want.workersAlive) e2eFail(`expectExport: ${got.workersAlive} Workers vivos, esperado ${want.workersAlive} (${summary})`);
+  if (want.sameFramesAs !== undefined) {
+    const other = got.runs.at(want.sameFramesAs);
+    if (!other) e2eFail(`expectExport: sameFramesAs ${want.sameFramesAs}: não há essa exportação (${summary})`);
+    else if (last.frameHashes.length === 0) e2eFail(`expectExport: sameFramesAs: a última exportação não guardou hashes de quadro (${summary})`);
+    else if (other.frameHashes.length !== last.frameHashes.length) e2eFail(`expectExport: sameFramesAs: ${last.frameHashes.length} quadros contra ${other.frameHashes.length} (${summary})`);
+    else {
+      const at = last.frameHashes.findIndex((h, i) => h !== other.frameHashes[i]);
+      if (at >= 0) e2eFail(`expectExport: sameFramesAs: o quadro ${at + 1} difere (${last.frameHashes[at]} contra ${other.frameHashes[at]}; ${other.path} contra ${last.path})`);
+    }
+  }
+}
+
+const median = (xs: number[]): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length === 0 ? NaN : s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+};
+
+const TWO_FRAMES = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))';
+
+/** A ação expectSameBytes. */
+async function expectSameBytesAction([first, second]: [string, string]) {
+  const [a, b] = await Promise.all([readFile(first).catch(() => null), readFile(second).catch(() => null)]);
+  if (!a || !b) return e2eFail(`expectSameBytes: ${!a ? first : second} não existe`);
+  if (a.length !== b.length) return e2eFail(`expectSameBytes: ${basename(first)} tem ${a.length} bytes e ${basename(second)} tem ${b.length}`);
+  const at = a.findIndex((v, i) => v !== b[i]);
+  if (at >= 0) e2eFail(`expectSameBytes: ${basename(first)} e ${basename(second)} diferem no byte ${at} (${a[at]} contra ${b[at]})`);
+}
+
+/** A ação holdPort. */
+async function holdPortAction(port: number) {
+  await new Promise<void>((done) => {
+    const held = createNetServer();
+    held.on('error', (err) => {
+      e2eFail(`holdPort ${port}: ${err.message}`);
+      done();
+    });
+    held.listen(port, '127.0.0.1', () => {
+      held.unref();
+      heldPorts.push(held);
+      done();
+    });
+  });
+}
+
+/** A ação expectPort. */
+async function expectPortAction(port: number, listening: boolean) {
+  const probe = () =>
+    new Promise<boolean>((done) => {
+      const socket = netConnect({ host: '127.0.0.1', port });
+      socket.setTimeout(1000);
+      socket.on('connect', () => {
+        socket.destroy();
+        done(true);
+      });
+      socket.on('error', () => done(false));
+      socket.on('timeout', () => {
+        socket.destroy();
+        done(false);
+      });
+    });
+  const until = Date.now() + 3000;
+  let got = await probe();
+  while (got !== listening && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 100));
+    got = await probe();
+  }
+  if (got !== listening) e2eFail(`expectPort ${port}: ${got ? 'há alguém ouvindo' : 'ninguém ouvindo'}, esperado ${listening ? 'ouvindo' : 'fechada'}`);
+}
+
+
+// ---- a página do Export HTML Canvas no roteiro e2e ----
+
+/** A janela da página aberta por `htmlCanvas` (uma de cada vez). */
+let htmlPage: BrowserWindow | null = null;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** O resultado de `executeJavaScript` na página aberta; falha o roteiro (e devolve null) se não há página. */
+async function onHtmlPage<T>(code: string): Promise<T | null> {
+  if (!htmlPage || htmlPage.isDestroyed()) {
+    e2eFail('a página do Export HTML Canvas não está aberta (htmlCanvas antes)');
+    return null;
+  }
+  return (await htmlPage.webContents.executeJavaScript(code)) as T;
+}
+
+async function htmlCanvasAction(a: Extract<Action, { htmlCanvas: string }>) {
+  if (htmlPage && !htmlPage.isDestroyed()) htmlPage.destroy();
+  htmlPage = null;
+  if (a.htmlCanvas === 'close') return;
+  const [w, h] = a.size ?? [800, 600];
+  const win = new BrowserWindow({ show: false, useContentSize: true, width: w, height: h, webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false } });
+  htmlPage = win;
+  try {
+    if (a.htmlCanvas.startsWith('http:')) {
+      const { port } = await htmlServer(a.files ?? dirname(a.htmlCanvas.slice(5)));
+      await win.loadURL(`http://127.0.0.1:${port}/${encodeURIComponent(a.htmlCanvas.slice(5).split(/[\\/]/).pop()!)}`);
+    } else await win.loadFile(a.htmlCanvas);
+    if (a.dpr !== undefined) {
+      win.webContents.enableDeviceEmulation({ screenPosition: 'desktop', screenSize: { width: w, height: h }, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: a.dpr, viewSize: { width: w, height: h }, scale: 1 });
+      await win.webContents.executeJavaScript("window.dispatchEvent(new Event('resize'))");
+    }
+    const limit = Date.now() + (a.timeout ?? 30000);
+    for (;;) {
+      const status = (await win.webContents.executeJavaScript('window.CanvasPlayer ? (window.CanvasPlayer.ready ? "ready" : "error:" + window.CanvasPlayer.error) : "wait"')) as string;
+      if (status === 'ready') break;
+      if (status.startsWith('error:')) throw new Error(`a página não abriu o filme: ${status.slice(6)}`);
+      if (Date.now() > limit) throw new Error('CanvasPlayer.ready não veio no prazo');
+      await sleep(50);
+    }
+    await sleep(150);
+    console.log(`htmlCanvas ${a.htmlCanvas}: pronta, ${await win.webContents.executeJavaScript('JSON.stringify(window.CanvasPlayer.layout())')}`);
+    if (a.screenshot) {
+      const image = await win.webContents.capturePage();
+      if (image.isEmpty()) throw new Error('a captura da página veio vazia');
+      await mkdir(dirname(a.screenshot), { recursive: true });
+      await writeAtomic(a.screenshot, image.toPNG());
+    }
+  } catch (err) {
+    e2eFail(`htmlCanvas: ${(err as Error).message}`);
+  }
+}
+
+/** O layout da página contra a regra: a caixa do canvas, a tela de desenho em px do dispositivo e o fundo do corpo. */
+async function expectHtmlLayoutAction(a: Extract<Action, { expectHtmlLayout: unknown }>['expectHtmlLayout']) {
+  const got = await onHtmlPage<{ layout: Record<string, number>; box: { width: number; height: number; left: number; top: number }; canvas: [number, number]; dpr: number; view: [number, number]; body: string }>(
+    `(() => { const c = document.getElementById('nf-stage'); const r = c.getBoundingClientRect(); return { layout: window.CanvasPlayer.layout(), box: { width: r.width, height: r.height, left: r.left, top: r.top }, canvas: [c.width, c.height], dpr: window.devicePixelRatio, view: [document.documentElement.clientWidth, document.documentElement.clientHeight], body: getComputedStyle(document.body).backgroundColor }; })()`,
+  );
+  if (!got) return;
+  const [sw, sh] = a.stage;
+  const near = (x: number, y: number, what: string) => {
+    if (Math.abs(x - y) > 0.51) e2eFail(`expectHtmlLayout: ${what} = ${x}, esperado ${y}`);
+  };
+  const k = a.fit ? Math.min(got.view[0] / sw, got.view[1] / sh) : 1;
+  // A tela de desenho é o palco na escala k × dpr, e a caixa CSS é a tela dividida pela densidade.
+  near(got.canvas[0], sw * k * got.dpr, 'largura da tela de desenho');
+  near(got.canvas[1], sh * k * got.dpr, 'altura da tela de desenho');
+  near(got.box.width, got.canvas[0] / got.dpr, 'largura da caixa CSS');
+  near(got.box.height, got.canvas[1] / got.dpr, 'altura da caixa CSS');
+  if (a.fit) {
+    near(got.box.left, (got.view[0] - got.box.width) / 2, 'canvas centrado na horizontal');
+    near(got.box.top, (got.view[1] - got.box.height) / 2, 'canvas centrado na vertical');
+    // Fit to window: o palco inteiro cabe e um dos lados encosta na janela.
+    if (got.box.width > got.view[0] + 0.51 || got.box.height > got.view[1] + 0.51) e2eFail('expectHtmlLayout: o canvas passou da janela');
+    if (Math.min(got.view[0] - got.box.width, got.view[1] - got.box.height) > 1.01) e2eFail('expectHtmlLayout: nenhum lado do canvas encosta na janela');
+  }
+  const m = /rgba?\((\d+), (\d+), (\d+)/.exec(got.body);
+  const hex = m ? `#${[m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, '0')).join('')}` : got.body;
+  if (hex !== a.background.toLowerCase()) e2eFail(`expectHtmlLayout: o fundo do corpo é ${hex}, esperado ${a.background}`);
+  console.log(`expectHtmlLayout: canvas ${got.canvas.join('x')} (CSS ${got.box.width}x${got.box.height} em ${got.box.left},${got.box.top}), dpr ${got.dpr}, fundo ${hex}`);
+}
+
+/** O quadro da página (renderFrame) e o do Export Image (sonda) como RGBA. */
+const decodeFrame = (r: { width: number; height: number; rgba: string }): RgbaImage => ({ width: r.width, height: r.height, data: new Uint8Array(Buffer.from(r.rgba, 'base64')) });
+
+interface FrameDiff {
+  readonly differing: number;
+  readonly maxChannel: number;
+  readonly mean: number;
+  readonly diff: RgbaImage;
+}
+
+function diffImages(a: RgbaImage, b: RgbaImage): FrameDiff {
+  const out = new Uint8Array(a.width * a.height * 4);
+  let differing = 0;
+  let maxChannel = 0;
+  let sum = 0;
+  for (let i = 0; i < a.width * a.height; i++) {
+    let pixel = 0;
+    for (let c = 0; c < 4; c++) {
+      const d = Math.abs(a.data[i * 4 + c]! - b.data[i * 4 + c]!);
+      if (d > pixel) pixel = d;
+      sum += d;
+    }
+    if (pixel > 0) differing++;
+    maxChannel = Math.max(maxChannel, pixel);
+    // A diferença ampliada 16 vezes, em tons de cinza sobre preto.
+    const v = Math.min(255, pixel * 16);
+    out.set([v, v, v, 255], i * 4);
+  }
+  return { differing, maxChannel, mean: sum / (a.width * a.height * 4), diff: { width: a.width, height: a.height, data: out } };
+}
+
+function sideBySide(a: RgbaImage, b: RgbaImage, c: RgbaImage): RgbaImage {
+  const gap = 8;
+  const width = a.width * 3 + gap * 2;
+  const data = new Uint8Array(width * a.height * 4).fill(128);
+  [a, b, c].forEach((img, k) => {
+    for (let y = 0; y < img.height; y++) data.set(img.data.subarray(y * img.width * 4, (y + 1) * img.width * 4), (y * width + k * (a.width + gap)) * 4);
+  });
+  return { width, height: a.height, data };
+}
+
+async function htmlCanvasCompareAction(main: WebContents, a: Extract<Action, { htmlCanvasCompare: unknown }>['htmlCanvasCompare']) {
+  const total = await onHtmlPage<number>('window.CanvasPlayer.state().total');
+  if (total === null) return;
+  const frames = a.frames ?? Array.from({ length: total }, (_, k) => k);
+  const maxChannel = a.maxChannel ?? 2;
+  const maxMean = a.maxMean ?? 0.01;
+  const rows: { frame: number; scale: number; width: number; height: number; differing: number; maxChannel: number; mean: number }[] = [];
+  try {
+    for (const scale of a.scales) {
+      for (const k of frames) {
+        const page = decodeFrame(JSON.parse((await onHtmlPage<string>(`JSON.stringify(window.CanvasPlayer.renderFrame({ movieFrame: ${k}, scale: ${scale}, clips: 'first' }))`))!));
+        const refFrame = decodeFrame(JSON.parse((await main.executeJavaScript(`JSON.stringify(window.probeHtmlCanvas.frame({ movieFrame: ${k}, scale: ${scale} }))`)) as string));
+        if (page.width !== refFrame.width || page.height !== refFrame.height) {
+          e2eFail(`htmlCanvasCompare: quadro ${k} a ${scale}x: a página tem ${page.width}x${page.height} e o Export Image ${refFrame.width}x${refFrame.height}`);
+          continue;
+        }
+        const d = diffImages(page, refFrame);
+        rows.push({ frame: k, scale, width: page.width, height: page.height, differing: d.differing, maxChannel: d.maxChannel, mean: d.mean });
+        if (d.maxChannel > maxChannel || d.mean > maxMean) e2eFail(`htmlCanvasCompare: quadro ${k} a ${scale}x: ${d.differing} pixels diferentes, canal até ${d.maxChannel} (máximo ${maxChannel}), média ${d.mean.toFixed(4)} (máximo ${maxMean})`);
+        if (a.side && a.side.frames.includes(k)) {
+          const file = join(a.dir, `${a.side.name}-f${String(k + 1).padStart(2, '0')}${scale === 1 ? '' : `-x${scale}`}.png`);
+          await mkdir(dirname(file), { recursive: true });
+          await writeAtomic(file, pngOf(sideBySide(page, refFrame, d.diff)));
+        }
+      }
+    }
+  } catch (err) {
+    e2eFail(`htmlCanvasCompare: ${(err as Error).message}`);
+  }
+  await mkdir(a.dir, { recursive: true });
+  await writeAtomic(join(a.dir, a.report), Buffer.from(`${JSON.stringify({ frames: frames.length, scales: a.scales, maxChannel, maxMean, rows }, null, 2)}\n`));
+  const worst = rows.reduce((m, r) => Math.max(m, r.maxChannel), 0);
+  console.log(`htmlCanvasCompare: ${rows.length} quadros comparados, pior canal ${worst}, ${rows.reduce((n, r) => n + r.differing, 0)} pixels diferentes no total`);
+}
+
+/**
+ * Manda o evento de mouse de verdade para a página e espera o evento de ponteiro correspondente chegar nela (a janela escondida entrega no ritmo dos quadros dela: medido ~1 s com a página rolada, e um
+ * tempo fixo deixava o estado de antes). Um ponto igual ao de antes pode não gerar evento, então a espera tem fim e quem confere é o expect do roteiro.
+ */
+async function sendHtmlPointer(wc: WebContents, type: 'mouseMove' | 'mouseDown' | 'mouseUp', x: number, y: number) {
+  const seen = { mouseMove: 'pointermove', mouseDown: 'pointerdown', mouseUp: 'pointerup' }[type];
+  await onHtmlPage("(() => { if (!window.__nfSeen) { window.__nfSeen = { pointermove: 0, pointerdown: 0, pointerup: 0 }; for (const t of Object.keys(window.__nfSeen)) document.addEventListener(t, () => { window.__nfSeen[t]++; }, true); } })()");
+  const before = await onHtmlPage<number>(`window.__nfSeen.${seen}`);
+  const sentAt = Date.now();
+  if (type === 'mouseMove') wc.sendInputEvent({ type, x, y });
+  else wc.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+  while (Date.now() - sentAt < 3000 && (await onHtmlPage<number>(`window.__nfSeen.${seen}`)) === before) await sleep(20);
+  await sleep(120);
+}
+
+async function htmlCanvasPointerAction(main: WebContents, a: Extract<Action, { htmlCanvasPointer: unknown }>['htmlCanvasPointer']) {
+  const page = htmlPage;
+  // A caixa do canvas vem do navegador (getBoundingClientRect: já na janela, com a rolagem), não da conta da página: é a prova independente de htmlCanvasPoint.
+  const layout = await onHtmlPage<{ scale: number; left: number; top: number; dpr: number }>(
+    "(() => { const r = document.getElementById('nf-stage').getBoundingClientRect(); const l = window.CanvasPlayer.layout(); return { scale: l.scale, dpr: l.dpr, left: r.left, top: r.top }; })()",
+  );
+  if (!page || !layout) return;
+  // O ponto do palco em px CSS da janela da página (a inversa de htmlCanvasPoint).
+  const x = Math.round(layout.left + (a.at[0] * layout.scale) / layout.dpr);
+  const y = Math.round(layout.top + (a.at[1] * layout.scale) / layout.dpr);
+  const wc = page.webContents;
+  await sendHtmlPointer(wc, 'mouseMove', x, y);
+  if (a.down) await sendHtmlPointer(wc, 'mouseDown', x, y);
+  const state = await onHtmlPage<{ movieFrame: number; over: string | null; down: string | null }>('window.CanvasPlayer.state()');
+  if (!state) return;
+  if (a.expectOver !== undefined && state.over !== a.expectOver) e2eFail(`htmlCanvasPointer: o Button sob o ponteiro é ${state.over}, esperado ${a.expectOver}`);
+  if (a.expectDown !== undefined && state.down !== a.expectDown) e2eFail(`htmlCanvasPointer: o aperto é ${state.down}, esperado ${a.expectDown}`);
+  if (a.screenshot) {
+    await sleep(100);
+    const image = await wc.capturePage();
+    await mkdir(dirname(a.screenshot), { recursive: true });
+    await writeAtomic(a.screenshot, image.toPNG());
+  }
+  if (a.compare) {
+    const c = a.compare;
+    const pointer = `{ at: [${a.at[0]}, ${a.at[1]}]${a.down ? ', down: true' : ''} }`;
+    const mine = decodeFrame(JSON.parse((await onHtmlPage<string>(`JSON.stringify(window.CanvasPlayer.renderFrame({ movieFrame: ${state.movieFrame}, scale: 1, clips: 'first', pointer: ${pointer} }))`))!));
+    const refFrame = decodeFrame(JSON.parse((await main.executeJavaScript(`JSON.stringify(window.probeHtmlCanvas.frame({ movieFrame: ${state.movieFrame}, scale: 1, button: { layer: ${c.layer}, index: ${c.index}, state: '${c.state}' } }))`)) as string));
+    const d = diffImages(mine, refFrame);
+    if (d.maxChannel > (c.maxChannel ?? 2)) e2eFail(`htmlCanvasPointer: o Button em ${c.state}: ${d.differing} pixels diferentes, canal até ${d.maxChannel}`);
+    console.log(`htmlCanvasPointer: ${c.state}, ${d.differing} pixels diferentes, canal até ${d.maxChannel}`);
+  }
+  if (a.release) await sendHtmlPointer(wc, 'mouseUp', x, y);
+}
+
+async function htmlScrollAction(to: [number, number]) {
+  const now = await onHtmlPage<[number, number]>(`(() => { window.scrollTo(${to[0]}, ${to[1]}); return [window.scrollX, window.scrollY]; })()`);
+  if (!now) return;
+  if (Math.abs(now[0] - to[0]) > 0.51 || Math.abs(now[1] - to[1]) > 0.51) e2eFail(`htmlScroll: a página está em ${now.join(',')}, esperado ${to.join(',')} (o palco cabe na janela, ou o corpo não rola)`);
+  console.log(`htmlScroll: a página rolou para ${now.join(',')}`);
+}
+
+/** A ação compareImages (ver Action). */
+async function compareImagesAction(a: Extract<Action, { compareImages: [string, string] }>) {
+  const [ours, refImage] = a.compareImages;
+  const url = async (path: string) => `data:${mimeOf(path)};base64,${(await readFile(path)).toString('base64')}`;
+  const win = new BrowserWindow({ show: false, webPreferences: { contextIsolation: true, sandbox: true } });
+  try {
+    await loadPage(win, 'compare');
+    const input = { name: 'compare', refPng: await url(refImage), ours: await url(ours), ...(a.tolerance !== undefined ? { tolerance: a.tolerance } : {}), ...(a.all !== undefined ? { all: a.all } : {}), ...(a.smooth !== undefined ? { smooth: a.smooth } : {}) };
+    const [r] = await win.webContents.executeJavaScript(`window.runCompare(${JSON.stringify([input])})`);
+    await mkdir(dirname(a.screenshot), { recursive: true });
+    await writeAtomic(a.screenshot, Buffer.from(r.composite.split(',')[1], 'base64'));
+    if (r.ourSize) e2eFail(`compareImages: o arquivo tem ${r.ourSize.join('x')} e a referência ${r.width}x${r.height}`);
+    else if (r.mismatched > (a.max ?? 0)) e2eFail(`compareImages: ${r.mismatched} pixels diferentes (máximo ${a.max ?? 0}) entre ${ours} e ${refImage}`);
+    if (a.maxMean !== undefined && r.mean > a.maxMean) e2eFail(`compareImages: diferença média ${r.mean.toFixed(3)} (máximo ${a.maxMean})`);
+    console.log(`compareImages ${ours}: ${r.mismatched} px, média ${r.mean.toFixed(3)}${r.alphaMismatched !== undefined ? `, alfa ${r.alphaMismatched}` : ''}`);
+  } catch (err) {
+    e2eFail(`compareImages: ${(err as Error).message}`);
+  } finally {
+    win.destroy();
+  }
+}
+
+/** A ação expectStageBorder (ver Action): captura a janela em pixels de dispositivo e mede os anéis em volta do palco pintado na .stage-paint. */
+async function expectStageBorderAction(wc: Electron.WebContents, a: Extract<Action, { expectStageBorder: 'pasteboard' | 'off' }>) {
+  await new Promise((r) => setTimeout(r, 300));
+  const info = (await wc.executeJavaScript(`(() => {
+    const paint = document.querySelector('.stage-paint');
+    if (!paint || !paint.dataset.stageBox) return null;
+    const dpr = window.devicePixelRatio || 1;
+    const r = paint.getBoundingClientRect();
+    // Qualquer cor CSS vira #rrggbb pela própria tela (o token pode estar em outro formato).
+    const norm = (value) => { const c = document.createElement('canvas').getContext('2d'); c.fillStyle = '#000000'; c.fillStyle = value.trim(); return c.fillStyle; };
+    const css = getComputedStyle(document.documentElement);
+    return {
+      dpr, view: [Math.round(r.left * dpr), Math.round(r.top * dpr), paint.width, paint.height], box: paint.dataset.stageBox.split(' ').map(Number),
+      background: norm(paint.dataset.stageBackground), pasteboard: norm(css.getPropertyValue('--pasteboard')), off: norm(css.getPropertyValue('--pasteboard-off')), offEdge: norm(css.getPropertyValue('--pasteboard-off-edge')),
+    };
+  })()`)) as { dpr: number; view: number[]; box: number[]; background: string; pasteboard: string; off: string; offEdge: string } | null;
+  if (!info) return e2eFail('expectStageBorder: a .stage-paint não tem o palco pintado');
+  const image = decodePng(new Uint8Array((await wc.capturePage()).toPNG({ scaleFactor: info.dpr })), (b) => new Uint8Array(inflateSync(b)));
+  const view: PixelBox = { x: info.view[0]!, y: info.view[1]!, w: info.view[2]!, h: info.view[3]! };
+  const stage: PixelBox = { x: view.x + info.box[0]!, y: view.y + info.box[1]!, w: info.box[2]!, h: info.box[3]! };
+  const rings = a.expectStageBorder === 'pasteboard' ? [info.pasteboard, info.pasteboard, info.pasteboard] : [info.offEdge, info.off, info.off];
+  const problems = stageBorderProblems(image, stage, view, { inside: info.background, rings });
+  for (const p of problems) e2eFail(`expectStageBorder (${a.expectStageBorder}): ${p}`);
+  const m = measureStageRings(image, stage, view, 3);
+  console.log(`expectStageBorder ${a.expectStageBorder}: palco ${stage.x},${stage.y} ${stage.w}x${stage.h}, lados ${m.sides.join('/') || '-'}, anel 0 ${JSON.stringify(m.inside)}, anéis ${JSON.stringify(m.rings)}`);
+  if (a.screenshot) {
+    const sheet = stageCornerSheet(image, stage, 16, 8);
+    await mkdir(dirname(a.screenshot), { recursive: true });
+    await writeAtomic(a.screenshot, pngOf(sheet));
+  }
+}
+
+/** Reproduz teclas, cliques e arrastes com eventos de entrada reais, para testar a interface. */
+/** O Exit esperado pelo roteiro (`expectExit`); null = nenhum. */
+let exitExpectation: { layoutSaved?: boolean; update?: 'restart' | 'later' | 'none' } | null = null;
+
+/** A principal fechou com o Exit armado: não sobra janela, o layout está gravado se pedido, e o programa sai (sem o final.png). */
+function finishExpectedExit() {
+  const want = exitExpectation!;
+  exitExpectation = null;
+  const left = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
+  if (left.length > 0) e2eFail(`expectExit: sobrou ${left.length} janela(s) depois de fechar a principal`);
+  if (want.layoutSaved && !existsSync(layoutPath())) e2eFail('expectExit: o panel-layout.json não foi gravado');
+  if (want.update !== undefined && want.update !== updateIntent) e2eFail(`expectExit: a atualização ficou em '${updateIntent}', esperado '${want.update}'`);
+  app.exit(e2eFailed ? 1 : 0);
+}
+
+/** O texto visível do player (innerText de cada filho do shadow root com display e visibility visíveis), para o seletor do player dado. */
+const PLAYER_TEXTS_JS = (selector: string) => `(() => {
+  const p = document.querySelector(${JSON.stringify(selector)});
+  const root = p && p.shadowRoot;
+  if (!root) return '';
+  return Array.from(root.children).filter((el) => { const s = getComputedStyle(el); return s.display !== 'none' && s.visibility !== 'hidden'; }).map((el) => el.innerText || '').join('\\n');
+})()`;
+const PLAYER_FAILED_JS = (selector: string) => `(() => { const p = document.querySelector(${JSON.stringify(selector)}); return !!(p && p.shadowRoot && p.shadowRoot.getElementById('panic')); })()`;
+const PLAYER_MENU_JS = (selector: string) => `(() => {
+  const p = document.querySelector(${JSON.stringify(selector)});
+  const o = p && p.shadowRoot && p.shadowRoot.getElementById('context-menu-overlay');
+  return !!o && !o.classList.contains('hidden') && getComputedStyle(o).visibility === 'visible';
+})()`;
+
+/** Confere o texto visível do player contra `contains` e `lacks` (sem diferenciar maiúsculas); devolve o texto para a mensagem. */
+function checkPlayerTexts(label: string, text: string, want: { contains?: string[]; lacks?: string[] }): void {
+  for (const piece of want.contains ?? []) if (!text.toLowerCase().includes(piece.toLowerCase())) e2eFail(`${label}: o texto do player não tem "${piece}": ${JSON.stringify(text)}`);
+  for (const piece of want.lacks ?? []) if (text.toLowerCase().includes(piece.toLowerCase())) e2eFail(`${label}: o texto do player tem "${piece}": ${JSON.stringify(text)}`);
+}
+
+/** Ver o tipo da ação `expectTestMoviePlayer`. */
+async function expectTestMoviePlayerAction(want: { failed?: boolean; menuVisible?: boolean; contains?: string[]; lacks?: string[] }) {
+  if (!testMovie) return e2eFail('expectTestMoviePlayer: a janela do Test Movie não está aberta');
+  await Promise.race([testMovie.ready, new Promise((_r, rej) => setTimeout(() => rej(new Error('expectTestMoviePlayer: o Test Movie não desenhou o primeiro quadro')), 20000))]);
+  const wc = testMovie.contents;
+  const player = '#movie > *';
+  await new Promise((r) => setTimeout(r, 250));
+  if (want.failed !== undefined) {
+    const limit = Date.now() + 5000;
+    let failed = !!(await wc.executeJavaScript(PLAYER_FAILED_JS(player)));
+    while (failed !== want.failed && Date.now() < limit) {
+      await new Promise((r) => setTimeout(r, 100));
+      failed = !!(await wc.executeJavaScript(PLAYER_FAILED_JS(player)));
+    }
+    if (failed !== want.failed) e2eFail(`expectTestMoviePlayer: failed é ${failed}, esperado ${want.failed}`);
+  }
+  if (want.menuVisible !== undefined) {
+    const visible = !!(await wc.executeJavaScript(PLAYER_MENU_JS(player)));
+    if (visible !== want.menuVisible) e2eFail(`expectTestMoviePlayer: menuVisible é ${visible}, esperado ${want.menuVisible}`);
+  }
+  if (want.contains || want.lacks) checkPlayerTexts('expectTestMoviePlayer', String(await wc.executeJavaScript(PLAYER_TEXTS_JS(player))), want);
+}
+
+/** Ver o tipo da ação `expectBrowserPreview`: o que o navegador mostraria, numa janela própria. */
+async function expectBrowserPreviewAction(action: BrowserPreviewAction) {
+  const suffix = `/${encodeURIComponent(action.expectBrowserPreview)}`;
+  const limit = Date.now() + (action.timeout ?? 20000);
+  let href: string | undefined;
+  while (!(href = browserOpens.find((h) => h.endsWith(suffix)))) {
+    if (Date.now() > limit) return e2eFail(`expectBrowserPreview: nenhum endereço novo terminando em ${suffix}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  browserOpens.splice(browserOpens.indexOf(href), 1);
+  if (action.swap) {
+    // A pasta do .html da prévia (o endereço é /<chave>/<nome>.html) recebe o arquivo trocado.
+    const parts = new URL(href).pathname.split('/').filter(Boolean).slice(0, -1).map(decodeURIComponent);
+    const folder = join(process.env.FLUSH_TEMP ?? app.getPath('temp'), PREVIEW_FOLDER, ...parts);
+    await writeAtomic(join(folder, action.swap.as), await readFile(action.swap.from));
+  }
+  const [width, height] = action.size ?? [600, 450];
+  const page = new BrowserWindow({
+    width,
+    height,
+    useContentSize: true,
+    show: false,
+    // Com idioma próprio a janela usa uma partição só dela (o idioma não vaza para o programa).
+    webPreferences: { contextIsolation: true, sandbox: true, ...(action.language ? { partition: 'e2e-preview-language' } : {}) },
+  });
+  const wc = page.webContents;
+  const player = 'ruffle-object, ruffle-embed';
+  try {
+    if (action.language || action.block) {
+      const dbg = wc.debugger;
+      if (!dbg.isAttached()) dbg.attach('1.3');
+      // O CDP só responde depois da 1ª navegação (sem ela o sendCommand pendura).
+      await page.loadURL("about:blank");
+      if (action.language) {
+        wc.session.setUserAgent(wc.getUserAgent(), action.language);
+        await dbg.sendCommand('Emulation.setUserAgentOverride', { userAgent: wc.getUserAgent(), acceptLanguage: action.language });
+      }
+      if (action.block) {
+        await dbg.sendCommand('Network.enable');
+        try {
+          await dbg.sendCommand('Network.setBlockedURLs', { urls: action.block });
+        } catch {
+          await dbg.sendCommand('Network.setBlockedURLs', { urlPatterns: action.block.map((urlPattern) => ({ urlPattern, block: true })) });
+        }
+      }
+    }
+    await page.loadURL(href);
+    if (action.language) {
+      const got = String(await wc.executeJavaScript('navigator.languages[0]'));
+      if (got !== action.language) return e2eFail(`expectBrowserPreview: language: navigator.languages[0] é "${got}", esperado "${action.language}" (nem o CDP nem a sessão mudaram o idioma)`);
+    }
+    page.showInactive();
+    const failing = action.expect === 'failed';
+    const ready = failing ? PLAYER_FAILED_JS(player) : `(() => { const p = document.querySelector(${JSON.stringify(player)}); return !!p && p.readyState === 2; })()`;
+    while (!(await wc.executeJavaScript(ready))) {
+      if (Date.now() > limit) return e2eFail(failing ? 'expectBrowserPreview: o player não mostrou o painel de falha' : 'expectBrowserPreview: o Ruffle não carregou o filme');
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await wc.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+    if (action.rightClick) {
+      const [x, y] = action.rightClick;
+      sendView(wc, { type: 'mouseMove', x, y });
+      await new Promise((r) => setTimeout(r, 120));
+      sendView(wc, { type: 'mouseDown', x, y, button: 'right', clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 80));
+      sendView(wc, { type: 'mouseUp', x, y, button: 'right', clickCount: 1 });
+      while (!(await wc.executeJavaScript(PLAYER_MENU_JS(player)))) {
+        if (Date.now() > limit) return e2eFail('expectBrowserPreview: o menu do player não abriu com o botão direito');
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    await new Promise((r) => setTimeout(r, 400));
+    if (action.playerTexts) checkPlayerTexts('expectBrowserPreview', String(await wc.executeJavaScript(PLAYER_TEXTS_JS(player))), action.playerTexts);
+    await mkdir(dirname(action.screenshot), { recursive: true });
+    await writeAtomic(action.screenshot, (await wc.capturePage()).toPNG());
+  } finally {
+    if (wc.debugger.isAttached()) wc.debugger.detach();
+    page.destroy();
+  }
+}
+
+/**
+ * Manda o evento de entrada para a página. Os roteiros dão pontos em px CSS (como `getBoundingClientRect`); o `sendInputEvent` quer px da vista, que valem
+ * o ponto × o fator do zoom da página (a Interface scale). Com zoom 1 (o e2e parte de 100%) nada muda.
+ */
+function sendView(c: WebContents, e: Parameters<WebContents['sendInputEvent']>[0]): void {
+  const f = c.getZoomFactor();
+  if (f !== 1 && 'x' in e && typeof e.x === 'number' && typeof e.y === 'number') {
+    const p = viewPoint({ x: e.x, y: e.y }, f);
+    c.sendInputEvent({ ...e, x: p.x, y: p.y });
+  } else c.sendInputEvent(e);
+}
+
+async function playActions(win: BrowserWindow, actions: Action[]) {
+  const wc = win.webContents;
+  // Os endereços de rede pedidos desde o começo do roteiro (a ação expectNoNetwork os confere); só se o roteiro a usa, para não tomar o único ouvinte da sessão à toa.
+  const networkSeen: string[] = [];
+  if (actions.some((a) => 'expectNoNetwork' in a)) {
+    win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
+      networkSeen.push(details.url);
+      callback({});
+    });
+  }
+  // Sem foco de página o Chromium não dispara blur nem focus nos campos: o roteiro precisa que a página esteja focada, como com o usuário.
+  wc.focus();
+  const tick = () => new Promise((r) => setTimeout(r, 40));
+  const stageToClient = async () => {
+    const box = await wc.executeJavaScript(
+      `(() => { const c = document.querySelector('.stage'); const r = c.getBoundingClientRect(); return { x: r.left, y: r.top, scale: Number(c.dataset.scale) || r.width / 550 }; })()`,
+    );
+    return ([x, y]: StagePoint) => ({ x: Math.round(box.x + x * box.scale), y: Math.round(box.y + y * box.scale) });
+  };
+  /** O ponto (em pixels da janela) na fração `at` (x, y; padrão o centro) da caixa do primeiro elemento que casa com o seletor e, se `text` vier, contém o texto; null se não há. */
+  const pointIn = (selector: string, text?: string, at: [number, number] = [0.5, 0.5]): Promise<{ x: number; y: number } | null> =>
+    wc.executeJavaScript(`(() => {
+      const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.textContent.includes(${JSON.stringify(text ?? '')}));
+      if (!el) return null;
+      // Rola o elemento para a vista (como o usuário faria): listas com rolagem própria, como a de FILTERS.
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width * ${at[0]}), y: Math.round(r.top + r.height * ${at[1]}) };
+    })()`);
+  /** Centro do primeiro elemento que casa com o seletor (e o texto); null se não há. */
+  const centerOf = (selector: string, text?: string) => pointIn(selector, text);
+  /** União das caixas de todos os elementos que casam com os seletores, mais `pad`, dentro da janela (o recorte da captura). */
+  const clipRect = async (selectors: string[], pad: number) => {
+    const box = await wc.executeJavaScript(`(() => {
+      const boxes = ${JSON.stringify(selectors)}.flatMap((s) => [...document.querySelectorAll(s)].map((e) => e.getBoundingClientRect()));
+      if (boxes.length === 0) return null;
+      return {
+        left: Math.min(...boxes.map((r) => r.left)), top: Math.min(...boxes.map((r) => r.top)),
+        right: Math.max(...boxes.map((r) => r.right)), bottom: Math.max(...boxes.map((r) => r.bottom)),
+        width: window.innerWidth, height: window.innerHeight,
+      };
+    })()`);
+    if (!box) throw new Error(`screenshot clip: nada em ${selectors.join(', ')}`);
+    // Sem arredondar aqui: o arredondamento para fora é do viewRect, em px da vista. Com escala 200% um palco em y 100,5 CSS é o pixel 201 da vista,
+    // e subir para o inteiro CSS antes de multiplicar traria uma linha a mais em cada ponta. O 1e-3 absorve o ruído de ponto flutuante.
+    const snap = (n: number) => Math.round(n * 1000) / 1000;
+    const x = Math.max(0, snap(box.left - pad));
+    const y = Math.max(0, snap(box.top - pad));
+    return { x, y, width: Math.min(box.width, snap(box.right + pad)) - x, height: Math.min(box.height, snap(box.bottom + pad)) - y };
+  };
+  type Modifier = 'control' | 'shift' | 'alt' | 'isautorepeat';
+  const modifiersOf = (a: { ctrl?: boolean; shift?: boolean; alt?: boolean }): Modifier[] => [
+    ...(a.ctrl ? ['control' as const] : []),
+    ...(a.shift ? ['shift' as const] : []),
+    ...(a.alt ? ['alt' as const] : []),
+  ];
+  /** O arraste com o botão preso (`hold`): onde está o mouse e com quais modificadores. */
+  let held: { at: { x: number; y: number }; modifiers: Modifier[] } | null = null;
+  // As fases medidas pelo roteiro (perfBegin/perfEnd), na ordem, para o perfReport.
+  const perfPhases: PerfPhase[] = [];
+  // As variáveis de edição do documento de estresse gerado ({midLayer}, {bucketPoint}, {editStroke}) só se conhecem depois de gerá-lo: trocam-se nas ações seguintes.
+  let editVars: Record<string, unknown> | null = null;
+  for (const original of actions) {
+    const action: Action = editVars ? substituteVars<Action>(original, editVars) : original;
+    if ('comment' in action) {
+      continue;
+    } else if ('perfStart' in action) {
+      await wc.executeJavaScript(COLLECTOR_SCRIPT);
+    } else if ('stressDoc' in action) {
+      if (action.stressDoc.generate) {
+        // O gerador só carrega quando o roteiro o pede: o programa de verdade nunca o usa.
+        const [{ stressDocument, cullEdgeDocument, stressEditVars }, { serializeDocument }] = await Promise.all([import('../core/stress'), import('../core/nfl')]);
+        await mkdir(dirname(action.stressDoc.path), { recursive: true });
+        const generate: StressParams | 'borda' = action.stressDoc.generate;
+        const generated: ReturnType<typeof stressDocument> = generate === 'borda' ? cullEdgeDocument() : stressDocument(generate);
+        if (generate !== 'borda') editVars = { ...stressEditVars(generated) };
+        await writeAtomic(action.stressDoc.path, serializeDocument(generated));
+      }
+      dialogAnswers.open.push({ path: action.stressDoc.path });
+    } else if ('acervo' in action) {
+      for (const failure of await runAcervoAction(wc, action.acervo)) e2eFail(`acervo: ${failure}`);
+    } else if ('stageCache' in action) {
+      await drawCacheProbeAction(wc, `window.probeDrawCache.set(${action.stageCache ? 'true' : 'false'})`, 'stageCache');
+      await wc.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+    } else if ('undoCeiling' in action) {
+      await undoCeilingProbeAction(wc, `window.probeUndoCeiling.set(${action.undoCeiling === null ? 'null' : String(action.undoCeiling)})`, 'undoCeiling');
+      await wc.executeJavaScript(TWO_FRAMES);
+    } else if ('expectUndoMemory' in action) {
+      await wc.executeJavaScript(TWO_FRAMES);
+      const got = (await undoCeilingProbeAction(wc, 'window.probeUndoCeiling.stats()', 'expectUndoMemory')) as { ceiling: number; total: number; documentBytes: number; steps: number[]; removed: number; warnings: number; onlyCurrentSteps: boolean } | null;
+      if (got) {
+        const want = action.expectUndoMemory;
+        const read = JSON.stringify(got);
+        if (want.removed !== undefined) {
+          const [lo, hi] = Array.isArray(want.removed) ? want.removed : [want.removed, want.removed];
+          if (!(got.removed >= lo && got.removed <= hi)) e2eFail(`expectUndoMemory: removed é ${got.removed}, esperado ${Array.isArray(want.removed) ? `de ${lo} a ${hi}` : lo} (lido: ${read})`);
+        }
+        if (want.warnings !== undefined && got.warnings !== want.warnings) e2eFail(`expectUndoMemory: warnings é ${got.warnings}, esperado ${want.warnings} (lido: ${read})`);
+        if (want.withinCeiling && !(got.total <= got.ceiling || got.onlyCurrentSteps)) e2eFail(`expectUndoMemory: a soma ${got.total} passa do teto ${got.ceiling} e ainda há passos a tirar (lido: ${read})`);
+        if (want.stepMaxFraction !== undefined) {
+          const worst = Math.max(0, ...got.steps);
+          if (worst > want.stepMaxFraction * got.documentBytes) e2eFail(`expectUndoMemory: o maior passo (${worst}) passa de ${want.stepMaxFraction} do Snapshot (${got.documentBytes}) (lido: ${read})`);
+        }
+      }
+    } else if ('stageCanvas' in action) {
+      const cropped = `(() => { const p = document.querySelector('.stage-paint'); const [x, y, w, h] = (p.dataset.stageBox || '0 0 0 0').split(' ').map((v) => Math.round(Number(v))); const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(p, x, y, w, h, 0, 0, w, h); return c.toDataURL('image/png'); })()`;
+      const url = (await drawCacheProbeAction(wc, action.stageBox ? cropped : `document.querySelector('.stage-paint').toDataURL('image/png')`, 'stageCanvas')) as string | null;
+      if (!url) e2eFail('stageCanvas: o canvas .stage-paint não existe');
+      else {
+        const png = Buffer.from(url.slice(url.indexOf(',') + 1), 'base64');
+        await mkdir(dirname(action.stageCanvas), { recursive: true });
+        await writeAtomic(action.stageCanvas, png);
+        await writeAtomic(action.copyTo, png);
+      }
+    } else if ('drawCacheReset' in action) {
+      await drawCacheProbeAction(wc, 'window.probeDrawCache.reset()', 'drawCacheReset');
+    } else if ('expectDrawCache' in action) {
+      const got = (await drawCacheProbeAction(wc, 'window.probeDrawCache.stats()', 'expectDrawCache')) as Record<string, number> | null;
+      if (got) {
+        for (const [key, want] of Object.entries(action.expectDrawCache)) {
+          const value = got[key]!;
+          const [lo, hi] = Array.isArray(want) ? want : [want, want];
+          if (!(value >= lo && value <= hi)) e2eFail(`expectDrawCache: ${key} é ${value}, esperado ${Array.isArray(want) ? `de ${lo} a ${hi}` : lo} (lido: ${JSON.stringify(got)})`);
+        }
+      }
+    } else if ('stageLayers' in action) {
+      await stagePaintProbeAction(wc, `window.probeStagePaint.set(${action.stageLayers ? 'true' : 'false'})`, 'stageLayers');
+      await wc.executeJavaScript(TWO_FRAMES);
+    } else if ('stagePaintReset' in action) {
+      await stagePaintProbeAction(wc, 'window.probeStagePaint.reset()', 'stagePaintReset');
+    } else if ('expectStagePaint' in action) {
+      await wc.executeJavaScript(TWO_FRAMES);
+      const got = (await stagePaintProbeAction(wc, 'window.probeStagePaint.stats()', 'expectStagePaint')) as Record<string, number> | null;
+      if (got) {
+        console.log(`expectStagePaint: ${JSON.stringify(got)}`);
+        for (const [key, wanted] of Object.entries(action.expectStagePaint)) {
+          if (key === 'lastEditMiss' || key === 'belowReady') {
+            const read = (got as Record<string, unknown>)[key];
+            if (read !== wanted) e2eFail(`expectStagePaint: ${key} é ${JSON.stringify(read)}, esperado ${JSON.stringify(wanted)} (lido: ${JSON.stringify(got)})`);
+            continue;
+          }
+          const want = wanted as number | [number, number];
+          const value = got[key]!;
+          const [lo, hi] = Array.isArray(want) ? want : [want, want];
+          if (!(value >= lo && value <= hi)) e2eFail(`expectStagePaint: ${key} é ${value}, esperado ${Array.isArray(want) ? `de ${lo} a ${hi}` : lo} (lido: ${JSON.stringify(got)})`);
+        }
+      }
+    } else if ('frameCache' in action) {
+      await frameCacheProbeAction(wc, `window.probeFrameCache.set(${action.frameCache ? 'true' : 'false'})`, 'frameCache');
+      await wc.executeJavaScript(TWO_FRAMES);
+    } else if ('framePrefetch' in action) {
+      await frameCacheProbeAction(wc, `window.probeFrameCache.prefetch(${action.framePrefetch ? 'true' : 'false'})`, 'framePrefetch');
+    } else if ('frameCacheClear' in action) {
+      await frameCacheProbeAction(wc, 'window.probeFrameCache.clear()', 'frameCacheClear');
+    } else if ('frameCacheRedraw' in action) {
+      await frameCacheProbeAction(wc, 'window.probeFrameCache.redraw()', 'frameCacheRedraw');
+      await wc.executeJavaScript(TWO_FRAMES);
+    } else if ('frameCacheReset' in action) {
+      await frameCacheProbeAction(wc, 'window.probeFrameCache.reset()', 'frameCacheReset');
+    } else if ('expectFrameCache' in action) {
+      await wc.executeJavaScript(TWO_FRAMES);
+      const got = (await frameCacheProbeAction(wc, 'window.probeFrameCache.stats()', 'expectFrameCache')) as Record<string, number | string> | null;
+      if (got) {
+        console.log(`expectFrameCache: ${JSON.stringify(got)}`);
+        for (const [key, want] of Object.entries(action.expectFrameCache)) {
+          if (key === 'prefetch') {
+            const ok = Array.isArray(want) ? want : [want];
+            if (!ok.includes(got.prefetch as string)) e2eFail(`expectFrameCache: prefetch é ${String(got.prefetch)}, esperado ${ok.join(' ou ')} (lido: ${JSON.stringify(got)})`);
+            continue;
+          }
+          const value = got[key] as number;
+          const [lo, hi] = (Array.isArray(want) ? want : [want, want]) as [number, number];
+          if (!(value >= lo && value <= hi)) e2eFail(`expectFrameCache: ${key} é ${value}, esperado ${Array.isArray(want) ? `de ${lo} a ${hi}` : lo} (lido: ${JSON.stringify(got)})`);
+        }
+      }
+    } else if ('expectPerfMedian' in action) {
+      const { phases, than, maxMs } = action.expectPerfMedian;
+      const pick = (prefix: string) => perfPhases.filter((p) => p.name.startsWith(prefix)).map((p) => p.ms);
+      const a = pick(phases);
+      const b = pick(than);
+      if (a.length === 0 || b.length === 0) e2eFail(`expectPerfMedian: sem fases "${a.length === 0 ? phases : than}"`);
+      else {
+        const diff = median(a) - median(b);
+        console.log(`expectPerfMedian: mediana ${phases} ${median(a).toFixed(2)} ms, ${than} ${median(b).toFixed(2)} ms, diferença ${diff.toFixed(2)} ms (máximo ${maxMs})`);
+        if (!(diff <= maxMs)) e2eFail(`expectPerfMedian: ${phases} passa ${diff.toFixed(2)} ms de ${than} (máximo ${maxMs} ms)`);
+      }
+    } else if ('moveHeld' in action) {
+      if (!held) throw new Error('moveHeld: nenhum arraste com o botão preso (hold)');
+      const toClient = await stageToClient();
+      let at: { x: number; y: number } = held.at;
+      for (const b of action.moveHeld.map(toClient)) {
+        const a = at;
+        for (let k = 1; k <= 4; k++) {
+          await tick();
+          sendView(wc, { type: 'mouseMove', x: Math.round(a.x + ((b.x - a.x) * k) / 4), y: Math.round(a.y + ((b.y - a.y) * k) / 4), button: 'left', modifiers: [...held.modifiers, 'leftbuttondown'] });
+        }
+        at = { x: Math.round(b.x), y: Math.round(b.y) };
+      }
+      held = { at, modifiers: held.modifiers };
+    } else if ('wheel' in action) {
+      const p = (await stageToClient())(action.wheel);
+      sendView(wc, { type: 'mouseWheel', x: Math.round(p.x), y: Math.round(p.y), deltaX: action.deltaX ?? 0, deltaY: action.deltaY, modifiers: held ? [...held.modifiers, 'leftbuttondown'] : [] });
+      await wc.executeJavaScript(TWO_FRAMES);
+    } else if ('deviceScale' in action) {
+      if (action.deviceScale === null) wc.disableDeviceEmulation();
+      else {
+        const [w = 0, h = 0] = win.getContentSize();
+        wc.enableDeviceEmulation({ screenPosition: 'desktop', screenSize: { width: w, height: h }, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: action.deviceScale, viewSize: { width: w, height: h }, scale: 1 });
+      }
+      // A emulação troca o devicePixelRatio sem avisar a página (nem matchMedia nem resize); numa troca de tela de verdade o `matchMedia` avisa. O roteiro avisa pelo `resize`.
+      await wc.executeJavaScript("window.dispatchEvent(new Event('resize'))");
+      await wc.executeJavaScript(TWO_FRAMES);
+      console.log(`deviceScale: devicePixelRatio ${await wc.executeJavaScript('window.devicePixelRatio')}`);
+    } else if ('perfBegin' in action) {
+      await wc.executeJavaScript(beginScript(action.perfBegin));
+      // Quantas exportações a sonda já registrou: o exportSpan do perfEnd soma só as que vieram depois.
+      exportRunsAtBegin.set(action.perfBegin, ((await wc.executeJavaScript('window.probeExport ? window.probeExport.stats().runs.length : 0')) as number) ?? 0);
+    } else if ('perfEnd' in action) {
+      const raw = (await wc.executeJavaScript(endScript(action.perfEnd))) as RawPhase | null;
+      if (!raw) e2eFail(`perfEnd: a fase ${action.perfEnd} não foi aberta`);
+      else {
+        const phase = phaseOf(action.perfEnd, raw, { ...(action.frames ? { frames: true } : {}), ...(action.playback ? { playback: action.playback } : {}) });
+        if (action.paint) {
+          const paints = (await wc.executeJavaScript(
+            `(() => { const st = window.__nfPerf; const b = st ? st.marks[${JSON.stringify(action.perfEnd)}] : undefined; const probe = window.probeStagePaint; if (!probe || b === undefined) return []; return probe.stats().docPaints.filter((p) => p.t >= b).map((p) => ({ ms: p.ms, decision: p.decision })); })()`,
+          )) as { ms: number; decision: string }[];
+          const decisions: Record<string, number> = {};
+          for (const q of paints) decisions[q.decision] = (decisions[q.decision] ?? 0) + 1;
+          phase.paint = { count: paints.length, mean: paints.length ? paints.reduce((a, q) => a + q.ms, 0) / paints.length : 0, max: paints.reduce((a, q) => Math.max(a, q.ms), 0), decisions };
+          console.log(`perfEnd ${action.perfEnd}: paint ${JSON.stringify(phase.paint)}`);
+        }
+        if (action.exportSpan) {
+          const runs = (await exportProbeAction(wc, 'window.probeExport.stats().runs', 'perfEnd exportSpan')) as ExportProbeRead['runs'] | null;
+          const mine = (runs ?? []).slice(exportRunsAtBegin.get(action.perfEnd) ?? 0);
+          if (mine.length === 0) e2eFail(`perfEnd: a fase ${action.perfEnd} não registrou exportação (exportSpan)`);
+          phase.exportMs = mine.reduce((sum, r) => sum + ((r.marks?.done ?? 0) - (r.marks?.start ?? 0)), 0);
+          console.log(`perfEnd ${action.perfEnd}: exportMs ${Math.round(phase.exportMs)} (${mine.length} exportação(ões): ${mine.map((r) => `${r.kind} ${r.origin}`).join(', ')})`);
+        }
+        perfPhases.push(phase);
+        if (action.maxSkipped !== undefined && phase.playback && phase.playback.skipped.length > action.maxSkipped) {
+          e2eFail(`perfEnd: ${action.perfEnd} perdeu ${phase.playback.skipped.length} quadro(s) (máximo ${action.maxSkipped}): ${phase.playback.skipped.join(', ')}`);
+        }
+      }
+    } else if ('perfReport' in action) {
+      const page = (await wc.executeJavaScript(PAGE_ENV_SCRIPT)) as Pick<PerfEnv, 'devicePixelRatio' | 'stagePixels' | 'window'>;
+      const report: PerfRun = { kind: app.isPackaged ? 'package' : 'dev', scale: measureScale > 0 ? measureScale : 1, launchMs: launchMs ?? 0, env: { ...(await processEnv()), ...page }, phases: perfPhases };
+      await mkdir(dirname(action.perfReport), { recursive: true });
+      await writeAtomic(action.perfReport, JSON.stringify(report, null, 2));
+    } else if ('waitFor' in action) {
+      const deadline = Date.now() + (action.timeout ?? 30000);
+      const probe = `(() => {
+        const els = [...document.querySelectorAll(${JSON.stringify(action.waitFor)})];
+        return els.some((e) => ${action.text !== undefined ? `e.textContent.includes(${JSON.stringify(action.text)})` : 'true'} && ${action.equals !== undefined ? `e.textContent.trim() === ${JSON.stringify(String(action.equals))}` : 'true'});
+      })()`;
+      for (;;) {
+        const found = (await wc.executeJavaScript(probe)) as boolean;
+        if (found !== !!action.absent) break;
+        if (Date.now() > deadline) {
+          e2eFail(`waitFor: ${action.waitFor} ${action.text ?? action.equals ?? ''} ${action.absent ? 'não saiu' : 'não apareceu'} em ${action.timeout ?? 30000} ms`);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    } else if ('waitForFile' in action) {
+      const deadline = Date.now() + (action.timeout ?? 120000);
+      let last = -1;
+      for (;;) {
+        const size = existsSync(action.waitForFile) ? statSync(action.waitForFile).size : -1;
+        if (size > 0 && size === last) break;
+        last = size;
+        if (Date.now() > deadline) {
+          e2eFail(`waitForFile: ${action.waitForFile} não ficou pronto em ${action.timeout ?? 120000} ms`);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    } else if ('deleteFile' in action) {
+      await rm(action.deleteFile, { force: true });
+    } else if ('makeDir' in action) {
+      await mkdir(action.makeDir, { recursive: true });
+    } else if ('copyFile' in action) {
+      await mkdir(dirname(action.copyFile.to), { recursive: true });
+      await writeAtomic(action.copyFile.to, await readFile(action.copyFile.from));
+    } else if ('updateCycle' in action) {
+      if (!updater) e2eFail('updateCycle: não há atualizador neste modo');
+      else {
+        await updater.cycle();
+        await updater.whenIdle();
+      }
+    } else if ('expectUpdate' in action) {
+      if (!updater) e2eFail('expectUpdate: não há atualizador neste modo');
+      else {
+        const snap = updater.snapshot() as unknown as Record<string, unknown>;
+        for (const [k, want] of Object.entries(action.expectUpdate)) {
+          if (JSON.stringify(snap[k]) !== JSON.stringify(want)) e2eFail(`expectUpdate: ${k} é ${JSON.stringify(snap[k])}, esperado ${JSON.stringify(want)}`);
+        }
+      }
+    } else if ('expectExit' in action) {
+      exitExpectation = action.expectExit;
+    } else if ('expectBrowserPreview' in action) {
+      await expectBrowserPreviewAction(action);
+    } else if ('nextTestMovieBytes' in action) {
+      nextTestMovieBytes = await readFile(action.nextTestMovieBytes);
+    } else if ('expectTestMoviePlayer' in action) {
+      await expectTestMoviePlayerAction(action.expectTestMoviePlayer);
+    } else if ('compareImages' in action) {
+      await compareImagesAction(action);
+    } else if ('htmlCanvas' in action) {
+      await htmlCanvasAction(action);
+    } else if ('expectHtmlLayout' in action) {
+      await expectHtmlLayoutAction(action.expectHtmlLayout);
+    } else if ('htmlCanvasCompare' in action) {
+      await htmlCanvasCompareAction(wc, action.htmlCanvasCompare);
+    } else if ('htmlCanvasPointer' in action) {
+      await htmlCanvasPointerAction(wc, action.htmlCanvasPointer);
+    } else if ('htmlScroll' in action) {
+      await htmlScrollAction(action.htmlScroll);
+    } else if ('cssVars' in action) {
+      const refused = (await wc.executeJavaScript(`(() => {
+        const root = document.documentElement;
+        const css = getComputedStyle(root);
+        const refused = [];
+        for (const [name, value] of Object.entries(${JSON.stringify(action.cssVars)})) {
+          if (!name.startsWith('--') || !css.getPropertyValue(name).trim()) refused.push(name);
+          else root.style.setProperty(name, value);
+        }
+        return refused;
+      })()`)) as string[];
+      for (const name of refused) e2eFail(`cssVars: "${name}" não começa com "--" ou não existe no :root`);
+      await wc.executeJavaScript(TWO_FRAMES);
+      console.log(`cssVars: ${Object.keys(action.cssVars).length - refused.length} token(s) trocado(s) no :root`);
+    } else if ('expectStageBorder' in action) {
+      await expectStageBorderAction(wc, action);
+    } else if ('compareGif' in action) {
+      await compareGifAction(action);
+    } else if ('compareVideo' in action) {
+      await compareVideoAction(action);
+    } else if ('printDialog' in action) {
+      printAnswers.push({ answer: action.printDialog, ...(action.pdf ? { pdf: action.pdf } : {}), ...(action.pages !== undefined ? { pages: action.pages } : {}), ...(action.media ? { media: action.media } : {}), ...(action.firstPage ? { firstPage: action.firstPage } : {}) });
+    } else if ('colorDialog' in action) {
+      colorAnswers.push({ answer: action.colorDialog, ...(action.initial !== undefined ? { initial: action.initial } : {}) });
+    } else if ('dialog' in action && action.dialog === 'import') {
+      importAnswers.push({ paths: action.cancel ? null : (action.paths ?? []), ...(action.expectTitle ? { expectTitle: action.expectTitle } : {}), ...(action.expectDir ? { expectDir: action.expectDir } : {}) });
+    } else if ('dialog' in action) {
+      dialogAnswers[action.dialog].push({ path: action.cancel ? null : (action.path ?? null), ...(action.expectDir !== undefined ? { expectDir: action.expectDir } : {}), ...(action.expectName !== undefined ? { expectName: action.expectName } : {}), ...(action.expectFilters !== undefined ? { expectFilters: action.expectFilters } : {}) });
+    } else if ('captureTestMovie' in action) {
+      if (!testMovie) throw new Error('captureTestMovie: a janela do Test Movie não está aberta');
+      await Promise.race([testMovie.ready, new Promise((_r, rej) => setTimeout(() => rej(new Error('captureTestMovie: o Test Movie não desenhou o primeiro quadro')), 20000))]);
+      await new Promise((r) => setTimeout(r, 250));
+      const png = (await testMovie.contents.capturePage()).toPNG();
+      await mkdir(dirname(action.captureTestMovie), { recursive: true });
+      await writeAtomic(action.captureTestMovie, png);
+      if (action.copyTo) await writeAtomic(action.copyTo, png);
+    } else if ('expectTestMovie' in action) {
+      const want = action.expectTestMovie;
+      if (want === null) {
+        if (testMovie) e2eFail('expectTestMovie: a janela do Test Movie continua aberta');
+      } else if (!testMovie) e2eFail('expectTestMovie: a janela do Test Movie não está aberta');
+      else if ('tab' in want) {
+        if (!testMovie.view) e2eFail('expectTestMovie: o filme abriu numa janela, esperado numa aba');
+        else if (testMovie.request.title !== want.title) e2eFail(`expectTestMovie: título "${testMovie.request.title}", esperado "${want.title}"`);
+        const others = BrowserWindow.getAllWindows().filter((w) => w !== mainWindow).length;
+        if (others > 0) e2eFail(`expectTestMovie: ${others} janela(s) nova(s) abriram, esperado nenhuma`);
+      } else {
+        const w = testMovie.win;
+        if (!w) {
+          e2eFail('expectTestMovie: o filme abriu numa aba, esperado numa janela');
+          continue;
+        }
+        const [cw, ch] = w.getContentSize();
+        if (w.getTitle() !== want.title) e2eFail(`expectTestMovie: título "${w.getTitle()}", esperado "${want.title}"`);
+        if (want.content && (cw !== want.content[0] || ch !== want.content[1])) e2eFail(`expectTestMovie: área ${cw}x${ch}, esperado ${want.content.join('x')}`);
+        if (want.centered && mainWindow) {
+          const at = testMovieBounds(mainWindow.getBounds(), w.getBounds());
+          const b = w.getBounds();
+          if (Math.abs(at.x - b.x) > 1 || Math.abs(at.y - b.y) > 1) e2eFail(`expectTestMovie: janela em ${b.x},${b.y}, centrada seria ${at.x},${at.y}`);
+        }
+      }
+    } else if ('testMovieMenu' in action) {
+      if (!testMovie) throw new Error('testMovieMenu: a janela do Test Movie não está aberta');
+      const hit = findMovieMenuItem(testMovie.menus, action.testMovieMenu);
+      if (!hit || !hit.enabled || !hit.command) throw new Error(`testMovieMenu: o item "${action.testMovieMenu}" não existe ou está cinza`);
+      if (hit.command.kind === 'close') testMovie.close();
+      else {
+        sendMovieCommand(testMovie, hit.command);
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    } else if ('expectTestMovieMenu' in action) {
+      if (!testMovie) {
+        e2eFail('expectTestMovieMenu: a janela do Test Movie não está aberta');
+        continue;
+      }
+      for (const [id, want] of Object.entries(action.expectTestMovieMenu)) {
+        const hit = findMovieMenuItem(testMovie.menus, id);
+        if (!hit) e2eFail(`expectTestMovieMenu: o item "${id}" não existe`);
+        else {
+          if (want.label !== undefined && hit.label.replace('&', '') !== want.label) e2eFail(`expectTestMovieMenu: "${id}" tem o rótulo "${hit.label}", esperado "${want.label}"`);
+          if (want.enabled !== undefined && hit.enabled !== want.enabled) e2eFail(`expectTestMovieMenu: "${id}" enabled ${hit.enabled}, esperado ${want.enabled}`);
+          if (want.checked !== undefined && (hit.checked ?? false) !== want.checked) e2eFail(`expectTestMovieMenu: "${id}" checked ${hit.checked ?? false}, esperado ${want.checked}`);
+        }
+      }
+    } else if ('expectBoxes' in action) {
+      const ref = JSON.parse(await readFile(action.expectBoxes, 'utf8')) as { panelLocal: Record<string, unknown> };
+      const prefix = action.prefix ?? 'scene';
+      const tolerance = action.tolerance ?? 2;
+      const boxes: Record<string, number[]> = {};
+      for (const [key, value] of Object.entries(ref.panelLocal)) {
+        if (Array.isArray(value) && value.length === 4 && value.every((n) => typeof n === 'number')) boxes[key] = value as number[];
+        else if (key === 'buttons' && Array.isArray(value)) for (const b of value as { id: string; box: number[] }[]) boxes[b.id] = b.box;
+      }
+      const found = (await wc.executeJavaScript(`(() => {
+        const root = document.querySelector(${JSON.stringify(action.root)});
+        if (!root) return null;
+        const r = root.getBoundingClientRect();
+        const out = {};
+        for (const key of ${JSON.stringify(Object.keys(boxes))}) {
+          const e = document.querySelector('[data-layout="' + ${JSON.stringify(prefix)} + '.' + key + '"]');
+          if (e) { const b = e.getBoundingClientRect(); out[key] = [b.left - r.left, b.top - r.top, b.width, b.height]; }
+        }
+        return out;
+      })()`)) as Record<string, number[]> | null;
+      if (!found) e2eFail(`expectBoxes: nada em ${action.root}`);
+      else {
+        // Só as caixas que a interface já marca com data-layout contam; titleBarLine e o botão do menu do painel não têm elemento próprio.
+        const required = ['titleBar', 'tabStrip', 'list', 'firstRow', 'rowIcon', 'footer', 'addScene', 'duplicateScene', 'deleteScene', 'horizontalScrollbar'].filter((k) => k in boxes);
+        for (const key of required) if (!(key in found)) e2eFail(`expectBoxes: sem data-layout "${prefix}.${key}"`);
+        for (const [key, mine] of Object.entries(found)) {
+          const want = boxes[key]!;
+          if (mine.some((v, i) => Math.abs(v - want[i]!) > tolerance)) e2eFail(`expectBoxes: ${key} em [${mine.map((v) => Math.round(v * 10) / 10).join(', ')}], esperado [${want.join(', ')}] (±${tolerance})`);
+        }
+      }
+    } else if ('expectTexts' in action) {
+      const found = (await wc.executeJavaScript(`Array.from(document.querySelectorAll(${JSON.stringify(action.expectTexts)})).map((e) => (e.textContent || '').trim())`)) as string[];
+      if (JSON.stringify(found) !== JSON.stringify(action.texts)) e2eFail(`expectTexts: ${action.expectTexts} tem ${JSON.stringify(found)}, esperado ${JSON.stringify(action.texts)}`);
+    } else if ('expectFile' in action) {
+      const dir = dirname(action.expectFile);
+      const base = action.expectFile.slice(dir.length + 1);
+      const escaped = base.replace(/[.+?^${}()|[\]\\]/g, (c) => `\\${c}`);
+      const pattern = new RegExp(`^${escaped.replace(/\*/g, '.*')}$`);
+      const names = existsSync(dir) ? (await readdir(dir)).filter((n) => pattern.test(n)) : [];
+      if (action.absent) {
+        if (names.length) e2eFail(`expectFile: ${names[0]} existe e não devia`);
+      } else if (!names.length) e2eFail(`expectFile: nenhum arquivo ${action.expectFile}`);
+      else {
+        const bytes = await readFile(join(dir, names[0]!));
+        if (action.signature && bytes.toString('latin1', 0, action.signature.length) !== action.signature) e2eFail(`expectFile: ${names[0]} começa com ${bytes.toString('latin1', 0, 3)}, esperado ${action.signature}`);
+        // O .reg do Windows é UTF-16 LE com BOM.
+        const text = bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.toString('utf16le', 2) : bytes.toString('utf8');
+        for (const needle of action.contains ?? []) if (!text.includes(needle)) e2eFail(`expectFile: ${names[0]} não contém ${needle}`);
+        for (const needle of action.lacks ?? []) if (text.includes(needle)) e2eFail(`expectFile: ${names[0]} contém ${needle}`);
+        if (action.lastByte !== undefined && bytes.at(-1) !== action.lastByte) e2eFail(`expectFile: ${names[0]} termina em ${bytes.at(-1)}, esperado ${action.lastByte}`);
+      }
+    } else if ('typeText' in action) {
+      // O valor que veio de uma variável do roteiro (um número) também se digita.
+      await win.webContents.insertText(String(action.typeText));
+      await new Promise((r) => setTimeout(r, 60));
+    } else if ('compose' in action) {
+      // O IME de verdade não existe na máquina: o protocolo do Chromium monta a composição e a confirmação.
+      const dbg = win.webContents.debugger;
+      if (!dbg.isAttached()) dbg.attach('1.3');
+      await dbg.sendCommand('Input.imeSetComposition', { text: action.compose, selectionStart: action.compose.length, selectionEnd: action.compose.length });
+      await new Promise((r) => setTimeout(r, 80));
+      await dbg.sendCommand('Input.insertText', { text: action.commit });
+      await new Promise((r) => setTimeout(r, 60));
+    } else if ('setClip' in action) {
+      await clipboard.writeText(action.setClip);
+    } else if ('expectClip' in action) {
+      const got = await clipboard.readText();
+      const lf = (t: string) => t.replace(/\r\n/g, '\n');
+      if (lf(got) !== lf(action.expectClip)) e2eFail(`área de transferência: ${JSON.stringify(got)}, esperado ${JSON.stringify(action.expectClip)}`);
+    } else if ('clipImage' in action) {
+      const c = action.clipImage;
+      if (process.platform !== 'win32') e2eFail('clipImage: só no Windows');
+      else {
+        const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(app.getAppPath(), 'tools', 'clip-image.ps1')];
+        if (c.set !== undefined) args.push('-Set', resolve(process.cwd(), c.set), ...(c.only?.length ? ['-Only', c.only.join(',')] : []));
+        else if (c.png !== undefined && c.make?.length) args.push('-Png', resolve(process.cwd(), c.png), '-Make', c.make.join(','));
+        else e2eFail('clipImage: precisa de set ou de png + make');
+        if (args.length > 6) {
+          const code = await new Promise<number | null>((resolveCode) => {
+            const child = spawn('powershell.exe', args, { stdio: 'ignore', windowsHide: true });
+            child.on('error', () => resolveCode(null));
+            child.on('exit', resolveCode);
+          });
+          if (code !== 0) e2eFail(`clipImage: o script saiu com ${code}`);
+        }
+      }
+    } else if ('expectClipImage' in action) {
+      const has = await clipboard.has('image/png');
+      if (has !== action.expectClipImage) e2eFail(`expectClipImage: a área de transferência ${has ? 'tem' : 'não tem'} imagem, esperado ${action.expectClipImage}`);
+    } else if ('launch' in action) {
+      await launchAction(action);
+    } else if ('autoRecoveryNow' in action) {
+      const result = await recoveryNowRequest(wc);
+      const want = action.autoRecoveryNow;
+      if (!result) e2eFail('autoRecoveryNow: o renderer não respondeu');
+      else {
+        // Uma cópia por documento com asterisco (`wrote` falso = o texto não mudou desde a última, que já está no disco).
+        if (want.expectCopies !== undefined && result.copies.length !== want.expectCopies) e2eFail(`autoRecoveryNow: ${result.copies.length} cópia(s), esperado ${want.expectCopies}`);
+        const worst = result.copies.reduce((m, c) => Math.max(m, c.ms), 0);
+        if (want.maxMs !== undefined && worst > want.maxMs) e2eFail(`autoRecoveryNow: a cópia tomou ${worst.toFixed(1)} ms da thread da interface (máximo ${want.maxMs})`);
+        perfPhases.push({ name: 'auto-recovery', ms: worst });
+      }
+    } else if ('simulateCrash' in action) {
+      app.exit(e2eFailed ? 1 : 0);
+    } else if ('mcpClient' in action) {
+      await mcpClientAction(action);
+    } else if ('mcpClientWait' in action) {
+      await mcpClientWaitAction(action.mcpClientWait, action.timeout);
+    } else if ('exportWorker' in action) {
+      await exportProbeAction(wc, `window.probeExport.set({ worker: ${action.exportWorker ? 'true' : 'false'} })`, 'exportWorker');
+    } else if ('exportHash' in action) {
+      await exportProbeAction(wc, `window.probeExport.set({ hash: ${action.exportHash ? 'true' : 'false'} })`, 'exportHash');
+    } else if ('expectExport' in action) {
+      await expectExportAction(wc, action.expectExport);
+    } else if ('expectSameBytes' in action) {
+      await expectSameBytesAction(action.expectSameBytes);
+    } else if ('holdPort' in action) {
+      await holdPortAction(action.holdPort);
+    } else if ('expectPort' in action) {
+      await expectPortAction(action.expectPort, action.listening);
+    } else if ('minimize' in action) {
+      win.minimize();
+      await new Promise((r) => setTimeout(r, 200));
+    } else if ('expectWindow' in action) {
+      const want = action.expectWindow;
+      const windowProblem = (): string | null => {
+        if (want.title !== undefined && win.getTitle() !== want.title) return `título "${win.getTitle()}", esperado "${want.title}"`;
+        if (want.minimized !== undefined && win.isMinimized() !== want.minimized) return `minimizada = ${win.isMinimized()}, esperado ${want.minimized}`;
+        if (want.maximized !== undefined && win.isMaximized() !== want.maximized) return `maximizada = ${win.isMaximized()}, esperado ${want.maximized}`;
+        return null;
+      };
+      // Com `timeout` repete de 50 em 50 ms (o sistema maximiza e restaura depois do clique).
+      const windowUntil = Date.now() + (want.timeout ?? 0);
+      while (windowProblem() !== null && Date.now() < windowUntil) await new Promise((r) => setTimeout(r, 50));
+      const problem = windowProblem();
+      if (problem !== null) e2eFail(`expectWindow: ${problem}`);
+    } else if ('expectTheme' in action) {
+      const want = action.expectTheme;
+      const chrome = WINDOW_CHROME[want];
+      const themeProblem = async (): Promise<string | null> => {
+        const page = (await wc.executeJavaScript(`({ attr: document.documentElement.dataset.theme ?? null, scheme: getComputedStyle(document.documentElement).colorScheme })`)) as { attr: string | null; scheme: string };
+        const problems: string[] = [];
+        if (page.attr !== want) problems.push(`data-theme "${page.attr}"`);
+        if (page.scheme !== want) problems.push(`color-scheme "${page.scheme}"`);
+        if (appliedTheme !== want) problems.push(`tema do main "${appliedTheme}"`);
+        if (appliedChrome !== chrome) problems.push(`titleBarOverlay ${JSON.stringify(appliedChrome)}`);
+        const background = win.getBackgroundColor().toLowerCase();
+        if (background !== chrome.background) problems.push(`fundo da janela ${background}`);
+        if (nativeTheme.shouldUseDarkColors !== (want === 'dark')) problems.push(`nativeTheme.shouldUseDarkColors ${nativeTheme.shouldUseDarkColors}`);
+        if (action.pref !== undefined && themePref !== action.pref) problems.push(`escolha do main "${themePref}"`);
+        return problems.length === 0 ? null : problems.join(', ');
+      };
+      const themeUntil = Date.now() + (action.timeout ?? 2000);
+      let problem = await themeProblem();
+      while (problem !== null && Date.now() < themeUntil) {
+        await new Promise((r) => setTimeout(r, 50));
+        problem = await themeProblem();
+      }
+      if (problem !== null) e2eFail(`expectTheme: esperado "${want}"${action.pref !== undefined ? ` (escolha "${action.pref}")` : ''}; lido: ${problem}`);
+    } else if ('expectInterfaceScale' in action) {
+      const want = action.expectInterfaceScale;
+      const f = zoomFactorOf(want);
+      const scaleProblem = async (): Promise<string | null> => {
+        const problems: string[] = [];
+        if (appliedScale !== want) problems.push(`escala do main ${appliedScale}`);
+        if (Math.abs(wc.getZoomFactor() - f) > 0.001) problems.push(`zoom da página ${wc.getZoomFactor()}`);
+        if (appliedTitleBarHeight !== titleBarHeightOf(want)) problems.push(`altura do titleBarOverlay ${appliedTitleBarHeight}`);
+        const min = minimumSizeFor(want, win);
+        const [mw = 0, mh = 0] = win.getMinimumSize();
+        if (mw !== min.w || mh !== min.h) problems.push(`tamanho mínimo ${mw}x${mh}, esperado ${min.w}x${min.h}`);
+        const dpr = Number(await wc.executeJavaScript('window.devicePixelRatio'));
+        const wantDpr = screen.getDisplayMatching(win.getBounds()).scaleFactor * f;
+        if (Math.abs(dpr - wantDpr) > 0.01) problems.push(`devicePixelRatio ${dpr}, esperado ${wantDpr}`);
+        const movie = testMovie;
+        if (movie && !movie.contents.isDestroyed() && Math.abs(movie.contents.getZoomFactor() - f) > 0.001) problems.push(`zoom do Test Movie ${movie.contents.getZoomFactor()}`);
+        for (const other of webContents.getAllWebContents()) {
+          if (other === wc || other === movie?.contents || other.isDestroyed() || other.getType() !== 'window' && other.getType() !== 'webview' && other.getType() !== 'browserView') continue;
+          if (Math.abs(other.getZoomFactor() - 1) > 0.001) problems.push(`zoom ${other.getZoomFactor()} vazou para ${other.getURL()}`);
+        }
+        if (action.fits) {
+          const fit = (await wc.executeJavaScript(`(() => {
+            const de = document.documentElement;
+            const out = [];
+            if (de.scrollWidth > window.innerWidth) out.push('a página rola na horizontal (' + de.scrollWidth + ' > ' + window.innerWidth + ')');
+            if (de.scrollHeight > window.innerHeight) out.push('a página rola na vertical (' + de.scrollHeight + ' > ' + window.innerHeight + ')');
+            for (const g of document.querySelectorAll('.dock-group')) {
+              const r = g.getBoundingClientRect();
+              if (r.width === 0 && r.height === 0) continue;
+              if (r.right > window.innerWidth + 1 || r.bottom > window.innerHeight + 1) out.push('grupo de painéis fora da janela (' + Math.round(r.right) + ',' + Math.round(r.bottom) + ')');
+            }
+            return out;
+          })()`)) as string[];
+          problems.push(...fit);
+        }
+        return problems.length === 0 ? null : problems.join(', ');
+      };
+      const scaleUntil = Date.now() + (action.timeout ?? 2000);
+      let scaleIssue = await scaleProblem();
+      while (scaleIssue !== null && Date.now() < scaleUntil) {
+        await new Promise((r) => setTimeout(r, 50));
+        scaleIssue = await scaleProblem();
+      }
+      if (scaleIssue !== null) e2eFail(`expectInterfaceScale: esperado ${want}%; lido: ${scaleIssue}`);
+    } else if ('expectNear' in action) {
+      const want = (await stageToClient())(action.stage);
+      const at = (await wc.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(action.expectNear)}); if (!el) return null; const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; })()`)) as { left: number; top: number; right: number; bottom: number } | null;
+      const tolerance = action.tolerance ?? 2;
+      // O menu abre no ponto, mas vira para cima ou para a esquerda quando não cabe (popupPlacement): o ponto fica sobre uma das bordas verticais e dentro da altura da caixa.
+      if (!at) e2eFail(`expectNear: nada em ${action.expectNear}`);
+      else if ((Math.abs(at.left - want.x) > tolerance && Math.abs(at.right - want.x) > tolerance) || want.y < at.top - tolerance || want.y > at.bottom + tolerance) e2eFail(`expectNear: ${action.expectNear} em ${Math.round(at.left)},${Math.round(at.top)}-${Math.round(at.right)},${Math.round(at.bottom)}; esperado com o ponto ${want.x},${want.y} numa borda lateral (±${tolerance})`);
+    } else if ('systemTheme' in action) {
+      if (!e2eMode()) throw new Error('systemTheme: só no e2e');
+      simulatedSystemDark = action.systemTheme === 'dark';
+      onSystemThemeUpdated();
+      await wc.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+    } else if ('hideInk' in action) {
+      // Sem o texto e sem os ícones, o que sobra de uma captura é cor de fundo: a diferença para a captura com tinta é a máscara
+      const css = '*, *::before, *::after { color: transparent !important; -webkit-text-fill-color: transparent !important; text-shadow: none !important; caret-color: transparent !important; } svg, img { visibility: hidden !important; }';
+      await wc.executeJavaScript(`(() => { document.getElementById('e2e-hide-ink')?.remove(); if (${action.hideInk}) { const s = document.createElement('style'); s.id = 'e2e-hide-ink'; s.textContent = ${JSON.stringify(css)}; document.head.append(s); } })()`);
+      await wc.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+    } else if ('osCapture' in action) {
+      const target = action.osCapture === 'test' ? (testMovie?.win ?? null) : win;
+      if (process.platform !== 'win32') e2eFail('osCapture: só no Windows');
+      else if (!target || target.isDestroyed()) e2eFail(`osCapture: não há janela "${action.osCapture}"`);
+      else {
+        await new Promise((r) => setTimeout(r, 300));
+        const handle = target.getNativeWindowHandle();
+        const hwnd = handle.length >= 8 ? handle.readBigUInt64LE(0).toString() : String(handle.readUInt32LE(0));
+        await mkdir(dirname(action.out), { recursive: true });
+        const code = await new Promise<number | null>((resolveCode) => {
+          const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(app.getAppPath(), 'tools', 'capture-window.ps1'), '-Out', action.out, '-Hwnd', hwnd], { stdio: 'ignore' });
+          child.on('error', () => resolveCode(null));
+          child.on('exit', resolveCode);
+        });
+        if (code !== 0 || !existsSync(action.out)) e2eFail(`osCapture: a captura da janela "${action.osCapture}" falhou (saída ${code})`);
+      }
+    } else if ('expectWindowIcon' in action) {
+      if (process.platform !== 'win32') e2eFail('expectWindowIcon: só no Windows');
+      else if (win.isDestroyed()) e2eFail('expectWindowIcon: não há janela principal');
+      else {
+        await new Promise((r) => setTimeout(r, 300));
+        const handle = win.getNativeWindowHandle();
+        const hwnd = handle.length >= 8 ? handle.readBigUInt64LE(0).toString() : String(handle.readUInt32LE(0));
+        await mkdir(dirname(action.expectWindowIcon), { recursive: true });
+        const script = join(app.getAppPath(), 'tools', 'window-icon.ps1');
+        const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Hwnd', hwnd, '-Ico', join(app.getAppPath(), ...action.ico.split('/')), '-Out', action.expectWindowIcon, '-Tolerance', String(action.tolerance ?? 0)];
+        const result = await new Promise<{ code: number | null; text: string }>((resolveRun) => {
+          const child = spawn('powershell.exe', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+          let text = '';
+          child.stdout.on('data', (d) => (text += String(d)));
+          child.stderr.on('data', (d) => (text += String(d)));
+          child.on('error', (err) => resolveRun({ code: null, text: err.message }));
+          child.on('exit', (code) => resolveRun({ code, text }));
+        });
+        if (result.code !== 0) e2eFail(`expectWindowIcon: o ícone da janela não é o de ${action.ico} (saída ${result.code}): ${result.text.trim()}`);
+      }
+    } else if ('osClick' in action || 'osDrag' in action) {
+      const name = 'osClick' in action ? 'osClick' : 'osDrag';
+      const sel = 'osClick' in action ? action.osClick : action.osDrag;
+      const p = await pointIn(sel, action.text, action.at);
+      if (!p) e2eFail(`${name}: ${sel} não existe`);
+      else {
+        const from = clientToScreen(win.getContentBounds(), wc.getZoomFactor(), p);
+        const before = win.getPosition() as [number, number];
+        try {
+          if ('osClick' in action) await osMouse(win, { kind: 'click', at: from, double: action.double });
+          else await osMouse(win, { kind: 'drag', from, to: { x: from.x + action.by[0], y: from.y + action.by[1] }, steps: action.steps ?? 12 });
+        } catch (err) {
+          e2eFail(`${name}: ${(err as Error).message}`);
+        }
+        await new Promise((r) => setTimeout(r, 150));
+        if ('osDrag' in action && action.moves !== undefined) {
+          const want = { x: before[0] + action.by[0], y: before[1] + action.by[1] };
+          // o sistema consome o primeiro passo para iniciar o arraste da janela: tolera um passo
+          const tol = 2 + Math.ceil(Math.max(Math.abs(action.by[0]), Math.abs(action.by[1])) / (action.steps ?? 12));
+          const ok = () => {
+            const [x = 0, y = 0] = win.getPosition();
+            return action.moves ? Math.abs(x - want.x) <= tol && Math.abs(y - want.y) <= tol : x === before[0] && y === before[1];
+          };
+          const dragUntil = Date.now() + 1000;
+          while (!ok() && Date.now() < dragUntil) await new Promise((r) => setTimeout(r, 50));
+          if (!ok()) e2eFail(`osDrag: a janela ${action.moves ? 'não andou' : 'andou'} (de ${before} para ${win.getPosition()}, esperado ${action.moves ? `${want.x},${want.y}` : 'ficar parada'})`);
+        }
+      }
+    } else if ('expectTabs' in action) {
+      const found = (await wc.executeJavaScript(
+        `({ tabs: [...document.querySelectorAll('.document-tabs .document-tab:not(.movie-tab)')].map((t) => t.querySelector(':scope > span')?.textContent ?? ''), current: document.querySelector('.document-tabs .document-tab.active:not(.movie-tab)')?.querySelector(':scope > span')?.textContent ?? null })`,
+      )) as { tabs: string[]; current: string | null };
+      if (JSON.stringify(found.tabs) !== JSON.stringify(action.expectTabs)) e2eFail(`expectTabs: abas ${JSON.stringify(found.tabs)}, esperado ${JSON.stringify(action.expectTabs)}`);
+      if (action.current !== undefined && found.current !== action.current) e2eFail(`expectTabs: a da frente é ${JSON.stringify(found.current)}, esperado ${JSON.stringify(action.current)}`);
+    } else if ('closeWindow' in action) {
+      win.close();
+    } else if ('wait' in action) {
+      await new Promise((r) => setTimeout(r, action.wait));
+    } else if ('screenshot' in action) {
+      await new Promise((r) => setTimeout(r, 150));
+      const clip = action.clip === undefined ? null : await clipRect(Array.isArray(action.clip) ? action.clip : [action.clip], action.pad ?? 4);
+      // O recorte vem em px CSS; o capturePage(rect) é em px da vista.
+      const image = await (clip ? wc.capturePage(viewRect({ x: clip.x, y: clip.y, width: clip.width, height: clip.height }, wc.getZoomFactor())) : wc.capturePage());
+      await mkdir(dirname(action.screenshot), { recursive: true });
+      await writeAtomic(action.screenshot, image.toPNG());
+    } else if ('dropFiles' in action) {
+      const has = await wc.executeJavaScript('!!window.probeDrop');
+      if (!has) return void e2eFail('dropFiles: a página não tem window.probeDrop (só existe em modo e2e, com ?e2e na URL)');
+      const at = action.on ? await centerOf(action.on, action.text) : (await stageToClient())(action.at ?? [275, 200]);
+      if (!at) throw new Error(`dropFiles: nada em ${action.on} ${action.text ?? ''}`);
+      const paths = action.dropFiles.map((f) => resolve(process.cwd(), f));
+      const effect = await wc.executeJavaScript(`window.probeDrop.${action.phase === 'over' ? 'over' : 'drop'}(${JSON.stringify(paths)}, ${at.x}, ${at.y})`);
+      if (action.expectEffect !== undefined && effect !== action.expectEffect) e2eFail(`dropFiles: o cursor do soltar é "${effect}", esperado "${action.expectEffect}"`);
+    } else if ('dropLeave' in action) {
+      await wc.executeJavaScript('window.probeDrop?.leave()');
+    } else if ('holdOn' in action) {
+      const from = await centerOf(action.holdOn, action.text);
+      if (!from) throw new Error(`holdOn: nada em ${action.holdOn} ${action.text ?? ''}`);
+      sendView(wc, { type: 'mouseDown', ...from, button: 'left', clickCount: 1 });
+      await new Promise((r) => setTimeout(r, action.ms ?? 450));
+      const to = await centerOf(action.releaseOn, action.releaseText);
+      if (!to) throw new Error(`holdOn: a lista ${action.releaseOn} ${action.releaseText ?? ''} não abriu`);
+      // Com `leftbuttondown` o Chromium sabe que o botão segue apertado (ver dragOn).
+      for (let i = 1; i <= 4; i++) {
+        await tick();
+        sendView(wc, { type: 'mouseMove', x: Math.round(from.x + ((to.x - from.x) * i) / 4), y: Math.round(from.y + ((to.y - from.y) * i) / 4), button: 'left', modifiers: ['leftbuttondown'] });
+      }
+      sendView(wc, { type: 'mouseUp', ...to, button: 'left', clickCount: 1 });
+    } else if ('key' in action) {
+      const inMovie = action.window === 'test';
+      const wc = inMovie && testMovie ? testMovie.contents : win.webContents;
+      const typed = action.key.length === 1 && !action.ctrl;
+      // O Ruffle só aceita o teclado com a página em foco (sem isso o caret aparece e o texto não entra) e a maiúscula vem do Shift: o keydown real leva a tecla sem `char`.
+      const modifiers = modifiersOf(!action.shift && inMovie && typed && /^[A-Z]$/.test(action.key) ? { ...action, shift: true } : action);
+      if (inMovie) wc.focus();
+      sendView(wc, { type: 'keyDown', keyCode: action.key, modifiers });
+      if (typed) sendView(wc, { type: 'char', keyCode: action.key, modifiers });
+      // A tecla segurada: o Chromium marca cada keydown seguinte com isAutoRepeat, que chega à página como KeyboardEvent.repeat.
+      const again: Modifier[] = [...modifiers, 'isautorepeat'];
+      for (let n = 0; n < (action.repeat ?? 0); n++) {
+        sendView(wc, { type: 'keyDown', keyCode: action.key, modifiers: again });
+        if (typed) sendView(wc, { type: 'char', keyCode: action.key, modifiers: again });
+      }
+      if (action.holdMs) await new Promise((r) => setTimeout(r, action.holdMs));
+      sendView(wc, { type: 'keyUp', keyCode: action.key, modifiers });
+      // O Ruffle trata o teclado a cada quadro: um respiro entre as teclas digitadas no filme.
+      if (inMovie && typed) await new Promise((r) => setTimeout(r, 60));
+    } else if ('expectBrowserOpen' in action) {
+      const want = action.expectBrowserOpen;
+      const limit = Date.now() + (action.timeout ?? (want === null ? 1500 : 10000));
+      while (Date.now() < limit && (want === null ? browserOpens.length === 0 : !browserOpens.includes(want))) await new Promise((r) => setTimeout(r, 100));
+      if (want === null) {
+        if (browserOpens.length) e2eFail(`expectBrowserOpen: abriu ${JSON.stringify(browserOpens)}, esperado nenhum`);
+      } else if (!browserOpens.includes(want)) e2eFail(`expectBrowserOpen: ${JSON.stringify(browserOpens)}, esperado ${want}`);
+      else browserOpens.splice(browserOpens.indexOf(want), 1);
+    } else if ('click' in action && action.window === 'test') {
+      // O clique na área do filme (px do cliente da página do Test Movie). com `right`, o botão direito de verdade (a página o engole).
+      if (!testMovie) throw new Error('click: a janela do Test Movie não está aberta');
+      const [x, y] = action.click;
+      const button = action.right ? 'right' : 'left';
+      const twc = testMovie.contents;
+      // O Ruffle acha o objeto sob o mouse a cada quadro: sem o movimento antes e um respiro entre apertar e soltar, o clique cai no objeto do gesto anterior.
+      sendView(twc, { type: 'mouseMove', x, y });
+      await new Promise((r) => setTimeout(r, 120));
+      for (let n = 1; n <= (action.double ? 2 : 1); n++) {
+        sendView(twc, { type: 'mouseDown', x, y, button, clickCount: n });
+        await new Promise((r) => setTimeout(r, 80));
+        sendView(twc, { type: 'mouseUp', x, y, button, clickCount: n });
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    } else if ('drag' in action && action.window === 'test') {
+      if (!testMovie) throw new Error('drag: a janela do Test Movie não está aberta');
+      const twc = testMovie.contents;
+      const [from, to] = action.drag;
+      sendView(twc, { type: 'mouseDown', x: from[0], y: from[1], button: 'left', clickCount: 1 });
+      for (let i = 1; i <= 5; i++) {
+        await tick();
+        sendView(twc, { type: 'mouseMove', x: Math.round(from[0] + ((to[0] - from[0]) * i) / 5), y: Math.round(from[1] + ((to[1] - from[1]) * i) / 5), button: 'left', modifiers: ['leftbuttondown'] });
+      }
+      sendView(twc, { type: 'mouseUp', x: to[0], y: to[1], button: 'left', clickCount: 1 });
+    } else if ('click' in action) {
+      const p = (await stageToClient())(action.click);
+      const modifiers = modifiersOf(action);
+      const button = action.right ? 'right' : 'left';
+      for (let n = 1; n <= (action.double ? 2 : 1); n++) {
+        sendView(wc, { type: 'mouseDown', ...p, button, clickCount: n, modifiers });
+        sendView(wc, { type: 'mouseUp', ...p, button, clickCount: n, modifiers });
+        await tick();
+      }
+    } else if ('clickOn' in action) {
+      const p = await pointIn(action.clickOn, action.text, action.at);
+      if (!p) throw new Error(`clickOn: nada em ${action.clickOn} ${action.text ?? ''}`);
+      const button = action.right ? 'right' : 'left';
+      const modifiers = modifiersOf(action);
+      for (let n = 1; n <= (action.double ? 2 : 1); n++) {
+        sendView(wc, { type: 'mouseDown', ...p, button, clickCount: n, modifiers });
+        sendView(wc, { type: 'mouseUp', ...p, button, clickCount: n, modifiers });
+        await tick();
+      }
+    } else if ('selectOn' in action) {
+      const ok = await wc.executeJavaScript(`(() => {
+        const el = document.querySelector(${JSON.stringify(action.selectOn)});
+        if (!el) return false;
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, ${JSON.stringify(action.value)});
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`);
+      if (!ok) throw new Error(`selectOn: nada em ${action.selectOn}`);
+      await tick();
+    } else if ('dragFrom' in action) {
+      const from = await pointIn(action.dragFrom, action.fromText, action.fromAt);
+      const to = await pointIn(action.to, action.toText, action.at);
+      if (!from || !to) throw new Error(`dragFrom: nada em ${from ? action.to : action.dragFrom} ${(from ? action.toText : action.fromText) ?? ''}`);
+      const modifiers = modifiersOf(action);
+      const steps = action.steps ?? 5;
+      sendView(wc, { type: 'mouseDown', ...from, button: 'left', clickCount: 1, modifiers });
+      for (let i = 1; i <= steps; i++) {
+        await tick();
+        // Com `leftbuttondown` o Chromium sabe que o botão segue apertado (ver dragOn).
+        sendView(wc, { type: 'mouseMove', x: Math.round(from.x + ((to.x - from.x) * i) / steps), y: Math.round(from.y + ((to.y - from.y) * i) / steps), button: 'left', modifiers: [...modifiers, 'leftbuttondown'] });
+      }
+      if (action.hold) held = { at: to, modifiers };
+      else sendView(wc, { type: 'mouseUp', ...to, button: 'left', clickCount: 1, modifiers });
+    } else if ('hideFonts' in action) {
+      setHiddenFontFamilies(action.hideFonts);
+    } else if ('reload' in action) {
+      const loaded = new Promise<void>((r) => wc.once('did-finish-load', () => r()));
+      wc.reload();
+      await loaded;
+      wc.focus();
+      await new Promise((r) => setTimeout(r, 500));
+    } else if ('windowSize' in action) {
+      win.setContentSize(action.windowSize[0], action.windowSize[1]);
+      await new Promise((r) => setTimeout(r, 300));
+    } else if ('expectNoNetwork' in action) {
+      if (networkSeen.length > 0) e2eFail(`expectNoNetwork: pedidos de rede: ${networkSeen.join(', ')}`);
+    } else if ('expectAbsent' in action) {
+      const found = await wc.executeJavaScript(`!!document.querySelector(${JSON.stringify(action.expectAbsent)})`);
+      if (found) e2eFail(`expectAbsent: ${action.expectAbsent} existe e não devia`);
+    } else if ('expectAttribute' in action) {
+      const got = await wc.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(action.expectAttribute)}); return el ? { value: el.getAttribute(${JSON.stringify(action.name)}) } : null; })()`);
+      if (!got) throw new Error(`expectAttribute: nada em ${action.expectAttribute}`);
+      if (got.value !== action.value) e2eFail(`atributo ${action.name} em ${action.expectAttribute}: ${JSON.stringify(got.value)}, esperado ${JSON.stringify(action.value)}`);
+    } else if ('noteAttribute' in action || 'expectAttributeVs' in action) {
+      const selector = 'noteAttribute' in action ? action.noteAttribute : action.expectAttributeVs;
+      const raw = await wc.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); return el ? el.getAttribute(${JSON.stringify(action.name)}) : null; })()`);
+      const value = raw === null ? NaN : Number(raw);
+      if (Number.isNaN(value)) throw new Error(`${'noteAttribute' in action ? 'noteAttribute' : 'expectAttributeVs'}: ${selector} não tem o atributo numérico ${action.name} (${String(raw)})`);
+      if ('noteAttribute' in action) attributeNotes.set(action.as, value);
+      else {
+        const before = attributeNotes.get(action.note);
+        if (before === undefined) throw new Error(`expectAttributeVs: nenhuma nota "${action.note}" (use noteAttribute antes)`);
+        if (action.is === 'same' ? Math.abs(value - before) > (action.tolerance ?? 0) : !(value > before)) e2eFail(`atributo ${action.name} em ${selector}: ${value}, esperado ${action.is === 'same' ? `igual a (±${action.tolerance ?? 0})` : 'maior que'} ${before} (nota "${action.note}")`);
+      }
+    } else if ('expectCursor' in action) {
+      const p = await pointIn(action.expectCursor, undefined, action.at);
+      if (!p) throw new Error(`expectCursor: nada em ${action.expectCursor}`);
+      const got = await wc.executeJavaScript(`getComputedStyle(document.elementFromPoint(${p.x}, ${p.y})).cursor`);
+      if (action.cursor !== undefined && got !== action.cursor) e2eFail(`cursor em ${action.expectCursor}: ${got}, esperado ${action.cursor}`);
+      if (action.cursorIncludes !== undefined && !String(got).includes(action.cursorIncludes)) e2eFail(`cursor em ${action.expectCursor}: ${got}, esperado com ${action.cursorIncludes}`);
+    } else if ('dragOn' in action) {
+      const box = await wc.executeJavaScript(
+        `(() => { const el = document.querySelector(${JSON.stringify(action.dragOn)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`,
+      );
+      if (!box) throw new Error(`dragOn: nada em ${action.dragOn}`);
+      const at = ([fx, fy]: [number, number]) => ({ x: Math.round(box.x + box.w * fx), y: Math.round(box.y + box.h * fy) });
+      const from = at(action.from);
+      const to = 'by' in action ? { x: from.x + action.by[0], y: from.y + action.by[1] } : at(action.to);
+      const steps = action.steps ?? 5;
+      sendView(wc, { type: 'mouseDown', ...from, button: 'left', clickCount: 1 });
+      for (let i = 1; i <= steps; i++) {
+        await tick();
+        // Com `leftbuttondown` o Chromium sabe que o botão segue apertado; sem ele o mouseMove solta a captura do ponteiro e o arraste morre no 1º passo.
+        sendView(wc, { type: 'mouseMove', x: Math.round(from.x + ((to.x - from.x) * i) / steps), y: Math.round(from.y + ((to.y - from.y) * i) / steps), button: 'left', modifiers: ['leftbuttondown'] });
+      }
+      if ('by' in action && action.hold) held = { at: to, modifiers: [] };
+      else sendView(wc, { type: 'mouseUp', ...to, button: 'left', clickCount: 1 });
+    } else if ('up' in action) {
+      if (!held) throw new Error('up: nenhum arraste com o botão preso (hold)');
+      sendView(wc, { type: 'mouseUp', ...held.at, button: 'left', clickCount: 1, modifiers: held.modifiers });
+      held = null;
+    } else if ('move' in action) {
+      const p = (await stageToClient())(action.move);
+      sendView(wc, { type: 'mouseMove', ...p });
+    } else if ('path' in action) {
+      const toClient = await stageToClient();
+      const pts = action.path.map(toClient);
+      // Com `altFrom`, o movimento até o ponto i leva o Alt se i >= altFrom; o botão desce sem ele. Com `altUntil`, só se i < altUntil.
+      const altAt = (i: number) => (action.altFrom === undefined ? !!action.alt : i >= action.altFrom) && (action.altUntil === undefined || i < action.altUntil);
+      // `pressed` (como no drag) leva o botão apertado nos movimentos: sem ele o Chromium solta a captura do ponteiro e o soltar de um traço todo no cinza não chega ao canvas.
+      const modifiersAt = (i: number) => modifiersOf({ ...action, alt: altAt(i) });
+      sendView(wc, { type: 'mouseDown', ...pts[0]!, button: 'left', clickCount: 1, modifiers: modifiersAt(0) });
+      for (let i = 1; i < pts.length; i++) {
+        const [a, b] = [pts[i - 1]!, pts[i]!];
+        for (let k = 1; k <= 4; k++) {
+          await tick();
+          sendView(wc, { type: 'mouseMove', x: Math.round(a.x + ((b.x - a.x) * k) / 4), y: Math.round(a.y + ((b.y - a.y) * k) / 4), button: 'left', modifiers: action.pressed ? [...modifiersAt(i), 'leftbuttondown'] : modifiersAt(i) });
+        }
+      }
+      const modifiers = modifiersAt(pts.length - 1);
+      if (action.hold) held = { at: pts.at(-1)!, modifiers };
+      else sendView(wc, { type: 'mouseUp', ...pts.at(-1)!, button: 'left', clickCount: 1, modifiers });
+    } else {
+      const toClient = await stageToClient();
+      const modifiers = modifiersOf(action);
+      const [from, to] = action.drag.map(toClient) as [{ x: number; y: number }, { x: number; y: number }];
+      // Com `right` o botão apertado o tempo todo é o direito (os movimentos o dizem ao Chromium, como o `leftbuttondown`).
+      const button = action.right ? 'right' : 'left';
+      sendView(wc, { type: 'mouseDown', ...from, button, clickCount: 1, modifiers });
+      for (let i = 1; i <= 5; i++) {
+        await tick();
+        const p = { x: Math.round(from.x + ((to.x - from.x) * i) / 5), y: Math.round(from.y + ((to.y - from.y) * i) / 5) };
+        // `pressed`: o Chromium sabe que o botão segue apertado (ver dragOn); sem isso a captura do ponteiro morre no 1º passo e um arraste que sai do elemento não solta nele.
+        sendView(wc, { type: 'mouseMove', ...p, button, modifiers: action.right ? [...modifiers, 'rightbuttondown'] : action.pressed ? [...modifiers, 'leftbuttondown'] : modifiers });
+      }
+      sendView(wc, { type: 'mouseUp', ...to, button, clickCount: 1, modifiers });
+    }
+    await tick();
+  }
+  if (exitExpectation) {
+    // O gesto de fechar já foi feito: dá até 3 s para a janela principal fechar (finishExpectedExit sai do programa).
+    await new Promise((r) => setTimeout(r, 3000));
+    e2eFail('expectExit: o programa não fechou');
+    exitExpectation = null;
+  }
+  await new Promise((r) => setTimeout(r, 200));
+}
+
+/** Toca os bytes do SWF na janela do Test Movie (Ruffle), espera o primeiro quadro e devolve o PNG da página (o swf-check do arnês de comparação). */
+async function testMovieShot(bytes: Uint8Array, width: number, height: number, background: string): Promise<Buffer> {
+  await openTestMovie({ bytes, title: 'swf-check.swf', width, height, background });
+  const shown = testMovie!;
+  await Promise.race([shown.ready, new Promise((_r, rej) => setTimeout(() => rej(new Error('swf-check: o Ruffle não desenhou o primeiro quadro')), 30000))]);
+  await new Promise((r) => setTimeout(r, 400));
+  const png = (await shown.contents.capturePage()).toPNG();
+  shown.win!.destroy();
+  return png;
+}
+
+/**
+ * Compare, layout e swf-check vivem no arnês de comparação (src/main/comparison/, só no repositório privado), carregado de out/main/comparison.js.
+ * Sem ele o programa sai 1 com a frase de comparisonUnavailable, antes de qualquer janela.
+ */
+async function runComparison(mode: ComparisonMode): Promise<void> {
+  const loaded = await loadComparison(join(import.meta.dirname, COMPARISON_FILE), mode);
+  if (typeof loaded === 'string') {
+    console.error(loaded);
+    return app.exit(1);
+  }
+  const host: ComparisonHost = {
+    preload: join(import.meta.dirname, 'preload.cjs'),
+    loadPage,
+    playActions: (win, actions) => playActions(win, actions as Action[]),
+    windowIcon,
+    allowClose: () => {
+      allowClose = true;
+    },
+    testMovieShot,
+  };
+  try {
+    const code = await (mode.kind === 'compare' ? loaded.runCompare(mode.dir, host) : mode.kind === 'layout' ? loaded.runLayout(mode.dir, mode.only, host) : loaded.runSwfCheck(mode.dir, mode.phase, host));
+    allowClose = true;
+    if (code === 0) app.quit();
+    else app.exit(code);
+  } catch (err) {
+    console.log(`${mode.kind}: ${err instanceof Error ? err.message : String(err)}`);
+    app.exit(1);
+  }
+}
+
+// A sonda grava o que o programa sabe de si (nome, pasta de dados, se é o pacote, arquitetura) e sai, sem janela nem trava.
+async function writeProbe(file: string) {
+  const icon = windowIcon();
+  const info = { ...(await processEnv()), name: app.getName(), userData: join(app.getPath('appData'), USER_DATA_FOLDER), runUserData: app.getPath('userData'), packaged: app.isPackaged, arch: process.arch, execPath: process.execPath, appUserModelId: process.platform === 'win32' ? APP_ID : null, windowIcon: icon ?? null, windowIconExists: icon ? existsSync(icon) : null };
+  writeAtomicSync(file, JSON.stringify(info, null, 2));
+  app.exit(0);
+}
+
+/** O que o processo principal sabe do ambiente (versões, chaves, escala e GPU): a sonda e o perfReport usam os mesmos campos do PerfEnv. */
+async function processEnv(): Promise<Omit<PerfEnv, 'devicePixelRatio' | 'stagePixels' | 'window'>> {
+  let gpuDevices: string[] = [];
+  try {
+    const info = (await app.getGPUInfo('basic')) as { gpuDevice?: { vendorId?: number; deviceId?: number; active?: boolean }[] };
+    gpuDevices = (info.gpuDevice ?? []).map((g) => `${(g.vendorId ?? 0).toString(16)}:${(g.deviceId ?? 0).toString(16)}${g.active ? ' active' : ''}`);
+  } catch {
+    // Sem a informação da GPU o campo fica vazio: a medida segue.
+  }
+  return {
+    packaged: app.isPackaged,
+    execPath: process.execPath,
+    electron: process.versions.electron ?? '',
+    chrome: process.versions.chrome ?? '',
+    arch: process.arch,
+    scaleFactor: screen.getPrimaryDisplay().scaleFactor,
+    switches: process.argv.filter((a) => a.startsWith('--')),
+    gpu: { ...(app.getGPUFeatureStatus() as unknown as Record<string, string>) },
+    gpuDevices,
+  };
+}
+
+/** O atualizador desta execução (null no lote e antes de startup) e a intenção de troca do último fechamento. */
+let updater: Updater | null = null;
+let updateIntent: 'restart' | 'later' | 'none' = 'none';
+
+/** A pasta do programa (Windows: ela e a de cima; Linux: a do AppImage) aceita gravação? Um arquivo de teste criado e apagado. */
+async function targetWritable(target: WindowsTarget | LinuxTarget, simulate: boolean): Promise<boolean> {
+  const dirs = target.kind === 'win' ? [target.install, dirname(target.install)] : [dirname(target.appImage)];
+  const files = nodeUpdateFiles();
+  for (const dir of dirs) {
+    try {
+      if (simulate) await mkdir(dir, { recursive: true });
+      const probe = join(dir, `.flush-write-test-${process.pid}`);
+      await writeAtomic(probe, '');
+      await files.rm(probe);
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function makeUpdater(): Updater {
+  const appImage = process.platform === 'linux' && process.env.APPIMAGE && existsSync(process.env.APPIMAGE) ? process.env.APPIMAGE : null;
+  const env: UpdateEnvironment = {
+    packaged: app.isPackaged,
+    platform: process.platform,
+    execPath: process.execPath,
+    appImage,
+    batch: batchMode(),
+    e2e: e2eMode(),
+    server: process.env.FLUSH_UPDATE_SERVER,
+    tempDirs: [app.getPath('temp')],
+    ignoreCase: process.platform === 'win32',
+  };
+  let mode: UpdateMode = updateMode(env);
+  const platform: PackagePlatform = process.platform === 'win32' ? 'win' : 'linux';
+  const arch: PackageArch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const unsupported = (process.platform !== 'win32' && process.platform !== 'linux') || (process.arch !== 'x64' && process.arch !== 'arm64');
+  const tempDir = process.env.FLUSH_TEMP ?? app.getPath('temp');
+  let target: WindowsTarget | LinuxTarget = simulatedTarget(platform, tempDir, platform === 'win' ? '\\' : '/');
+  if (unsupported) mode = { kind: 'off', reason: 'platform' };
+  else if (mode.kind === 'live' && mode.apply === 'real') {
+    const real = platform === 'win' ? windowsTarget(process.execPath) : appImage ? linuxTarget(appImage) : null;
+    if (real) target = real;
+    else mode = { kind: 'off', reason: platform === 'win' ? 'layout' : 'not-appimage' };
+  }
+  const live = mode.kind === 'live' ? mode : null;
+  // Com o servidor de teste, uma linha JSON por evento em FLUSH_UPDATE_LOG (só aí; fora disso o atualizador só escreve no console).
+  const logFile = live?.endpoint.kind === 'test' ? process.env.FLUSH_UPDATE_LOG : undefined;
+  const lines: string[] = [];
+  const log = (event: string, data?: Record<string, unknown>) => {
+    if (logFile) {
+      lines.push(JSON.stringify({ event, ...data }));
+      try {
+        mkdirSync(dirname(logFile), { recursive: true });
+        writeAtomicSync(logFile, `${lines.join('\n')}\n`);
+      } catch {
+        // o log de teste não derruba o programa
+      }
+    } else if (event === 'failed' || event === 'mode') console.log(`update: ${event} ${JSON.stringify(data ?? {})}`);
+  };
+  const offNet = { getText: () => Promise.reject(new Error('atualizador desligado')), download: () => Promise.reject(new Error('atualizador desligado')) };
+  return createUpdater({
+    mode,
+    current: app.getVersion(),
+    platform,
+    arch,
+    updatesDir: join(app.getPath('userData'), 'updates'),
+    target,
+    pid: process.pid,
+    env: process.env,
+    net: live ? createUpdateNet(live.endpoint, app.getVersion(), () => undefined) : offNet,
+    readPrefs: () => {
+      if (layoutFileOff()) return null;
+      try {
+        return readFileSync(preferencesPath(), 'utf8');
+      } catch {
+        return null;
+      }
+    },
+    writable: (t) => targetWritable(t, live?.apply === 'simulate'),
+    files: nodeUpdateFiles(),
+    spawnDetached: (file, args, childEnv, cwd) => {
+      // No Windows o PowerShell 5.1 não roda o script sob `detached` (DETACHED_PROCESS, sem console) e, sem ele, morre junto com o pai que sai logo:
+      // um cmd.exe desanexado é quem abre o PowerShell (que ganha o próprio console, escondido pelo -WindowStyle Hidden) e sobrevive ao fim do programa.
+      const win = process.platform === 'win32';
+      const child = win
+        ? spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/c', file, ...args], { detached: true, stdio: 'ignore', windowsHide: true, env: childEnv, cwd })
+        : spawn(file, [...args], { detached: true, stdio: 'ignore', windowsHide: true, env: childEnv, cwd });
+      child.on('error', (err) => console.log(`update: não abriu ${file}: ${err.message}`));
+      child.unref();
+    },
+    timers: {
+      set: (ms, fn) => {
+        const handle = setTimeout(fn, ms);
+        handle.unref();
+        return handle;
+      },
+      clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    },
+    notify: (notice) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update:notice', notice);
+    },
+    openExternal: (url) => void shell.openExternal(url),
+    log,
+    systemRoot: process.env.SystemRoot ?? 'C:\\Windows',
+  });
+}
+
+// Sem a trava este processo termina: o `second-instance` e o `whenReady` só valem no processo que ficou.
+if (gotInstanceLock) {
+  app.on('second-instance', (_e, _argv, _cwd, data) => {
+    secondInstances++;
+    const files = (data as { files?: unknown } | null)?.files;
+    const paths = Array.isArray(files) ? files.filter((f): f is string => typeof f === 'string' && f.length > 0) : [];
+    if (mainWindow && !mainWindow.isDestroyed()) bringToFront(mainWindow);
+    if (paths.length > 0) deliver({ paths, startup: false });
+  });
+  app.whenReady().then(startup);
+}
+
+function startup() {
+  registerIpc();
+  // O tema da partida antes de qualquer janela (a principal nasce com a moldura e o argumento dele; o lote fica no Dark).
+  applyThemePref(themePrefOfStorage());
+  // A escala da partida é do main (o renderer só manda a que o OK muda); o lote e o e2e partem de 100%.
+  appliedScale = interfaceScaleOfStorage();
+  appliedTitleBarHeight = titleBarHeightOf(appliedScale);
+  if (process.env.FLUSH_PROBE) return void writeProbe(process.env.FLUSH_PROBE);
+  // Serve out/renderer ao Ruffle (o fetch do .wasm); nada fora dessa pasta.
+  protocol.handle('flush-app', (req) => {
+    const root = join(import.meta.dirname, '../renderer');
+    const file = join(root, decodeURIComponent(new URL(req.url).pathname));
+    if (!file.startsWith(root + sep)) return new Response('not found', { status: 404 });
+    return net.fetch(pathToFileURL(file).href);
+  });
+  const mode = comparisonMode(process.env);
+  if (mode) return runComparison(mode);
+  // O atualizador só existe no processo que tem a trava de instância (a pasta updates/ mora na pasta de dados) e fora do lote.
+  if (!batchMode()) updater = makeUpdater();
+  return createWindow();
+}
+app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => mcpServer.close());
+// Saída normal não deixa cópia (o leave() do renderer já encerrou a sessão; este é o caminho do X sem passar por ele). Queda do renderer: ficam.
+app.on('will-quit', () => {
+  if (!rendererGone) recoveryStore?.endSessionSync();
+});
