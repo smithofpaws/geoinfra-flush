@@ -2,8 +2,8 @@
 
 Copyright (C) 2026 Diego Arthur Hartmann. Todos os direitos reservados.
 
-Vale para o ícone do Flush: os arquivos da pasta `icone/` do código-fonte (o desenho em SVG, os PNG, o `.ico` e o fundo do cabeçalho da
-tela inicial) e as cópias deles dentro do programa compilado e dos pacotes.
+Vale para o ícone do Flush: os arquivos da pasta `icone/` do código-fonte (o desenho em SVG, os PNG, o `.ico`, o fundo do cabeçalho da
+tela inicial e o banner do README) e as cópias deles dentro do programa compilado e dos pacotes.
 
 - O ícone não é software livre. A GPL-3.0-or-later, licença do código do Flush (texto em `LICENSE`), não cobre o ícone.
 - Permissão: o ícone pode ser redistribuído dentro dos pacotes oficiais do Flush (o zip do Windows e o AppImage do Linux publicados nos

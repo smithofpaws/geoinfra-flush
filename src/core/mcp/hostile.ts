@@ -93,6 +93,10 @@ const DIR = 'C:\\flush-hostile';
 /** O SVG do import_svg do começo (e do sorteio): um retângulo, um círculo com traço e um caminho com curva. */
 const SAMPLE_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><rect width="30" height="20" fill="#f00"/><circle cx="50" cy="40" r="15" fill="#00f" stroke="#000" stroke-width="2"/><path d="M10 70 C 30 40 60 90 90 60" fill="none" stroke="#0a0"/></svg>';
+/** O DXF do import_dxf do começo (e do sorteio): uma linha, um círculo e um texto. */
+const SAMPLE_DXF = ['0','SECTION','2','HEADER','9','$EXTMIN','10','0','20','0','9','$EXTMAX','10','100','20','100','0','ENDSEC','0','SECTION','2','ENTITIES','0','LINE','8','0','62','1','10','0','20','0','11','100','21','50','0','CIRCLE','10','50','20','50','40','20','0','TEXT','10','10','20','10','40','5','1','Oi','0','ENDSEC','0','EOF',''].join('\n');
+/** Os DXF do sorteio: bom, sem extensões, malformado, binário e vazio. */
+const DXF_TEXTS = [SAMPLE_DXF, SAMPLE_DXF.replace('$EXTMAX', '$X'), '0\nSECTION\n2\nENTITIES\n0\nLINE\n10\nabc', 'AutoCAD Binary DXF\r\n\x1a\x00', ''];
 /** Os SVG do sorteio: bom, com o que não é lido (as notas), malformado, sem nada e com o viewBox que desliga o desenho. */
 const SVG_TEXTS = [SAMPLE_SVG, '<svg><text>a</text><rect width="5" height="5" stroke="red" stroke-dasharray="2"/></svg>', '<svg><g></svg>', '<svg/>', '<svg viewBox="0 0 0 0"><rect width="1" height="1"/></svg>'];
 
@@ -125,6 +129,7 @@ export const MCP_VALID_ARGS: Readonly<Record<McpToolName, Readonly<Record<string
   break_apart: {},
   convert_to_symbol: { name: 'Sym', type: 'graphic' },
   import_svg: { svg: SAMPLE_SVG },
+  import_dxf: { dxf: SAMPLE_DXF },
   insert_layer: { name: 'New' },
   delete_layer: { layer: 'Bottom' },
   set_layer: { layer: 0, name: 'Renamed' },
@@ -285,6 +290,7 @@ const WEIGHTS: Readonly<Record<McpToolName, number>> = {
   break_apart: 3,
   convert_to_symbol: 3,
   import_svg: 2,
+  import_dxf: 2,
   insert_layer: 3,
   delete_layer: 2,
   set_layer: 4,
@@ -315,7 +321,7 @@ const TOTAL_WEIGHT = TOOL_NAMES.reduce((sum, name) => sum + WEIGHTS[name], 0);
 const COLORS = ['#ff0000', '#00ff00', '#0000ff', '#000000', '#ffffff', '#ffcc00', '#f0f', '#336699'];
 const WORDS = ['Hello', 'W', 'Ab\nCd', 'a b c', 'Wide  words', '1234567890', ' ', 'WWWWWWWWWWWWWWWWWWWW'];
 const NAMES = ['Sky', 'Layer 9', 'Ball', 'Sym', 'x', 'A very long name for a layer or a label'];
-const PATHS = ['C:\\flush-hostile\\a.nfl', 'C:\\flush-hostile\\a.flu', 'C:\\flush-hostile\\b.png', 'C:\\flush-hostile\\c.gif', 'C:\\flush-hostile\\d.svg', 'C:\\flush-hostile\\e.swf', 'C:\\flush-hostile\\CON.nfl', 'C:\\flush-hostile\\a.fla', 'C:\\flush-hostile\\CON.fla', 'relative.nfl', 'C:\\flush-hostile\\a:b.png'];
+const PATHS = ['C:\\flush-hostile\\a.nfl', 'C:\\flush-hostile\\a.flu', 'C:\\flush-hostile\\b.png', 'C:\\flush-hostile\\c.gif', 'C:\\flush-hostile\\d.svg', 'C:\\flush-hostile\\f.dxf', 'C:\\flush-hostile\\e.swf', 'C:\\flush-hostile\\CON.nfl', 'C:\\flush-hostile\\a.fla', 'C:\\flush-hostile\\CON.fla', 'relative.nfl', 'C:\\flush-hostile\\a:b.png'];
 
 /** As ferramentas do sorteio e os pontos por chamada: o argumento hostil entra em 25 % das chamadas e o `busy`, em 5 %. */
 const HOSTILE_SHARE = 0.25;
@@ -450,6 +456,7 @@ const GENERATORS: Readonly<Record<McpToolName, Generator>> = {
   ungroup_selection: () => ({}),
   break_apart: () => ({}),
   convert_to_symbol: (d) => ({ name: `Sym ${d.int(1, 6)}`, ...(d.chance(0.5) ? { type: d.pick(['movieClip', 'button', 'graphic']) } : {}), ...(d.chance(0.3) ? { registration: d.pick(['top-left', 'center', 'bottom-right']) } : {}) }),
+  import_dxf: (d, f) => ({ ...(d.chance(0.8) ? { dxf: d.pick(DXF_TEXTS) } : { path: d.pick(PATHS) }), ...(d.chance(0.3) ? { target: d.pick(['stage', 'library']) } : {}), ...onLayer(d, f) }),
   import_svg: (d, f) => ({ ...(d.chance(0.8) ? { svg: d.pick(SVG_TEXTS) } : { path: d.pick(PATHS) }), ...(d.chance(0.3) ? { target: d.pick(['stage', 'library']) } : {}), ...onLayer(d, f) }),
   insert_layer: (d, f) => ({ ...(d.chance(0.5) ? { index: d.int(0, f.rows) } : {}), ...(d.chance(0.2) ? { type: d.pick(['layer', 'folder']) } : {}), ...(d.chance(0.5) ? { name: d.pick(NAMES) } : {}) }),
   delete_layer: (d, f) => ({ layer: layerRef(d, f), ...(d.chance(0.3) ? { confirm: true } : {}) }),

@@ -123,8 +123,8 @@ describe('close_document no fuzz', () => {
 });
 
 describe('a base da matriz e as recusas de referência', () => {
-  it('MCP_VALID_ARGS cobre as 50 ferramentas e cada chamada dá certo no começo', () => {
-    expect(MCP_TOOLS).toHaveLength(50);
+  it('MCP_VALID_ARGS cobre as 51 ferramentas e cada chamada dá certo no começo', () => {
+    expect(MCP_TOOLS).toHaveLength(51);
     expect(Object.keys(MCP_VALID_ARGS).sort()).toEqual(MCP_TOOLS.map((t) => t.name).sort());
     for (const def of MCP_TOOLS) {
       const { h, before } = harnessFor(def.name as McpToolName);

@@ -803,9 +803,12 @@ function registerIpc() {
     rememberImportDir(dirname(picked[0]!));
     return picked;
   });
-  ipcMain.handle('file:import-read', async (_e, path: string) => {
+  ipcMain.handle('file:import-read', async (_e, path: string, maxBytes?: number) => {
     try {
-      const [bytes, info] = await Promise.all([readFile(path), stat(path)]);
+      const info = await stat(path);
+      // Com teto (o .dxf), o arquivo grande demais é recusado sem ser lido.
+      if (typeof maxBytes === 'number' && info.size > maxBytes) return { ok: false as const, message: 'O arquivo passa do tamanho máximo.', tooLarge: true as const };
+      const bytes = await readFile(path);
       return { ok: true as const, bytes: new Uint8Array(bytes), modified: Math.floor(info.mtimeMs / 1000) };
     } catch (err) {
       return { ok: false as const, message: (err as Error).message };

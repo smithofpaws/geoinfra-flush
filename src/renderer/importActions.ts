@@ -1,10 +1,11 @@
-// A fiação do File > Import com o App: abre a janela de arquivo (main), lê os arquivos, decodifica pelo Chromium (importDecode.ts; o .svg não passa por ele), pergunta a
+// A fiação do File > Import com o App: abre a janela de arquivo (main), lê os arquivos, decodifica pelo Chromium (importDecode.ts; o .svg e o .dxf não passam por ele), pergunta a
 // sequência numerada e o nome repetido, roda planImport (core/importMedia.ts) e põe o resultado como um passo de Desfazer. Nenhuma regra mora aqui: o que
 // cada importação faz está e é testado no core. Precedente: stageClipboardActions.ts.
 import { useRef } from 'react';
 import type { Point } from '../core/geometry';
 import {
   classifyImportFile,
+  dxfImportedFile,
   fileNameOf,
   gifFrameDelays,
   IMPORT_CONFLICT_TEXT,
@@ -12,6 +13,7 @@ import {
   IMPORT_READ_PROBLEMS,
   IMPORT_SEQUENCE_QUESTION,
   IMPORT_UNKNOWN_ERROR,
+  importReadLimit,
   planImport,
   rgbaToLossless,
   sequenceOf,
@@ -23,6 +25,8 @@ import {
   type ImportPlan,
   type ImportState,
 } from '../core/importMedia';
+import { dxfTextFaces } from '../core/dxf/dxfPlacement';
+import { readDxfBytes } from '../core/dxf/dxfImport';
 import { dropKindOf } from '../core/fileDrop';
 import { mp3Info, soundFromMp3, soundFromWav } from '../core/soundImport';
 import { readSvgBytes } from '../core/svg/svgImport';
@@ -69,6 +73,8 @@ export interface Loaded {
   readonly bytes: Uint8Array;
   readonly modified: number;
   readonly cls: ImportClass;
+  /** O main recusou o arquivo sem lê-lo (passa do teto de bytes do formato): vira arquivo pulado, com o aviso do Import. */
+  readonly tooLarge?: true;
 }
 
 /** O aviso do original que o arquivo ou a decodificação dispararam; nada muda. */
@@ -78,9 +84,12 @@ const nowSeconds = (): number => Math.floor(Date.now() / 1000);
 const dirOf = (path: string): string => path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')));
 
 export async function load(path: string): Promise<Loaded> {
-  const r = await window.host.readImportFile(path);
-  if (!r.ok) throw new ImportFailure(IMPORT_UNKNOWN_ERROR);
   const name = fileNameOf(path);
+  const r = await window.host.readImportFile(path, importReadLimit(name));
+  if (!r.ok) {
+    if (r.tooLarge) return { name, path, bytes: new Uint8Array(0), modified: 0, cls: classifyImportFile(name, new Uint8Array(0)), tooLarge: true };
+    throw new ImportFailure(IMPORT_UNKNOWN_ERROR);
+  }
   return { name, path, bytes: r.bytes, modified: r.modified, cls: classifyImportFile(name, r.bytes) };
 }
 
@@ -194,6 +203,17 @@ export function useImport(args: Args): ImportActions {
       lines.push(...read.output);
       return read.file ?? 'skipped';
     }
+    // O .dxf também é lido pelo core; o texto mede com a face de cada trecho (a da fonte do estilo ou, se ela falta, a que a Font Mapping dá), carregadas antes da colocação. O arquivo ilegível ou grande demais é pulado.
+    if (f.cls.kind === 'dxf') {
+      if (f.tooLarge) return 'skipped';
+      const read = readDxfBytes(f.bytes);
+      await loadedFontCatalog();
+      const faces = read.ok ? dxfTextFaces(read.drawing, fontEnvironment()) : [];
+      const fonts = faces.length > 0 ? await ensureFontFaces(faces) : fontEnvironment();
+      const made = dxfImportedFile(f.name, f.path, f.modified, read, fonts);
+      lines.push(...made.output);
+      return made.file ?? 'skipped';
+    }
     return decode(f, latest.current.state.inScope, target);
   };
 
@@ -208,7 +228,7 @@ export function useImport(args: Args): ImportActions {
       // Imagem ilegível em qualquer arquivo cancela a importação inteira; formato não aceito é pulado (diferença aceita do original).
       if (loaded.some((f) => f.cls.kind === 'unreadable')) throw new ImportFailure(IMPORT_UNKNOWN_ERROR);
       let skipped = loaded.filter((f) => f.cls.kind === 'unsupported').length;
-      loaded = loaded.filter((f) => f.cls.kind === 'image' || f.cls.kind === 'sound' || f.cls.kind === 'svg');
+      loaded = loaded.filter((f) => f.cls.kind === 'image' || f.cls.kind === 'sound' || f.cls.kind === 'svg' || f.cls.kind === 'dxf');
       if (loaded.length === 0) throw new ImportFailure(IMPORT_READ_PROBLEMS);
       // Sequência numerada: só com um arquivo escolhido, no Import to Stage e fora da edição no lugar de um grupo.
       let sequence = false;
@@ -258,7 +278,7 @@ export function useImport(args: Args): ImportActions {
       }
       const f = await load(path);
       if (f.cls.kind === 'unreadable') throw new ImportFailure(IMPORT_UNKNOWN_ERROR);
-      if (f.cls.kind !== 'image' && f.cls.kind !== 'sound' && f.cls.kind !== 'svg') throw new ImportFailure(IMPORT_READ_PROBLEMS);
+      if (f.cls.kind !== 'image' && f.cls.kind !== 'sound' && f.cls.kind !== 'svg' && f.cls.kind !== 'dxf') throw new ImportFailure(IMPORT_READ_PROBLEMS);
       const lines: string[] = [];
       const d = await decodeLoaded(f, target, lines);
       latest.current.output(lines);

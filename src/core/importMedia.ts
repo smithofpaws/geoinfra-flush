@@ -1,14 +1,15 @@
 // File > Import: o que vira item da Library (nome, tamanho, compressão), onde a instância cai no palco, a sequência numerada, o GIF animado (o .svg,
-// lido pelo core sem o Chromium, entra como um grupo de Drawing Objects no palco ou como um Graphic na Library),
+// lido pelo core sem o Chromium, entra como um grupo de Drawing Objects no palco ou como um Graphic na Library; o .dxf, também lido pelo core, entra como um grupo de
+// traços e textos no palco ou como um Graphic na Library),
 // o nome repetido, o que habilita o Import to Stage e o plano inteiro de uma importação. O renderer só lê o arquivo, decodifica pelo Chromium
 // e entrega pixels; a regra é toda daqui. Como o original. Código puro e imutável: nenhuma
 // função muda o que recebe; `null` quer dizer "nada muda, sem passo de Desfazer".
 import { translation } from './affine';
 import { bitmapElement, jpegSize, nextMediaId } from './bitmap';
-import { blankKeyframe, createLayer, frameContentAt, keyframeAt, layerFrameCount, setFrameContent, type BitmapData, type BitmapItem, type Doc, type FrameElement, type MediaItem, type SoundItem, type SymbolItem, type Timeline } from './document';
+import { blankKeyframe, createLayer, frameContentAt, keyframeAt, layerFrameCount, setFrameContent, type BitmapData, type BitmapItem, type Doc, type FrameElement, type GroupElement, type MediaItem, type SoundItem, type SymbolItem, type Timeline } from './document';
 import { convertToKeyframes, extendTo, rebuild, selectionOfEntries, slotsOf, withLayers } from './frames';
 import type { Point } from './geometry';
-import { groupsOnly, placeFrameSelection } from './group';
+import { groupBounds, groupsOnly, placeFrameSelection, translateGroup } from './group';
 import { isFolder } from './layers';
 import { libraryFoldersOf, suggestedCopyName } from './library';
 import { commitStageSelection } from './multiLayer';
@@ -18,6 +19,8 @@ import type { BitmapSource } from './bitmapProperties';
 import { mp3Info, type SoundData } from './soundImport';
 import type { SoundSource } from './soundProperties';
 import { pasteOffset, pasteTargetOk, type LibraryConflictChoice } from './stageClipboard';
+import { dxfOutputLines, DXF_MAX_BYTES, mergeDxfNotes, type DxfRead } from './dxf/dxfImport';
+import { dxfGroup, dxfStageOffset, dxfTextNotes } from './dxf/dxfPlacement';
 import { libraryOf, resolveInstances } from './symbol';
 import { svgOutputLines, type SvgDrawing, type SvgRead } from './svg/svgImport';
 import { svgPlacement, symbolAllocator, type SvgPlacement } from './svg/svgPlacement';
@@ -29,10 +32,11 @@ export type ImageFormat = 'png' | 'jpeg' | 'gif' | 'bmp';
 /** o primeiro é o proposto. */
 export const IMPORT_FILTERS: readonly { readonly name: string; readonly extensions: readonly string[] }[] = [
   // O .svg entra nas duas listas de tudo, sem item próprio (a lista do Flush tem de ser subsequência da do original, que não tem SVG).
-  { name: 'All Formats', extensions: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'dib', 'svg', 'wav', 'mp3'] },
-  { name: 'All Image Formats', extensions: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'dib', 'svg'] },
+  { name: 'All Formats', extensions: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'dib', 'svg', 'dxf', 'wav', 'mp3'] },
+  { name: 'All Image Formats', extensions: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'dib', 'svg', 'dxf'] },
   { name: 'All Sound Formats', extensions: ['wav', 'mp3'] },
   { name: 'PNG File (*.png)', extensions: ['png'] },
+  { name: 'AutoCAD DXF (*.dxf)', extensions: ['dxf'] },
   { name: 'Bitmap (*.bmp,*.dib)', extensions: ['bmp', 'dib'] },
   { name: 'GIF Image (*.gif)', extensions: ['gif'] },
   { name: 'JPEG Image (*.jpg)', extensions: ['jpg', 'jpeg'] },
@@ -62,6 +66,8 @@ export type ImportClass =
   | { readonly kind: 'sound'; readonly format: 'wav' | 'mp3' }
   /** Pela extensão .svg, antes de olhar o conteúdo (o arquivo malformado é pulado com a linha do Output, não cancela a importação). */
   | { readonly kind: 'svg' }
+  /** Pela extensão .dxf, antes de olhar o conteúdo (o arquivo ilegível é pulado com o aviso, não cancela a importação). */
+  | { readonly kind: 'dxf' }
   /** Extensão fora da lista: IMPORT_READ_PROBLEMS, o arquivo é pulado. */
   | { readonly kind: 'unsupported' }
   /** Cabeçalho inválido, 0 bytes ou pixels demais: IMPORT_UNKNOWN_ERROR, cancela tudo. */
@@ -84,10 +90,11 @@ function bmpSize(b: Uint8Array): { width: number; height: number } | null {
   return { width: Math.abs(v.getInt32(18, true)), height: Math.abs(v.getInt32(22, true)) };
 }
 
-/** Pela extensão (aceita ou não; o .svg fica por aqui) e depois pelo conteúdo: assinatura PNG (IHDR), JPEG (jpegSize), GIF (tela lógica), BMP, RIFF/WAVE e MP3. */
+/** Pela extensão (aceita ou não; o .svg e o .dxf ficam por aqui) e depois pelo conteúdo: assinatura PNG (IHDR), JPEG (jpegSize), GIF (tela lógica), BMP, RIFF/WAVE e MP3. */
 export function classifyImportFile(name: string, bytes: Uint8Array): ImportClass {
   if (!ACCEPTED.has(extensionOf(name))) return { kind: 'unsupported' };
   if (extensionOf(name) === 'svg') return { kind: 'svg' };
+  if (extensionOf(name) === 'dxf') return { kind: 'dxf' };
   if (bytes.length === 0) return { kind: 'unreadable' };
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let image: { format: ImageFormat; width: number; height: number } | null = null;
@@ -260,7 +267,9 @@ export type ImportedFile =
     }
   | { readonly kind: 'sound'; readonly name: string; readonly path: string; readonly modified?: number; readonly sound: SoundData }
   /** O que a leitura do SVG deu (itens do arquivo e Graphics novos); sem item nem Graphic (SVG sem nada para desenhar), o arquivo não entra. `path` vazio = o texto do MCP. */
-  | { readonly kind: 'svg'; readonly name: string; readonly path: string; readonly modified?: number; readonly drawing: SvgDrawing };
+  | { readonly kind: 'svg'; readonly name: string; readonly path: string; readonly modified?: number; readonly drawing: SvgDrawing }
+  /** O grupo do .dxf nas coordenadas do símbolo; null = nada desenhado (o planImport o descarta, sem passo). `path` vazio = o texto do MCP. */
+  | { readonly kind: 'dxf'; readonly name: string; readonly path: string; readonly modified?: number; readonly group: GroupElement | null };
 
 /**
  * O .svg já lido (`readSvgBytes`): o arquivo e as linhas do Output (`"<nome>: …"`: erro de leitura, o que não foi lido e "Nothing to draw."). `file` null = o arquivo foi pulado
@@ -273,6 +282,21 @@ export function svgImportedFile(name: string, path: string, modified: number | u
   const drawing = placeSvgTexts(read.drawing, fonts);
   return { file: { kind: 'svg', name, path, ...(modified !== undefined ? { modified } : {}), drawing }, output: svgOutputLines(name, { ok: true, drawing }) };
 }
+
+/**
+ * O .dxf já lido (`readDxfBytes`): o arquivo e as linhas do Output (a das extensões inválidas ou "Nothing to draw."). `file` null = o arquivo foi pulado (ilegível, grande demais): o aviso
+ * do original para o arquivo que não deu para ler. Os textos são postos aqui, com o ambiente de fontes que o renderer carregou antes (as faces que `dxfTextFaces` pede); as notas da colocação (fonte
+ * que falta, texto fora do alcance) somam às da leitura antes das linhas do Output, e o arquivo cujos textos nenhum entrou conta como nada desenhado.
+ */
+export function dxfImportedFile(name: string, path: string, modified: number | undefined, read: DxfRead, fonts: FontEnvironment): { readonly file: Extract<ImportedFile, { kind: 'dxf' }> | null; readonly output: readonly string[] } {
+  if (!read.ok) return { file: null, output: [] };
+  const group = dxfGroup(read.drawing, fonts);
+  const drawing = { ...read.drawing, texts: group ? read.drawing.texts : [], notes: mergeDxfNotes([read.drawing.notes, dxfTextNotes(read.drawing, fonts)]) };
+  return { file: { kind: 'dxf', name, path, ...(modified !== undefined ? { modified } : {}), group }, output: dxfOutputLines(name, drawing) };
+}
+
+/** O teto de bytes que o main confere antes de ler o arquivo: DXF_MAX_BYTES para `.dxf`, undefined para os outros. */
+export const importReadLimit = (name: string): number | undefined => (extensionOf(name) === 'dxf' ? DXF_MAX_BYTES : undefined);
 
 export interface ImportState {
   /** O documento das ferramentas (o focado na edição no lugar, a vista na edição de símbolo), como StageClipboardState. */
@@ -346,8 +370,8 @@ function placeKeyframes(t: Timeline, layer: number, starts: readonly number[], e
  *   Library o Graphic do arquivo vem por último (o nome dele é reservado antes dos de dentro). Arquivo só com `symbol`: só a Library ganha, e o palco e a seleção ficam.
  */
 export function planImport(state: ImportState, given: readonly ImportedFile[], opts: ImportOptions): ImportPlan | null {
-  // O SVG sem item nem Graphic sai antes de tudo (só ele: nenhum passo).
-  const files = given.filter((f) => f.kind !== 'svg' || f.drawing.items.length > 0 || f.drawing.symbols.length > 0);
+  // O SVG sem item nem Graphic e o DXF sem nada desenhado saem antes de tudo (só eles: nenhum passo).
+  const files = given.filter((f) => (f.kind !== 'svg' || f.drawing.items.length > 0 || f.drawing.symbols.length > 0) && (f.kind !== 'dxf' || f.group !== null));
   if (files.length === 0) return null;
   const { view } = state;
   const stage = opts.target === 'stage';
@@ -355,12 +379,14 @@ export function planImport(state: ImportState, given: readonly ImportedFile[], o
   const dropLayer = view.timelines[0]!.layers[state.layer];
   if (stage && (opts.drop ? !dropLayer || isFolder(dropLayer) : !pasteTargetOk(view, state.layer, state.frame))) return null;
   const images = files.filter((f): f is Extract<ImportedFile, { kind: 'image' }> => f.kind === 'image');
-  const svgs = files.filter((f): f is Extract<ImportedFile, { kind: 'svg' }> => f.kind === 'svg');
-  if (stage && opts.center === null && !opts.origin && images.some((f) => f.format !== 'png')) return null;
+  const dxfs = files.filter((f): f is Extract<ImportedFile, { kind: 'dxf' }> => f.kind === 'dxf');
+  if (stage && opts.center === null && !opts.origin && (images.some((f) => f.format !== 'png') || dxfs.length > 0)) return null;
 
   const root = rootNames(view);
-  // O .svg não pergunta: o nome repetido vira "<nome> copy" (trocar um símbolo trocaria o conteúdo das instâncias dele).
-  const clashes = [...new Set(files.filter((f) => f.kind !== 'svg').map((f) => f.name).filter((n) => root.has(n.toLowerCase())))];
+  // O .svg não pergunta: o nome repetido vira "<nome> copy" (trocar um símbolo trocaria o conteúdo das instâncias dele). O .dxf pergunta só no Import to Library e só com nome de arquivo
+  // (o texto do MCP não tem nome); no palco ele não cria item.
+  const asksName = (f: ImportedFile): boolean => (f.kind === 'dxf' ? !stage && f.path !== '' : f.kind !== 'svg');
+  const clashes = [...new Set(files.filter(asksName).map((f) => f.name).filter((n) => root.has(n.toLowerCase())))];
   if (clashes.length > 0 && !opts.choice) return { kind: 'conflict', names: clashes };
   const choice = opts.choice ?? 'keep';
 
@@ -389,6 +415,20 @@ export function planImport(state: ImportState, given: readonly ImportedFile[], o
   const placements = new Map<ImportedFile, SvgPlacement>();
 
   for (const file of files) {
+    if (file.kind === 'dxf') {
+      // O .dxf só cria item no Import to Library: um Graphic com o grupo em (0, 0). Com o nome repetido e Replace, o símbolo da raiz com esse nome troca a linha do tempo (as instâncias
+      // seguem por `resolveInstances`); o dono do nome que não é símbolo, ou o Don't replace, dão "<nome> copy".
+      if (stage) continue;
+      const keyframes = [{ ...blankKeyframe(0), elements: [file.group!] }];
+      const owner = choice === 'replace' && file.path !== '' ? library.find((i) => i.folder === undefined && i.name.toLowerCase() === file.name.toLowerCase()) : undefined;
+      if (owner) {
+        const timeline = { name: owner.name, layers: [{ ...createLayer(1), keyframes }] };
+        library = library.map((i) => (i === owner ? { ...i, symbolType: 'graphic' as const, timeline, modified: opts.now } : i));
+      } else {
+        addSymbol(file.path === '' ? nextSymbolName() : alloc.name(file.name), 'graphic', keyframes);
+      }
+      continue;
+    }
     if (file.kind === 'svg') {
       // O nome do Graphic do arquivo (só no Import to Library) é reservado antes dos de dentro: o nome do arquivo, ou o próximo "Symbol N" quando não há arquivo (o texto do MCP).
       const fileName = stage ? null : file.path === '' ? nextSymbolName() : alloc.name(file.name);
@@ -450,14 +490,21 @@ export function planImport(state: ImportState, given: readonly ImportedFile[], o
     }
   }
   // Só SVG: a Library ganha o Graphic e a lista de mídias continua como estava (um `media: []` gravado não volta do arquivo).
-  let doc: Doc = { ...view, ...(files.some((f) => f.kind !== 'svg') ? { media } : {}), ...(library.length !== libraryOf(view).length ? { library } : {}) };
+  const libraryChanged = library.length !== libraryOf(view).length || library.some((item, i) => item !== libraryOf(view)[i]);
+  let doc: Doc = { ...view, ...(files.some((f) => f.kind !== 'svg' && f.kind !== 'dxf') ? { media } : {}), ...(libraryChanged ? { library } : {}) };
   if (!stage) return { kind: 'step', action: 'import.library', doc: resolveInstances(doc), selection: state.selection, frame: null };
 
   // ---- O palco ----
   const itemOf = (id: string): BitmapItem => media.find((m) => m.id === id) as BitmapItem;
   // Os grupos dos arquivos .svg (o de um arquivo só com `symbol` não existe): sem imagem e sem grupo, só a Library muda e o palco e a seleção ficam (como o som).
-  const groups = svgs.flatMap((f) => {
-    const group = placements.get(f)!.group;
+  const groups = files.flatMap((f): GroupElement[] => {
+    if (f.kind === 'dxf') {
+      // O centro da caixa do conteúdo vai ao centro da vista, sem a esquerda e o topo abaixo de 0; sem documento (origin) o canto de cima à esquerda fica em (0, 0).
+      const box = groupBounds(f.group!)!;
+      const [dx, dy] = opts.origin ? [-Math.round(box.minX * 20) / 20, -Math.round(box.minY * 20) / 20] : dxfStageOffset(box, opts.center!);
+      return [translateGroup(f.group!, dx, dy)];
+    }
+    const group = f.kind === 'svg' ? placements.get(f)!.group : null;
     return group ? [group] : [];
   });
   if (images.length === 0 && groups.length === 0) return { kind: 'step', action: 'import.stage', doc: resolveInstances(doc), selection: state.selection, frame: null };

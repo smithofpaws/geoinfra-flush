@@ -6,10 +6,10 @@ import { MCP_TIMELINE_TOOLS } from './timelineTools';
 const def = (name: string) => MCP_EDIT_TOOLS.find((t) => t.name === name)!;
 
 describe('catálogo de edição', () => {
-  it('as 19 de edição (import_svg), fechadas, com annotations; MCP_TOOLS = leitura + edição + Timeline', () => {
+  it('as 20 de edição (import_svg, import_dxf), fechadas, com annotations; MCP_TOOLS = leitura + edição + Timeline', () => {
     expect(MCP_EDIT_TOOLS.map((t) => t.name)).toEqual([
       'draw_rectangle', 'draw_oval', 'draw_line', 'draw_path', 'add_text', 'select_objects', 'select_rect', 'select_all', 'deselect',
-      'set_fill', 'set_stroke', 'move_selection', 'transform_selection', 'delete_selection', 'group_selection', 'ungroup_selection', 'break_apart', 'convert_to_symbol', 'import_svg',
+      'set_fill', 'set_stroke', 'move_selection', 'transform_selection', 'delete_selection', 'group_selection', 'ungroup_selection', 'break_apart', 'convert_to_symbol', 'import_svg', 'import_dxf',
     ]);
     for (const t of MCP_EDIT_TOOLS) {
       expect(t.description.length).toBeGreaterThan(20);
@@ -21,11 +21,11 @@ describe('catálogo de edição', () => {
       for (const key of t.inputSchema.required ?? []) expect(t.inputSchema.properties[key]).toBeDefined();
     }
     for (const name of ['select_objects', 'select_rect', 'select_all', 'deselect']) expect(def(name).annotations).toEqual({ readOnlyHint: false, idempotentHint: true });
-    for (const name of ['draw_rectangle', 'draw_oval', 'draw_line', 'draw_path', 'add_text', 'move_selection', 'transform_selection', 'group_selection', 'ungroup_selection', 'convert_to_symbol', 'import_svg'])
+    for (const name of ['draw_rectangle', 'draw_oval', 'draw_line', 'draw_path', 'add_text', 'move_selection', 'transform_selection', 'group_selection', 'ungroup_selection', 'convert_to_symbol', 'import_svg', 'import_dxf'])
       expect(def(name).annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
     for (const name of ['set_fill', 'set_stroke', 'delete_selection', 'break_apart']) expect(def(name).annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
-    expect(MCP_TOOLS.slice(0, 43)).toEqual([...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS]);
-    expect(new Set(MCP_TOOLS.map((t) => t.name)).size).toBe(50);
+    expect(MCP_TOOLS.slice(0, 44)).toEqual([...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS]);
+    expect(new Set(MCP_TOOLS.map((t) => t.name)).size).toBe(51);
     expect(isEditTool('draw_path')).toBe(true);
     expect(isEditTool('get_selection')).toBe(false);
     expect(MCP_INSTRUCTIONS).toContain('one Undo step');

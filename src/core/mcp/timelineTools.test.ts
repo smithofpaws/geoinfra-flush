@@ -30,8 +30,8 @@ describe('catálogo da Timeline', () => {
     expect(def('play').inputSchema.properties).toEqual({});
     expect(def('stop').inputSchema.properties).toEqual({});
     for (const t of MCP_TIMELINE_TOOLS.filter((x) => x.name !== 'play' && x.name !== 'stop')) expect(t.inputSchema.properties.document).toBeDefined();
-    expect(MCP_TOOLS.slice(0, 43)).toEqual([...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS]);
-    expect(MCP_TOOLS).toHaveLength(50);
+    expect(MCP_TOOLS.slice(0, 44)).toEqual([...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS]);
+    expect(MCP_TOOLS).toHaveLength(51);
     expect(isTimelineTool('create_tween')).toBe(true);
     expect(isTimelineTool('draw_path')).toBe(false);
     expect(MCP_INSTRUCTIONS).toContain('Timeline tools');

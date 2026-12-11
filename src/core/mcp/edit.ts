@@ -26,11 +26,13 @@ import { FACTORY_CONVERT_DEFAULTS, convertEnabled, convertToSymbol, nameTakenTex
 import { libraryOf } from '../symbol';
 import { applyTextProps, textTarget } from '../text/textFlow';
 import type { FontEnvironment } from '../text/fonts';
+import type { DxfRead } from '../dxf/dxfImport';
 import type { SvgRead } from '../svg/svgImport';
 import type { TextToolAttributes } from '../text/textTool';
 import { parseTransformField, targetValues, transformEditText, transformPanelEdit, transformPanelView, type TransformField } from '../transformPanel';
 import { fillChange, readPoint, strokeChanges } from './args';
 import { addText, drawLine, drawOval, drawPath, drawRectangle, type DrawTarget } from './draw';
+import { importDxfTool } from './importDxf';
 import { importSvgTool } from './importSvg';
 import { MCP_EDIT_TOOLS, isEditTool } from './editTools';
 import type { McpToolResult } from './protocol';
@@ -64,6 +66,15 @@ export interface McpSvgRead {
   readonly read: SvgRead;
 }
 
+/** O arquivo de `path` do import_dxf: o mesmo formato do import_svg (os bytes, ou por que não deu). */
+export type McpImportFile = McpSvgFile;
+
+/** O DXF do import_dxf já lido pelo renderer antes da chamada (precisa das faces dos textos carregadas antes de colocá-los): `source` é o texto de `dxf` ou os bytes de `path`. Uma leitura só por chamada. */
+export interface McpDxfRead {
+  readonly source: string | Uint8Array;
+  readonly read: DxfRead;
+}
+
 export const notFrontText = (id: number): string => `Document ${id} is not the front document; ${APP_NAME} edits only the front document.`;
 
 /** Tudo o que não está no editor e a regra precisa: o estado do programa de agora (o App monta a cada chamada). */
@@ -82,6 +93,10 @@ export interface McpEditEnv {
   readonly svgFile?: McpSvgFile;
   /** A leitura do SVG que o renderer já fez para carregar as fontes (ausente nas outras ferramentas e nos testes sem renderer). */
   readonly svgRead?: McpSvgRead;
+  /** O arquivo do `path` do import_dxf, lido pelo renderer antes da chamada (ausente nas outras ferramentas). */
+  readonly dxfFile?: McpImportFile;
+  /** A leitura do DXF que o renderer já fez para carregar as fontes (ausente nas outras ferramentas e nos testes sem renderer). */
+  readonly dxfRead?: McpDxfRead;
 }
 
 /** O resultado de uma ferramenta de edição sobre o documento da frente, para o App aplicar. Imutável. */
@@ -360,6 +375,8 @@ export function runEditTool(world: McpWorld, env: McpEditEnv, name: string, args
       return addText(view, at, env, args);
     case 'import_svg':
       return importSvgTool(editor, view, at, env, args);
+    case 'import_dxf':
+      return importDxfTool(editor, view, at, env, args);
     case 'select_objects':
       return selectObjects(view, sel, frame, args);
     case 'select_rect':
@@ -408,7 +425,7 @@ export function editResult(edit: McpOutcome<McpEdit>, after: McpWorld): McpToolR
     action: edit.value.action ? STEP_ACTIONS[edit.value.action] : null,
     objects: edit.value.created,
     selection,
-    // O import_svg traz o símbolo novo (Import to Library) e as linhas do Output.
+    // O import_svg e o import_dxf trazem o símbolo novo (Import to Library) e as linhas do Output.
     ...(edit.value.action === 'import.library' && edit.value.symbolId ? { symbolId: edit.value.symbolId } : {}),
     ...(edit.value.output && edit.value.output.length > 0 ? { notes: edit.value.output } : {}),
   };

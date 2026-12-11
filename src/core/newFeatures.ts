@@ -21,6 +21,21 @@ export const NEW_FEATURES_TITLE = 'New Features';
 /** Da mais nova para a mais velha; a do package.json é obrigatória (teste): subir a versão sem escrever a entrada quebra o npm test. */
 export const RELEASE_NOTES: readonly ReleaseNotes[] = [
   {
+    version: '0.13.0',
+    notes: [
+      {
+        text: 'File > Import > Import to Stage and Import to Library open AutoCAD DXF (*.dxf) drawings, and a DXF file can be dropped on the window: lines, arcs, circles and polylines become thin strokes in one group on the current layer (a Graphic in the Library), with the colors of the drawing, scaled to fit the frame of its extents.',
+      },
+      {
+        text: 'DXF files saved by current programs (AutoCAD 2000 to 2018, LibreCAD, QCAD) also open: polylines with arcs and width, ellipses, splines, solid hatches and solid fills, true colors and transparency. What is not read is listed in the Output panel, one line per type.',
+      },
+      {
+        text: 'The TEXT and MTEXT of a DXF drawing become Static text fields, with the font of its style (or the Font Mapping choice), height, alignment, rotation, width factor, slant, line breaks and the MTEXT format codes.',
+      },
+      { text: 'The page of the published repository opens with the Flush banner, the line that says what Flush does and a screenshot.' },
+    ],
+  },
+  {
     version: '0.12.0',
     notes: [
       {

@@ -10,9 +10,9 @@ export type McpEditToolName =
   | 'draw_rectangle' | 'draw_oval' | 'draw_line' | 'draw_path' | 'add_text'
   | 'select_objects' | 'select_rect' | 'select_all' | 'deselect'
   | 'set_fill' | 'set_stroke' | 'move_selection' | 'transform_selection' | 'delete_selection'
-  | 'group_selection' | 'ungroup_selection' | 'break_apart' | 'convert_to_symbol' | 'import_svg';
+  | 'group_selection' | 'ungroup_selection' | 'break_apart' | 'convert_to_symbol' | 'import_svg' | 'import_dxf';
 
-/** As 49 ferramentas (import_svg; export_html), a união das quatro famílias (as tabelas que querem uma entrada por ferramenta usam `Record<McpToolName, …>`). */
+/** As 51 ferramentas (import_svg e import_dxf; export_html), a união das quatro famílias (as tabelas que querem uma entrada por ferramenta usam `Record<McpToolName, …>`). */
 export type McpToolName = McpReadToolName | McpEditToolName | McpTimelineToolName | McpFileToolName;
 
 const DOCUMENT: JsonSchemaProperty = { type: 'integer', description: 'Document id from list_documents. Only the front document can be edited. Default: the front document.' };
@@ -93,7 +93,10 @@ const ANGLE_END: JsonSchemaProperty = {
 /** O maior texto SVG do import_svg, em caracteres (o corpo HTTP já para em 4 MiB). Limite do MCP, não como o original. */
 export const MCP_SVG_TEXT_LIMIT = 4_000_000;
 
-/** As 19, nesta ordem. */
+/** O maior texto DXF do import_dxf, em caracteres (o corpo HTTP já para em 4 MiB). Limite do MCP. */
+export const MCP_DXF_TEXT_LIMIT = 4_000_000;
+
+/** As 20, nesta ordem. */
 export const MCP_EDIT_TOOLS: readonly McpToolDefinition[] = [
   tool(
     'draw_rectangle',
@@ -252,6 +255,19 @@ export const MCP_EDIT_TOOLS: readonly McpToolDefinition[] = [
       svg: { type: 'string', maxLength: MCP_SVG_TEXT_LIMIT, description: `The SVG text, up to ${MCP_SVG_TEXT_LIMIT} characters. Not together with path.` },
       path: { type: 'string', description: 'Absolute path of an .svg file. Not together with svg.' },
       target: { type: 'string', enum: ['stage', 'library'], description: 'Import to Stage (the group goes on top of the current frame, selected) or Import to Library (a Graphic). Default: stage.' },
+      layer: LAYER,
+    },
+  ),
+  tool(
+    'import_dxf',
+    'Import a DXF',
+    'Imports a DXF text file like File > Import > Import to Stage (target "stage", the default) or Import to Library (target "library"). LINE, CIRCLE, ARC, POLYLINE (with bulges and widths), LWPOLYLINE, ELLIPSE, SPLINE, solid HATCH, SOLID, TEXT, MTEXT and INSERT of undefined blocks are read; the drawing is scaled so its larger side is 288 px and becomes one group of strokes and fills (colors from the AutoCAD color index or the true color) and static text fields. TEXT and MTEXT become Static text fields in the font of their text style, with the height, alignment, rotation, width factor, oblique angle and mirroring of the entity and, for MTEXT, its line breaks, box width, attachment point and format codes; a font that is not installed (a .shx file, for example) is drawn with the Font Mapping and listed in notes. On the Library the group goes into a Graphic named after the file (a repeated name becomes "<name> copy"). Anything else is skipped and listed in notes, as the Output panel does. Give the DXF text in dxf, or the absolute path of a .dxf file in path. One Undo step (Import or Import to Library).',
+    DRAWS,
+    {
+      document: DOCUMENT,
+      dxf: { type: 'string', maxLength: MCP_DXF_TEXT_LIMIT, description: `The DXF text, up to ${MCP_DXF_TEXT_LIMIT} characters. Not together with path.` },
+      path: { type: 'string', description: 'Absolute path of a .dxf file. Not together with dxf.' },
+      target: { type: 'string', enum: ['stage', 'library'], description: 'Import to Stage (the group goes at the center of the stage, selected) or Import to Library (a Graphic). Default: stage.' },
       layer: LAYER,
     },
   ),

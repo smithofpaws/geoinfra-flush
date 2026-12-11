@@ -24,10 +24,11 @@ import { TEXT_TOOL_FACTORY, type TextToolAttributes } from '../text/textTool';
 import type { FontEnvironment } from '../text/fonts';
 import { keepTweenSymbols } from '../tweenFrames';
 import { planCapture } from './capture';
-import { MCP_BUSY_TEXT, editResult, runEditTool, type McpBusy, type McpEdit, type McpSvgFile, type McpSvgRead } from './edit';
+import { MCP_BUSY_TEXT, editResult, runEditTool, type McpBusy, type McpEdit, type McpDxfRead, type McpImportFile, type McpSvgFile, type McpSvgRead } from './edit';
 import { isEditTool } from './editTools';
 import { fileDoneResult, runFileTool, type McpFileEnv } from './files';
 import { isFileTool } from './fileTools';
+import { dxfPathProblem } from './importDxf';
 import { svgPathProblem } from './importSvg';
 import type { McpToolResult } from './protocol';
 import { outcomeResult, runReadTool } from './read';
@@ -54,6 +55,10 @@ export interface McpHarnessOptions {
   readonly svgFiles?: Readonly<Record<string, Uint8Array>>;
   /** A leitura do SVG que o renderer faz antes da chamada (McpEditEnv.svgRead), passada a toda chamada de import_svg. Nenhuma. */
   readonly svgRead?: McpSvgRead;
+  /** Os arquivos .dxf que o import_dxf pode ler, por caminho (como svgFiles). Nenhum. */
+  readonly dxfFiles?: Readonly<Record<string, Uint8Array>>;
+  /** A leitura do DXF que o renderer faz antes da chamada (McpEditEnv.dxfRead), passada a toda chamada de import_dxf. Nenhuma. */
+  readonly dxfRead?: McpDxfRead;
   /** Congela fundo cada estado do editor antes de cada chamada (os Uint8Array ficam): mutação vira TypeError (invariante 1). Padrão true. */
   readonly freeze?: boolean;
 }
@@ -103,6 +108,7 @@ export function createMcpHarness(start: DocumentEditorState, opts: McpHarnessOpt
   const now = opts.now ?? 1000;
   const platform = opts.platform ?? 'win32';
   const svgFiles = opts.svgFiles ?? {};
+  const dxfFiles = opts.dxfFiles ?? {};
   const freeze = opts.freeze ?? true;
 
   let editor = start;
@@ -177,7 +183,8 @@ export function createMcpHarness(start: DocumentEditorState, opts: McpHarnessOpt
   function callEdit(name: string, args: Readonly<Record<string, unknown>>, busy: McpBusy | null): McpHarnessCall {
     // mcpActions.callEditTool: o arquivo do import_svg é conferido e lido antes da chamada.
     const svgFile: McpSvgFile | undefined = name === 'import_svg' && typeof args.path === 'string' ? (svgPathProblem(args.path, platform) ?? (svgFiles[args.path] ? { path: args.path, bytes: svgFiles[args.path]! } : { path: args.path, failure: 'unreadable' as const })) : undefined;
-    const out = runEditTool(world(), { toolbar, objectDrawing, textAttrs, fonts, contactSensitive, now, busy, ...(svgFile ? { svgFile } : {}), ...(opts.svgRead && name === 'import_svg' ? { svgRead: opts.svgRead } : {}) }, name, args) as McpOutcome<McpEdit>;
+    const dxfFile: McpImportFile | undefined = name === 'import_dxf' && typeof args.path === 'string' ? (dxfPathProblem(args.path, platform) ?? (dxfFiles[args.path] ? { path: args.path, bytes: dxfFiles[args.path]! } : { path: args.path, failure: 'unreadable' as const })) : undefined;
+    const out = runEditTool(world(), { toolbar, objectDrawing, textAttrs, fonts, contactSensitive, now, busy, ...(svgFile ? { svgFile } : {}), ...(opts.svgRead && name === 'import_svg' ? { svgRead: opts.svgRead } : {}), ...(dxfFile ? { dxfFile } : {}), ...(opts.dxfRead && name === 'import_dxf' ? { dxfRead: opts.dxfRead } : {}) }, name, args) as McpOutcome<McpEdit>;
     let step: StepAction | null = null;
     let recorded: DocumentEditorState | null = null;
     if (out.ok) {

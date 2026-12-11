@@ -48,8 +48,11 @@ export interface HostApi {
    */
   /** 'Import Bitmap' e 'Import Sound' são o Update e o Import... das janelas de propriedades: um arquivo só, com os tipos da mídia (MEDIA_SOURCE_FILTERS). */
   showImportDialog(title: 'Import' | 'Import to Library' | 'Import Bitmap' | 'Import Sound'): Promise<string[] | null>;
-  /** Os bytes e a data de modificação (segundos desde 1970) de um arquivo a importar. Nunca rejeita. */
-  readImportFile(path: string): Promise<{ ok: true; bytes: Uint8Array; modified: number } | { ok: false; message: string }>;
+  /**
+   * Os bytes e a data de modificação (segundos desde 1970) de um arquivo a importar. Nunca rejeita. Com `maxBytes`, o `stat` vem antes e o arquivo maior que o teto é recusado sem ser
+   * lido (`tooLarge: true`); sem ele, como sempre.
+   */
+  readImportFile(path: string, maxBytes?: number): Promise<{ ok: true; bytes: Uint8Array; modified: number } | { ok: false; message: string; tooLarge?: true }>;
   /** Os nomes dos arquivos (sem subpastas) de uma pasta, para a sequência numerada; [] se não lê. Nunca rejeita. */
   listDirectory(dir: string): Promise<string[]>;
   /** O caminho de cada arquivo solto (webUtils.getPathForFile; '' para um File que não veio do disco). */

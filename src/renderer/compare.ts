@@ -3,7 +3,9 @@
 import { ensureBitmaps } from './bitmapCache';
 import { colorEffectSceneOf } from '../core/colorEffectScenario';
 import { filterSceneOf } from '../core/filterScenario';
-import { drawOnLayer, type Doc } from '../core/document';
+import { createDocument, drawOnLayer, type Doc } from '../core/document';
+import { dxfImportedFile, planImport } from '../core/importMedia';
+import { readDxfBytes } from '../core/dxf/dxfImport';
 import { convertToKeyframes, selectionOfEntries } from '../core/frames';
 import { tweenSceneOf, type TweenScene } from '../core/shapeTweenScenario';
 import { hintSceneOf, hintsFromJson } from '../core/shapeHintScenario';
@@ -124,6 +126,10 @@ export interface CompareInput {
    * O palco de um .fla com Library, instâncias e bitmaps (bytes em base64) desenhado pelo caminho do palco (drawFrame com a Library, depois de decodificar
    * as mídias): `frame` a partir de 0 (ausente = o quadro de abertura). O Export Image não desenha bitmap, por isso o palco tem a sua entrada.
    */
+  /**
+   * Um DXF (bytes em base64) importado como o Import to Stage (grupo no centro do palco de 550 x 400, fundo branco) e desenhado como o palco: `fonts` são as faces dos textos (como as do flaStage).
+   */
+  dxfStage?: { dxf: string; name: string; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] } };
   flaStage?: { fla: string; name: string; /** o nome da tela a escolher antes de desenhar (o palco dela: as mães esmaecidas e a tela no deslocamento dela). */ screen?: string; asExport?: boolean; size?: readonly [number, number]; frame?: number; zoom?: number; crop?: readonly [number, number, number, number]; dotPhase?: readonly [number, number]; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] };
     /** A cena (índice em doc.timelines; ausente = 0). */
     scene?: number;
@@ -304,6 +310,30 @@ function gifFrameImage(g: NonNullable<CompareInput['gifScene']>): ImageData {
   return new ImageData(new Uint8ClampedArray(image.data), image.width, image.height);
 }
 
+/** O DXF lido e posto no palco como o Import to Stage (o centro do palco do documento padrão) e o quadro desenhado como o palco, sem seleção. */
+function dxfStageImage(f: NonNullable<CompareInput['dxfStage']>): ImageData {
+  if (f.fonts) {
+    const parsed = new Map<string, FontFile>();
+    for (const file of f.fonts.files) {
+      const font = parseFontFile(Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0)), file.index, file.file);
+      if (font) parsed.set(faceKey(file), font);
+    }
+    installFonts(f.fonts.catalog, parsed);
+  }
+  const read = readDxfBytes(Uint8Array.from(atob(f.dxf), (c) => c.charCodeAt(0)));
+  const doc = createDocument(f.name);
+  // O arquivo que o original recusa não põe nada: o palco fica como estava.
+  const imported = read.ok ? dxfImportedFile(f.name, '', undefined, read, fontEnvironment()) : null;
+  const plan = imported?.file && planImport({ view: doc, selection: null, layer: 0, frame: 0, inScope: false }, [imported.file], { target: 'stage', center: [275.45, 199.95], sequence: false, now: 0, fps: doc.frameRate, choice: 'keep' });
+  const shown = plan && plan.kind === 'step' ? plan.doc : doc;
+  const canvas = Object.assign(document.createElement('canvas'), { width: doc.width, height: doc.height });
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  ctx.fillStyle = doc.backgroundColor;
+  ctx.fillRect(0, 0, doc.width, doc.height);
+  withTextAuthoring(() => drawFrame(ctx, shown.timelines[0]!, 0, 1, shown.library), undefined, false);
+  return ctx.getImageData(0, 0, doc.width, doc.height);
+}
+
 /** Os arquivos grandes que o main manda uma vez só (`fla` = '@<i>' cita o i-ésimo). */
 let sharedFiles: readonly string[] = [];
 const flaBase64 = (fla: string): string => (fla.startsWith('@') ? (sharedFiles[Number(fla.slice(1))] ?? '') : fla);
@@ -406,6 +436,7 @@ async function exportedImage(input: CompareInput): Promise<ImageData> {
   if (input.flaGif) return flaGifImage(input.flaGif);
   if (input.flaVideo) return flaVideoImage(input.flaVideo);
   if (input.flaStage) return flaStageImage(input.flaStage);
+  if (input.dxfStage) return dxfStageImage(input.dxfStage);
   if (input.gifScene) return gifFrameImage(input.gifScene);
   if (input.ours) return rawOf(await loadImage(input.ours));
   const e = input.exportScene!;
@@ -461,7 +492,7 @@ async function compareOne(input: CompareInput): Promise<CompareResult> {
   // O Export Image; um tamanho diferente do do original conta como tudo diferente.
   let oursRaw: ImageData | null = null;
   let ourSize: [number, number] | undefined;
-  if (input.exportScene || input.ours || input.gifScene || input.flaScene || input.flaStage || input.flaGif || input.flaVideo) {
+  if (input.exportScene || input.ours || input.gifScene || input.flaScene || input.flaStage || input.dxfStage || input.flaGif || input.flaVideo) {
     oursRaw = await exportedImage(input);
     if (oursRaw.width !== width || oursRaw.height !== height) ourSize = [oursRaw.width, oursRaw.height];
     else {

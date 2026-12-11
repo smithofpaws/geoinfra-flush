@@ -39,9 +39,9 @@ export const SVG_GENERIC_FAMILIES: Readonly<Record<string, readonly string[]>> =
 const DEVICE_OF: Readonly<Record<string, string>> = { serif: '_serif', 'ui-serif': '_serif', monospace: '_typewriter', 'ui-monospace': '_typewriter' };
 
 /** O catálogo indexado uma vez pelo nome (minúsculo) de cada família que a face tem (ID 1, 16 e os locais): achar uma família é O(1). */
-type FontIndex = ReadonlyMap<string, readonly FontFaceInfo[]>;
+export type FontIndex = ReadonlyMap<string, readonly FontFaceInfo[]>;
 
-function indexCatalog(catalog: readonly FontFaceInfo[]): FontIndex {
+export function indexCatalog(catalog: readonly FontFaceInfo[]): FontIndex {
   const index = new Map<string, FontFaceInfo[]>();
   for (const face of catalog) {
     const seen = new Set<string>();
@@ -80,7 +80,7 @@ function pickFace(faces: readonly FontFaceInfo[], name: string, bold: boolean, i
   return [...pool].sort((a, b) => score(b) - score(a))[0]!;
 }
 
-function runFontIn(index: FontIndex, families: readonly SvgFontFamily[], bold: boolean, italic: boolean): SvgRunFont {
+export function runFontIn(index: FontIndex, families: readonly SvgFontFamily[], bold: boolean, italic: boolean): SvgRunFont {
   for (const family of families) {
     const names = family.generic ? (Object.hasOwn(SVG_GENERIC_FAMILIES, family.name) ? SVG_GENERIC_FAMILIES[family.name]! : []) : [family.name];
     for (const name of names) {

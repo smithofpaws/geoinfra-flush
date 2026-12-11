@@ -57,9 +57,13 @@ export interface FakeFontOptions {
   readonly kerning?: Readonly<Record<string, number>>; // "A,B" → unidades
   readonly ascender?: number;
   readonly vdmx?: { readonly yMax: number; readonly yMin: number } | null;
+  /** O contorno de cada letra dada (por código) é o retângulo [minX, minY, maxX, maxY] (y para cima); a letra ganha o avanço 600 se `advances` não o diz. As medidas de maiúscula (`A`), de x e de descendente (`p`). */
+  readonly boxes?: Readonly<Record<number, readonly [number, number, number, number]>>;
 }
 export function fakeFont(opts: FakeFontOptions = {}): FontFile {
   const advances: Record<number, number> = { 32: 300, 42: 400, 65: 600, 66: 500, 87: 1000, ...opts.advances };
+  for (const code of Object.keys(opts.boxes ?? {})) advances[Number(code)] ??= 600;
+  const boxes = opts.boxes ?? {};
   return {
     info: { file: 'fake.ttf', index: 0, family: 'Fake', style: 'Regular', postScript: 'Fake', fullName: 'Fake', bold: false, italic: false, outlines: 'truetype' },
     metrics: { unitsPerEm: 1000, ascender: opts.ascender ?? 800, descender: -200, lineGap: 0, underlinePosition: -100, underlineThickness: 50 },
@@ -67,7 +71,12 @@ export function fakeFont(opts: FakeFontOptions = {}): FontFile {
     advanceOf: (glyph) => (glyph === 0 ? 500 : advances[glyph] ?? 0),
     kerningOf: (l, r) => opts.kerning?.[`${String.fromCharCode(l)},${String.fromCharCode(r)}`] ?? 0,
     // O contorno de toda letra é o retângulo do avanço por 700 de altura (y para cima).
-    outlineOf: (glyph) => (glyph === 0 ? [] : [['M', 0, 0], ['L', 0, 700], ['L', advances[glyph] ?? 500, 700], ['L', advances[glyph] ?? 500, 0]]),
+    outlineOf: (glyph) => {
+      if (glyph === 0) return [];
+      const box = boxes[glyph];
+      if (box) return [['M', box[0], box[1]], ['L', box[0], box[3]], ['L', box[2], box[3]], ['L', box[2], box[1]]];
+      return [['M', 0, 0], ['L', 0, 700], ['L', advances[glyph] ?? 500, 700], ['L', advances[glyph] ?? 500, 0]];
+    },
     vdmxAt: () => opts.vdmx ?? null,
     copyright: '',
     kerningPairs: () => [],

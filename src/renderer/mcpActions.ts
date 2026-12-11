@@ -6,8 +6,11 @@ import { bytesToBase64 } from '../core/base64';
 import type { OpenDocuments } from '../core/openDocuments';
 import type { ExtraPrefs } from '../core/extraOptions';
 import { planCapture } from '../core/mcp/capture';
-import { editResult, type McpEdit, type McpSvgFile, type McpSvgRead } from '../core/mcp/edit';
+import { editResult, type McpEdit, type McpDxfRead, type McpEditEnv, type McpImportFile, type McpSvgFile, type McpSvgRead } from '../core/mcp/edit';
+import { dxfPathProblem } from '../core/mcp/importDxf';
 import { svgPathProblem } from '../core/mcp/importSvg';
+import { DXF_MAX_BYTES, readDxf, readDxfBytes } from '../core/dxf/dxfImport';
+import { dxfTextFaces } from '../core/dxf/dxfPlacement';
 import { MCP_EDIT_TOOLS, isEditTool } from '../core/mcp/editTools';
 import { timelineResult, type McpTimelineEdit } from '../core/mcp/timeline';
 import { MCP_TIMELINE_TOOLS, isTimelineTool } from '../core/mcp/timelineTools';
@@ -30,11 +33,14 @@ import { svgTextFaces } from '../core/svg/svgTextPlacement';
 import { ensureFontFaces, ensureRunFont, fontEnvironment, loadedFontCatalog } from './fontCache';
 import { APP_NAME } from '../core/packaging';
 
+/** O que o renderer lê antes da chamada de edição (arquivos e leituras de SVG e DXF), para o env da ferramenta. */
+export type McpPreRead = Pick<McpEditEnv, 'svgFile' | 'svgRead' | 'dxfFile' | 'dxfRead'>;
+
 export interface McpActionsDeps {
   /** O McpWorld de agora: documentTabs + parked(id).editor + a foto estável do da frente. */
   world(): McpWorld;
   /** O App roda runEditTool com o estado e o McpEditEnv de agora e, se ok, aplica (applyMcpEdit). null = não é de edição. */
-  edit(name: string, args: Readonly<Record<string, unknown>>, svgFile?: McpSvgFile, svgRead?: McpSvgRead): McpOutcome<McpEdit> | null;
+  edit(name: string, args: Readonly<Record<string, unknown>>, pre?: McpPreRead): McpOutcome<McpEdit> | null;
   /** Os atributos de add_text com a barra de agora, para carregar a fonte antes (ensureRunFont). */
   textAttrs(args: Readonly<Record<string, unknown>>): McpOutcome<TextToolAttributes>;
   /** O App roda runTimelineTool com o estado de agora e, se ok, aplica ('state' e 'document', applyMcpTimeline). null = não é da Timeline. */
@@ -171,9 +177,31 @@ async function callEditTool(deps: { readonly current: McpActionsDeps }, name: st
       svgRead = { source, read };
     }
   }
+  // O mesmo para o import_dxf: o caminho é conferido e lido (com o teto de tamanho), o DXF é lido uma vez e as faces dos textos são carregadas antes do plano.
+  let dxfFile: McpImportFile | undefined;
+  if (name === 'import_dxf' && typeof args.path === 'string') {
+    const path = args.path;
+    dxfFile = dxfPathProblem(path, window.host.platform) ?? undefined;
+    if (!dxfFile) {
+      const read = await window.host.readImportFile(path, DXF_MAX_BYTES);
+      dxfFile = read.ok ? { path, bytes: read.bytes } : { path, failure: 'unreadable', message: read.message };
+    }
+  }
+  let dxfRead: McpDxfRead | undefined;
+  if (name === 'import_dxf' && (args.dxf === undefined) !== (args.path === undefined)) {
+    const source = typeof args.dxf === 'string' ? args.dxf : dxfFile && 'bytes' in dxfFile ? dxfFile.bytes : undefined;
+    if (source !== undefined) {
+      const read = typeof source === 'string' ? readDxf(source) : readDxfBytes(source);
+      await loadedFontCatalog();
+      const faces = read.ok ? dxfTextFaces(read.drawing, fontEnvironment()) : [];
+      if (faces.length > 0) await ensureFontFaces(faces);
+      dxfRead = { source, read };
+    }
+  }
+  const pre: McpPreRead = { ...(svgFile ? { svgFile } : {}), ...(svgRead ? { svgRead } : {}), ...(dxfFile ? { dxfFile } : {}), ...(dxfRead ? { dxfRead } : {}) };
   let out: McpOutcome<McpEdit> | null = null;
   flushSync(() => {
-    out = deps.current.edit(name, args, svgFile, svgRead);
+    out = deps.current.edit(name, args, pre);
   });
   const done = out as McpOutcome<McpEdit> | null;
   return done === null ? errorResult(`Unknown tool: ${name}`) : editResult(done, deps.current.world());

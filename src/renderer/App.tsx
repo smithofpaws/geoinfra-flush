@@ -326,11 +326,11 @@ import { recoveryDialogStep, recoveryRows, type RecoveryAnswer, type RecoveryDia
 import { useAutoRecovery } from './autoRecoveryActions';
 import { RecoveryDialog } from './components/RecoveryDialog';
 import { PreferencesDialog } from './components/PreferencesDialog';
-import { buildMcpWorld, useMcpActions, useMcpFrontSnapshot } from './mcpActions';
+import { buildMcpWorld, useMcpActions, useMcpFrontSnapshot, type McpPreRead } from './mcpActions';
 import { installAcervoProbe, type AcervoProbeDeps } from './acervoProbe';
 import { installHtmlCanvasProbe } from './htmlCanvasProbe';
 import { addTextAttrs } from '../core/mcp/draw';
-import { runEditTool, type McpBusy, type McpEdit, type McpSvgFile, type McpSvgRead } from '../core/mcp/edit';
+import { runEditTool, type McpBusy, type McpEdit } from '../core/mcp/edit';
 import { runTimelineTool, type McpTimelineEdit } from '../core/mcp/timeline';
 import type { McpOutcome } from '../core/mcp/world';
 import { useTimelineView } from './timelineViewActions';
@@ -1915,12 +1915,12 @@ export function App() {
   /** O que impede o MCP de mexer agora, como a interface impede o gesto (janela aberta, arraste do mouse, texto em edição, reprodução). */
   const mcpBusyNow = (): McpBusy | null => (modalOpen ? 'modal' : mcpFront.dragging() || transformDragging.current ? 'drag' : textEdit ? 'textEdit' : playback.isPlaying() ? 'playing' : null);
   /** Uma ferramenta de edição do MCP com o estado de agora (o App é quem sabe a barra, o Object Drawing, a Text e se há janela ou arraste). */
-  const mcpEdit = (name: string, args: Readonly<Record<string, unknown>>, svgFile?: McpSvgFile, svgRead?: McpSvgRead): McpOutcome<McpEdit> | null => {
+  const mcpEdit = (name: string, args: Readonly<Record<string, unknown>>, pre?: McpPreRead): McpOutcome<McpEdit> | null => {
     const world = mcpWorldOf(null);
     const busy = mcpBusyNow();
     const out = runEditTool(
       world,
-      { toolbar, objectDrawing, textAttrs, fonts: fontEnvironment(), contactSensitive: preferencesRef.current.contactSensitive, now: Math.floor(Date.now() / 1000), busy, ...(svgFile ? { svgFile } : {}), ...(svgRead ? { svgRead } : {}) },
+      { toolbar, objectDrawing, textAttrs, fonts: fontEnvironment(), contactSensitive: preferencesRef.current.contactSensitive, now: Math.floor(Date.now() / 1000), busy, ...pre },
       name,
       args,
     );

@@ -15,7 +15,7 @@ const api: HostApi = {
   getDefaultSwatches: () => ipcRenderer.invoke('swatches:get-default'),
   setDefaultSwatches: (bytes) => ipcRenderer.send('swatches:set-default', bytes),
   showImportDialog: (title) => ipcRenderer.invoke('file:import-dialog', title),
-  readImportFile: (path) => ipcRenderer.invoke('file:import-read', path),
+  readImportFile: (path, maxBytes) => ipcRenderer.invoke('file:import-read', path, maxBytes),
   listDirectory: (dir) => ipcRenderer.invoke('file:list-dir', dir),
   droppedPaths: (files) => files.map((f) => webUtils.getPathForFile(f)),
   getTempDir: () => ipcRenderer.invoke('app:temp-dir'),

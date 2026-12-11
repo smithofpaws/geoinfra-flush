@@ -1,8 +1,7 @@
-<img src="icone/png/flush-128.png" alt="" width="96" align="right">
+<p align="center"><img src="icone/banner/flush-banner.svg" alt="Flush — Desenho e animação vetorial" width="100%"></p>
 
-# Flush
-
-Ferramenta de desenho e animação vetorial para Windows e Linux, em modo escuro.
+**Ferramenta de desenho e animação vetorial para Windows e Linux, em modo escuro**: formas que se fundem e se cortam, timeline com
+camadas, keyframes e onion skin, símbolos, Classic e Shape Tween, abre `.fla` e XFL e exporta imagem, filme e HTML Canvas.
 
 O Flush foi desenvolvido com auxílio de ferramentas de IA.
 

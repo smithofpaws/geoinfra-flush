@@ -19,6 +19,13 @@ describe('dropKindOf', () => {
   it('imagens, sons e .svg são mídia (a lista All Formats do Import), pela extensão sem maiúsculas', () => {
     for (const name of ['a.png', 'a.JPG', 'a.jpeg', 'a.gif', 'a.bmp', 'a.dib', 'a.svg', 'a.wav', 'a.MP3']) expect(dropKindOf(`C:\\x\\${name}`), name).toBe('media');
   });
+  it('o .dxf solto é mídia do Import: palco no palco, Library na Library', () => {
+    expect(dropKindOf('C:\\x\\planta.dxf')).toBe('media');
+    expect(dropKindOf('C:\\x\\PLANTA.DXF')).toBe('media');
+    expect(planDrop(['C:\\x\\planta.dxf'], 'stage', true)).toEqual([{ kind: 'import', path: 'C:\\x\\planta.dxf', target: 'stage' }]);
+    expect(planDrop(['C:\\x\\planta.dxf'], 'library', true)).toEqual([{ kind: 'import', path: 'C:\\x\\planta.dxf', target: 'library' }]);
+    expect(planDrop(['C:\\x\\planta.dxf'], 'panel', false)).toEqual([{ kind: 'import', path: 'C:\\x\\planta.dxf', target: 'stage' }]);
+  });
   it('o resto é outro: .txt, .xfl, .clr, .act, sem extensão, ponto no nome da pasta', () => {
     for (const p of ['C:\\x\\nota.txt', 'C:\\x\\aula.xfl', 'C:\\x\\cores.clr', 'C:\\x\\cores.act', 'C:\\x\\LEIAME', 'C:\\a.fla\\sem-extensao', '/x/a.png/lista']) expect(dropKindOf(p), p).toBe('other');
   });

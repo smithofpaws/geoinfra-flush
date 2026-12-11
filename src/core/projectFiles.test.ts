@@ -17,9 +17,24 @@ const headings = (text: string): string[] => [...text.matchAll(/^##\s+(.+)$/gm)]
 
 describe('README', () => {
   it('README.md em português com as seções O que faz, Instalar, Compilar a partir do código e Licença', () => {
-    expect(readme).toMatch(/^# Flush$/m);
     expect(headings(readme)).toEqual(['O que faz', 'Instalar', 'Compilar a partir do código', 'Licença']);
     expect(readme).toContain('Ferramenta de desenho e animação vetorial para Windows e Linux');
+  });
+
+  it('README.md abre com o banner de icone/banner/ (SVG que existe, alt "Flush — ", width 100%, centrado), sem # Flush e sem o ícone de icone/png/, e logo abaixo o parágrafo em negrito que começa por "Ferramenta de desenho e animação vetorial para Windows e Linux"', () => {
+    const [banner, bold] = readme.split(/\n\n/);
+    const img = /^<p align="center"><img src="([^"]+)" alt="([^"]*)" width="([^"]*)"><\/p>$/.exec(banner!);
+    expect(img, 'a primeira linha é o banner centrado').not.toBeNull();
+    const [, src, alt, width] = img!;
+    expect(src).toMatch(/^icone\/banner\/[^/]+\.svg$/);
+    expect(existsSync(join(ROOT, src!)), src).toBe(true);
+    expect(read(src!).trimStart()).toMatch(/^<svg[\s>]/);
+    expect(alt!.startsWith('Flush — ')).toBe(true);
+    expect(width).toBe('100%');
+    expect(bold!.startsWith('**Ferramenta de desenho e animação vetorial para Windows e Linux')).toBe(true);
+    expect(readme).not.toMatch(/^# Flush$/m);
+    expect(readme).not.toContain('icone/png/');
+    expect(readme).not.toMatch(/align="right"/);
   });
 
   it('README.md diz o que o Flush faz: formas que se fundem, timeline, símbolos, Classic Tween, Shape Tween, .fla, XFL e exportar', () => {
@@ -46,9 +61,6 @@ describe('README', () => {
     }
     expect(readme).toContain('[LICENSE](LICENSE)');
     expect(readme).toContain('[TERCEIROS.md](TERCEIROS.md)');
-    // o ícone do topo é o da cópia em icone/
-    const icon = /<img src="(icone\/png\/[^"]+)"/.exec(readme)?.[1];
-    expect(icon && existsSync(join(ROOT, icon))).toBe(true);
     expect(readme).not.toMatch(/smithofpaws\/(?!geoinfra-flush\b)/);
   });
 });
@@ -236,6 +248,17 @@ describe('titular e licença do ícone', () => {
     expect(licencaIcone).toContain('não seja modificado');
     expect(licencaIcone).toContain('outro ícone');
     expect(licencaIcone).not.toContain('All rights reserved');
+  });
+
+  it('LICENCA-ICONE.md cita o banner do README entre os arquivos do ícone, com todos os direitos reservados', () => {
+    // o parágrafo quebra a linha onde cair: compara com os espaços e as quebras reduzidos a um espaço
+    const vale = licencaIcone.split('\n\n').find((p) => p.startsWith('Vale para o ícone do Flush'))?.replace(/\s+/g, ' ')!;
+    expect(vale).toBeDefined();
+    expect(vale).toContain('o banner do README');
+    expect(vale).toContain('a pasta `icone/`');
+    expect(licencaIcone).toContain('Todos os direitos reservados');
+    // o banner está na pasta que o README diz ter todos os direitos reservados
+    expect(section(readme, 'Licença')).toContain('todos os direitos reservados');
   });
 
   it('package.json tem author (o titular: texto com duas palavras ou mais) e license GPL-3.0-or-later (PROGRAM_LICENSE)', () => {
