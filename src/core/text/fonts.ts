@@ -1,19 +1,16 @@
 // O ambiente de fontes do texto: catálogo, fontes de dispositivo, fallback CJK, escolha da face de cada trecho (pelo nome
 // PostScript) e a Font Mapping (o que ao abrir um arquivo cuja fonte falta). ("Font Mapping").
 import type { Doc } from '../document';
-import { DEVICE_FONT_KIND, type TextField, type TextRun } from './field';
+import { DEVICE_FONTS, isDeviceName, isDeviceRun } from './deviceFonts';
+import { drawsInFirstFamily, type TextField, type TextRun } from './field';
 import type { FontFaceInfo, FontFile } from './sfnt';
+import { isSymbolFace, symbolCode, symbolSubstitute } from './symbolCharset';
 import { fontFamilyEntries, type FontFamilyEntry, type FontListOptions } from './fontMenus';
 import { forEachText, mapTexts } from './walk';
 
-/** Famílias de cada fonte de dispositivo, em ordem: a primeira que está instalada vence (Windows, depois Linux). */
-export const DEVICE_FONTS: Readonly<Record<'_sans' | '_serif' | '_typewriter', readonly string[]>> = {
-  _sans: ['Arial', 'Liberation Sans', 'DejaVu Sans'],
-  _serif: ['Times New Roman', 'Liberation Serif', 'DejaVu Serif'],
-  _typewriter: ['Courier New', 'Liberation Mono', 'DejaVu Sans Mono'],
-};
-/** As duas japonesas de dispositivo que a lista da janela mostra; desenham com a MS Gothic (não conferido). */
-export const JAPANESE_DEVICE_FONTS: readonly string[] = ['_ゴシック', '_等幅'];
+// As fontes de dispositivo moram em `deviceFonts.ts` (o `field.ts` as lê para decidir o desenho); repetidas aqui para quem já importa daqui.
+export { DEVICE_FONTS, JAPANESE_DEVICE_FONTS, isDeviceName } from './deviceFonts';
+
 /** A face que desenha a letra CJK que a fonte do trecho não tem (o SWF do original usa a MS PGothic). */
 export const CJK_FALLBACK: readonly string[] = ['MS PGothic', 'MS Gothic', 'Yu Gothic', 'Noto Sans CJK JP', 'Noto Sans JP', 'IPAexGothic', 'Droid Sans Fallback'];
 export const SYSTEM_DEFAULT_FONT = 'System Default Font';
@@ -74,7 +71,6 @@ const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCas
 export const faceInFamily = (f: Pick<FontFaceInfo, 'family' | 'typographicFamily'>, name: string): boolean => same(f.family, name) || (f.typographicFamily !== undefined && same(f.typographicFamily, name));
 /** O nome do estilo na lista Style: o da família tipográfica (ID 17) ou o ID 2. */
 export const faceStyleName = (f: Pick<FontFaceInfo, 'style' | 'typographicStyle'>): string => f.typographicStyle ?? f.style;
-export const isDeviceName = (name: string): boolean => name in DEVICE_FONTS || JAPANESE_DEVICE_FONTS.includes(name);
 
 /** A face da família com o estilo pedido; sem ela, a Regular (ou a mais perto) com o estilo sintético. */
 function inFamily(families: readonly string[], bold: boolean, italic: boolean, catalog: readonly FontFaceInfo[]): { info: FontFaceInfo; syntheticBold: boolean; syntheticItalic: boolean } | null {
@@ -110,7 +106,7 @@ function destinationOf(postScript: string, env: Catalog): { families: readonly s
 
 /** A face de um trecho: pelo PostScript; fonte de dispositivo pela tabela; a que falta pelo lembrado ou pelo padrão; null se nem a substituta existe. */
 export function resolveFace(run: RunFont, env: Catalog): ResolvedFace | null {
-  if (isDeviceName(run.postScript) || isDeviceName(run.face)) {
+  if (isDeviceRun(run)) {
     const hit = inFamily(familiesOfDevice(isDeviceName(run.postScript) ? run.postScript : run.face), run.bold, run.italic, env.catalog);
     return hit && { ...hit, missing: false };
   }
@@ -134,6 +130,19 @@ export function resolveFace(run: RunFont, env: Catalog): ResolvedFace | null {
   return hit && { ...hit, missing: true };
 }
 
+/**
+ * A face de um trecho que desenha na família do 1º trecho do parágrafo (`drawsInFirstFamily`). O Dynamic com Render as HTML pede ao Windows a família do 1º trecho com o negrito e o
+ * itálico do próprio trecho (sai a face de verdade, e só o que a família não tem fica sintético); o Static com link troca só a fonte e deixa o estilo do trecho sintético sobre a face
+ * do 1º trecho. Família que não está no catálogo (fonte de dispositivo, a que falta): a resolução comum com o nome do 1º trecho.
+ */
+export function resolveInFirstFamily(field: Pick<TextField, 'textType'>, run: RunFont, familyRun: Pick<TextRun, 'face' | 'postScript'>, env: Catalog): ResolvedFace | null {
+  if (field.textType === 'dynamic') {
+    const hit = inFamily([familyRun.face], run.bold, run.italic, env.catalog);
+    if (hit) return { ...hit, missing: false };
+  }
+  return resolveFace({ ...run, face: familyRun.face, postScript: familyRun.postScript }, env);
+}
+
 /** O primeiro CJK_FALLBACK instalado. */
 export const cjkFallbackFace = (catalog: readonly FontFaceInfo[]): FontFaceInfo | null => {
   for (const family of CJK_FALLBACK) {
@@ -146,16 +155,49 @@ export const cjkFallbackFace = (catalog: readonly FontFaceInfo[]): FontFaceInfo 
 /** Letra que as fontes latinas não têm e o fallback desenha. */
 export const isCjk = (code: number): boolean => (code >= 0x2e80 && code <= 0xd7ff) || (code >= 0xf900 && code <= 0xfaff) || (code >= 0xff00 && code <= 0xffef);
 
-/** As faces que o layout de um campo pede (cada trecho, a substituta e o fallback CJK quando alguma letra o pede), sem repetir. */
+/**
+ * A face da substituta de uma fonte de símbolo (a família que `symbolSubstitute` escolhe, pelas listas das fontes de dispositivo), com o negrito e o itálico pedidos; null
+ * sem substituta (classe que não é de símbolo) ou sem a família instalada.
+ */
+export function symbolSubstituteFace(info: FontFaceInfo, bold: boolean, italic: boolean, catalog: readonly FontFaceInfo[]): ResolvedFace | null {
+  const kind = symbolSubstitute(info);
+  const hit = kind && inFamily(DEVICE_FONTS[kind], bold, italic, catalog);
+  return hit ? { ...hit, missing: false } : null;
+}
+
+/** As faces que o layout de um campo pede (cada trecho, a do 1º trecho do parágrafo onde ela manda, as substitutas das fontes de símbolo e o fallback CJK quando alguma letra o pede), sem repetir. */
 export function fieldFaces(field: TextField, env: Catalog): readonly FontFaceInfo[] {
   const out = new Map<string, FontFaceInfo>();
+  const add = (info: FontFaceInfo | null | undefined): void => {
+    if (info) out.set(faceKey(info), info);
+  };
+  const firstFamily = drawsInFirstFamily(field);
+  // O 1º trecho com letra do parágrafo corrente: as letras dos outros trechos saem da família dele.
+  let familyRun: TextRun | null = null;
   for (const run of field.runs) {
-    const face = resolveFace(run, env);
-    if (face) out.set(faceKey(face.info), face.info);
-    if ([...run.characters].some((c) => isCjk(c.codePointAt(0)!))) {
-      const cjk = cjkFallbackFace(env.catalog);
-      if (cjk) out.set(faceKey(cjk), cjk);
+    const own = resolveFace(run, env);
+    add(own?.info);
+    let unsearched = false;
+    let cjk = false;
+    let usesFamily = false;
+    for (let k = 0; k < run.characters.length; k++) {
+      const unit = run.characters.charCodeAt(k);
+      if (unit === 13) {
+        familyRun = null;
+        continue;
+      }
+      if (!familyRun) familyRun = run;
+      else if (familyRun !== run) usesFamily = true;
+      if (symbolCode(unit) === null) unsearched = true;
+      if (isCjk(unit)) cjk = true;
     }
+    const family = firstFamily && usesFamily && familyRun ? resolveInFirstFamily(field, run, familyRun, env) : null;
+    add(family?.info);
+    // A fonte de símbolo (a do trecho ou a da família) só procura parte das letras; as outras saem da substituta.
+    if (unsearched) {
+      for (const drawn of [own, family]) if (drawn && isSymbolFace(drawn.info)) add(symbolSubstituteFace(drawn.info, run.bold, run.italic, env.catalog)?.info);
+    }
+    if (cjk) add(cjkFallbackFace(env.catalog));
   }
   return [...out.values()];
 }
@@ -176,7 +218,7 @@ export function facesNeeded(doc: Doc, env: Catalog): readonly FontFaceInfo[] {
  * continua faltando: a família só vale quando `face` e `postScript` são o mesmo texto (ou o PostScript é vazio, como no registro curto do .fla mais antigo).
  */
 export function catalogFaceOf(run: Pick<TextRun, 'face' | 'postScript' | 'bold' | 'italic'>, catalog: readonly FontFaceInfo[]): { readonly info: FontFaceInfo; readonly byFamily: boolean } | null {
-  if (isFontSymbolRef(run.postScript) || isDeviceName(run.postScript) || isDeviceName(run.face)) return null;
+  if (isFontSymbolRef(run.postScript) || isDeviceRun(run)) return null;
   // PostScript vazio = o registro curto (só a face): vale a família, como no `face` igual ao PostScript do XFL.
   if (run.postScript === '' && run.face === '') return null;
   const byPs = run.postScript === '' ? undefined : catalog.find((f) => f.postScript === run.postScript);
@@ -187,12 +229,12 @@ export function catalogFaceOf(run: Pick<TextRun, 'face' | 'postScript' | 'bold' 
   return hit ? { info: hit.info, byFamily: true } : null;
 }
 
-/** PostScripts que faltam (sem as de dispositivo), na ordem do primeiro uso nas cenas e nos símbolos, sem repetir. */
+/** PostScripts que faltam, sem as de dispositivo (pelo nome) e sem a referência "Nome*"; o tipo de fonte do trecho não entra. Na ordem do primeiro uso nas cenas e nos símbolos, sem repetir. */
 export function missingFonts(doc: Doc, catalog: readonly FontFaceInfo[]): readonly string[] {
   const out: string[] = [];
   forEachText(doc, (e) => {
     for (const run of e.text!.runs) {
-      if (isFontSymbolRef(run.postScript) || run.fontKind === DEVICE_FONT_KIND || isDeviceName(run.postScript) || isDeviceName(run.face)) continue;
+      if (isFontSymbolRef(run.postScript) || isDeviceRun(run)) continue;
       // O trecho do registro curto (PostScript vazio) entra pelo nome da face; sem face, nada a mapear.
       const key = run.postScript || run.face;
       if (key === '') continue;
@@ -268,7 +310,7 @@ export function rememberFontMapping(prefs: FontMappingPrefs, rows: readonly Font
 /** O Family do Properties (o usa): a família, ou "(ZyxwvMT) System Default Font" / "(ZyxwvMT) Times New Roman" quando falta. */
 export function fontFamilyLabel(run: Pick<TextRun, 'face' | 'postScript'>, env: Catalog): string {
   if (isFontSymbolRef(run.postScript)) return run.postScript;
-  if (isDeviceName(run.postScript) || isDeviceName(run.face) || run.postScript === '' || env.catalog.some((f) => f.postScript === run.postScript)) return run.face;
+  if (isDeviceRun(run) || run.postScript === '' || env.catalog.some((f) => f.postScript === run.postScript)) return run.face;
   const entry = env.mapping.find((m) => m.missing === run.postScript);
   const to = entry && entry.to !== SYSTEM_DEFAULT_FONT ? entry.to : null;
   if (!to) return `(${run.postScript}) ${SYSTEM_DEFAULT_FONT}`;

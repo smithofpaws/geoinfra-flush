@@ -247,3 +247,102 @@ describe('publishSectionLayout', () => {
     expect(noAir.bodyHeight).toBe(113);
   });
 });
+
+// ---- o Player e o Script da janela com o indisponível escondido, e a versão que fica no documento ----
+import { deflateSync } from 'node:zlib';
+import { FACTORY_DOCUMENT_DEFAULTS } from './document';
+import { importFla } from './fla/import';
+import { unsavedSettings } from './fla/write/omissions';
+import { writeFla } from './fla/write/writeFla';
+import { stillDocument } from './htmlCanvas/htmlScenario';
+import { newDocumentFrom } from './newDocument';
+import { PLAYER_LIST, PROFILE_BUTTONS, publishDialogView } from './publish';
+import { encodeSwf } from './swfWriter';
+import { fakeEnvironment, sampleField } from './text/fixtures';
+import { textPanelView } from './text/textPanel';
+import { NOTHING_UNAVAILABLE, UNAVAILABLE } from './unavailable';
+
+describe('publishDialogView', () => {
+  it('publishDialogView: com o indisponível escondido o Player só tem Flush 6 a 10, sem Script nem botões de perfil; sem nada escondido a lista inteira com os que não gravam desabilitados, o Script desabilitado e os cinco botões; cada linha vale sozinha', () => {
+    const hidden = publishDialogView(UNAVAILABLE.rows);
+    expect(hidden.players.map((p) => p.label)).toEqual(['Flush 6', 'Flush 7', 'Flush 8', 'Flush 9', 'Flush 10']);
+    expect(hidden.players.every((p) => p.value !== null)).toBe(true);
+    expect(hidden.script).toBe('hidden');
+    expect(hidden.profileButtons).toEqual([]);
+
+    const shown = publishDialogView(NOTHING_UNAVAILABLE.rows);
+    expect(shown.players).toBe(PLAYER_LIST);
+    expect(shown.players).toHaveLength(17);
+    expect(shown.players.filter((p) => p.value === null)).toHaveLength(12);
+    expect(shown.script).toBe('disabled');
+    expect(shown.profileButtons).toEqual(['importExport', 'new', 'duplicate', 'properties', 'delete']);
+    expect(PROFILE_BUTTONS.map((b) => [b.id, b.title])).toEqual([
+      ['importExport', 'Import/Export Profile'],
+      ['new', 'New Profile'],
+      ['duplicate', 'Duplicate Profile'],
+      ['properties', 'Profile Properties'],
+      ['delete', 'Delete Profile'],
+    ]);
+
+    // Cada linha escondida age só nela: a lista filtrada é sublista de PLAYER_LIST na mesma ordem.
+    const onlyPlayers = publishDialogView(new Set(['publish.disabledPlayers']));
+    expect(onlyPlayers.players).toEqual(PLAYER_LIST.filter((p) => p.value !== null));
+    expect(onlyPlayers.script).toBe('disabled');
+    expect(onlyPlayers.profileButtons).toHaveLength(5);
+    const onlyScript = publishDialogView(new Set(['publish.script']));
+    expect(onlyScript.players).toBe(PLAYER_LIST);
+    expect(onlyScript.script).toBe('hidden');
+    expect(onlyScript.profileButtons).toHaveLength(5);
+    const onlyProfile = publishDialogView(new Set(['publish.profileButtons']));
+    expect(onlyProfile.players).toBe(PLAYER_LIST);
+    expect(onlyProfile.script).toBe('disabled');
+    expect(onlyProfile.profileButtons).toEqual([]);
+    // As linhas de outros painéis não mexem na janela.
+    expect(publishDialogView(new Set(['doc.script', 'doc.air'])).players).toBe(PLAYER_LIST);
+  });
+
+  it('o item Flush 8 vale 8: o .nfl grava player 8, o SWF sai com a versão 8 no cabeçalho e o .fla segue sem o Player, como antes', () => {
+    const item = publishDialogView(UNAVAILABLE.rows).players.find((p) => p.label === 'Flush 8')!;
+    expect(item.value).toBe(8);
+    const doc = setPublishSettings(createDocument('x'), { ...FACTORY_PUBLISH, player: item.value! });
+    expect(JSON.parse(serializeDocument(doc)).publishSettings).toEqual({ player: 8 });
+    const back = parseDocument(serializeDocument(doc), 'x');
+    expect(back.ok && publishSettingsOf(back.doc).player).toBe(8);
+    expect(encodeSwf(stillDocument(3), publishSettingsOf(doc), deflateSync)[3]).toBe(8);
+    expect(unsavedSettings(doc)).toContain('publishSettings');
+    const fla = importFla(writeFla(doc), 'x.fla');
+    expect(fla.ok && publishSettingsOf(fla.doc).player).toBe(10);
+  });
+
+  it('todo Player que o documento pode guardar está na lista com o indisponível escondido; versão de fora (4) é arquivo danificado', () => {
+    const listed = publishDialogView(UNAVAILABLE.rows).players.map((p) => p.value);
+    for (let v = 1; v <= 12; v++) {
+      const r = readPublishSettings({ player: v });
+      if ('error' in r) expect(listed, `player ${v}`).not.toContain(v);
+      else expect(listed, `player ${v}`).toContain(r.player);
+    }
+    expect(readPublishSettings({ player: 4 })).toEqual({ error: 'publishSettings.player is not one of the known values' });
+    const broken = JSON.parse(serializeDocument(createDocument('x')));
+    broken.publishSettings = { player: 4 };
+    const r = parseDocument(JSON.stringify(broken), 'x');
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error.message).toContain('publishSettings.player');
+  });
+
+  it('o ActionScript escondido continua no documento: AS 2.0 volta igual do .nfl e do .fla e é o valor que o Var lê', () => {
+    const doc = newDocumentFrom({ kind: 'general', script: 2 }, 'x', FACTORY_DOCUMENT_DEFAULTS);
+    expect(publishSettingsOf(doc).script).toBe(2);
+    expect(publishDialogView(UNAVAILABLE.rows).script).toBe('hidden');
+    const nfl = parseDocument(serializeDocument(doc), 'x');
+    expect(nfl.ok && publishSettingsOf(nfl.doc).script).toBe(2);
+    const fla = importFla(writeFla(doc), 'x.fla');
+    expect(fla.ok && publishSettingsOf(fla.doc).script).toBe(2);
+    // O Var só vale com AS 1.0 ou 2.0: o valor escondido é o que a regra lê.
+    const dynamic = sampleField({ textType: 'dynamic', variableName: 'v' });
+    const env = fakeEnvironment();
+    const var2 = textPanelView({ kind: 'fields', fields: [dynamic] }, [], env, publishSettingsOf(doc).script);
+    expect(var2.options?.variable).toEqual({ value: 'v', enabled: true });
+    const var3 = textPanelView({ kind: 'fields', fields: [dynamic] }, [], env, FACTORY_PUBLISH.script);
+    expect(var3.options?.variable).toEqual({ value: '', enabled: false });
+  });
+});

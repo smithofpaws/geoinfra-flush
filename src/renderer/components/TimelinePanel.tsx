@@ -183,7 +183,7 @@ function FrameMarks({ layer, marks, height, fw, thumbnails }: { layer: Layer; ma
       ))}
       {marks.labels.map((l) => (
         <div key={`label${l.frame}`} className="frame-label" data-label-type={l.type} style={{ left: l.frame * fw, width: (l.end - l.frame) * fw }}>
-          {l.type === 'name' ? Icon.labelName : l.type === 'comment' ? Icon.labelComment : Icon.labelAnchor}
+          {l.type === 'name' ? Icon.labelName10 : l.type === 'comment' ? Icon.labelComment10 : Icon.labelAnchor10}
           <span className="frame-label-text">{l.name}</span>
         </div>
       ))}
@@ -242,6 +242,8 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
   const rowBase = timelineRowPx(view.size, short);
   const rowPx = (layer: Layer) => (rowBase * layer.height) / 100;
   const previewSize = isPreviewSize(view.size);
+  // Os ícones da coluna das camadas são desenhados em 12 px; na Timeline Short (linhas de 14 px) o desenho é o de 10 px.
+  const compact = short && !previewSize;
   const timeline = doc.timelines[0]!;
   const frameCount = timelineFrameCount(timeline);
   /** O que a régua mostra do onion (faixa e marcadores); nada tocando. */
@@ -519,7 +521,7 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
   const indicator = drop && dropIndicator(timeline, drop);
   const indicatorTop = indicator ? rows.slice(0, indicator.row).reduce((sum, i) => sum + rowPx(timeline.layers[i]!), 0) : 0;
   const header = (column: LayerColumn, title: string, icon: ReactNode, layout: string) => (
-    <span data-layout={layout} className={`layer-toggle layer-${column === 'eye' ? 'eye' : column === 'lock' ? 'lock' : 'outline'}`} title={title} onPointerDown={(e) => e.button === 0 && onAction({ kind: 'header', column })}>
+    <span data-layout={layout} aria-disabled={noDocument ? 'true' : undefined} className={`layer-toggle layer-${column === 'eye' ? 'eye' : column === 'lock' ? 'lock' : 'outline'}`} title={title} onPointerDown={(e) => e.button === 0 && onAction({ kind: 'header', column })}>
       {icon}
     </span>
   );
@@ -541,8 +543,8 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
           <div className="layer-header">
             <span />
             <span />
-            {header('eye', 'Show or Hide All Layers', Icon.eye, 'timeline.header.eye')}
-            {header('lock', 'Lock or Unlock All Layers', Icon.lock, 'timeline.header.lock')}
+            {header('eye', 'Show or Hide All Layers', compact ? Icon.eye10 : Icon.eye12, 'timeline.header.eye')}
+            {header('lock', 'Lock or Unlock All Layers', compact ? Icon.lock10 : Icon.lock12, 'timeline.header.lock')}
             {header('outline', 'Show All Layers as Outlines', Icon.outline, 'timeline.header.outline')}
           </div>
           <div className="layer-rows" ref={layerRowsRef} onScroll={(e) => {
@@ -585,13 +587,17 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
                         e.stopPropagation();
                         onAction({ kind: 'expand', folder: i, nested: e.altKey });
                       }}>
-                        {layer.expanded ? Icon.triangleDown : Icon.triangleRight}
+                        {layer.expanded ? Icon.triangleDown9 : Icon.triangleRight9}
                       </button>
                     ) : (
                       <span className="layer-triangle-gap" />
                     )}
                     <span className="layer-icon" data-layout={row === 0 ? 'timeline.layer.icon' : undefined} title="Layer properties (double-click)">
-                      {folder ? (layer.expanded ? Icon.folderOpen : Icon.folderClosed) : isMask(layer) ? Icon.maskLayer : isMasked(layer) ? Icon.maskedLayer : isGuide(layer) ? (isMotionGuide(timeline, i) ? Icon.motionGuideLayer : Icon.guideLayer) : Icon.layer}
+                      {folder ? (layer.expanded ? (compact ? Icon.folderOpen10 : Icon.folderOpen12) : (compact ? Icon.folderClosed10 : Icon.folderClosed12))
+                        : isMask(layer) ? (compact ? Icon.maskLayer10 : Icon.maskLayer12)
+                        : isMasked(layer) ? (compact ? Icon.maskedLayer10 : Icon.maskedLayer12)
+                        : isGuide(layer) ? (isMotionGuide(timeline, i) ? (compact ? Icon.motionGuideLayer10 : Icon.motionGuideLayer12) : (compact ? Icon.guideLayer10 : Icon.guideLayer12))
+                        : compact ? Icon.layer10 : Icon.layer12}
                     </span>
                     {renaming === i ? (
                       <RenameField
@@ -616,8 +622,8 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
                       onPointerUp={() => (columnDrag.current = null)}
                       onPointerCancel={() => (columnDrag.current = null)}
                     >
-                      {column === 'eye' && (layer.visible ? '•' : Icon.hiddenLayer)}
-                      {column === 'lock' && (layer.locked ? Icon.lockedLayer : '•')}
+                      {column === 'eye' && (layer.visible ? Icon.layerDot : compact ? Icon.hiddenLayer10 : Icon.hiddenLayer12)}
+                      {column === 'lock' && (layer.locked ? (compact ? Icon.lockedLayer10 : Icon.lockedLayer12) : Icon.layerDot)}
                       {column === 'outline' && (
                         <span className={`outline-swatch${layer.outline ? ' hollow' : ''}`} style={layer.outline ? { borderColor: layer.outlineColor } : { background: layer.outlineColor }} />
                       )}
@@ -773,9 +779,9 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
       </div>
       <div className="timeline-bottombar" data-layout="timeline.bottombar">
           <div className="layer-footer">
-            <button className="icon-button" data-layout="timeline.newLayer" title="New Layer" onClick={() => onAction({ kind: 'insert', type: 'normal' })}>{Icon.newLayer}</button>
-            <button className="icon-button" data-layout="timeline.newFolder" title="New Folder" onClick={() => onAction({ kind: 'insert', type: 'folder' })}>{Icon.newFolder}</button>
-            <button className="icon-button" data-layout="timeline.deleteLayer" title="Delete" onClick={() => onAction({ kind: 'delete' })}>{Icon.trash}</button>
+            <button className="icon-button" data-layout="timeline.newLayer" title="New Layer" disabled={noDocument} onClick={() => onAction({ kind: 'insert', type: 'normal' })}>{Icon.newLayer}</button>
+            <button className="icon-button" data-layout="timeline.newFolder" title="New Folder" disabled={noDocument} onClick={() => onAction({ kind: 'insert', type: 'folder' })}>{Icon.newFolder}</button>
+            <button className="icon-button" data-layout="timeline.deleteLayer" title="Delete" disabled={noDocument} onClick={() => onAction({ kind: 'delete' })}>{Icon.trash}</button>
             <span
               className="timeline-grip"
               data-layout="timeline.grip"
@@ -786,14 +792,15 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
             />
           </div>
           <div className="frame-footer">
-            <button className="icon-button" data-layout="timeline.centerFrame" title="Center Frame" onClick={centerFrame}>{Icon.centerFrame}</button>
-            <button className={`icon-button${onion.onion.mode === 'fill' ? ' toggled' : ''}`} data-layout="timeline.onionSkin" title="Onion Skin" aria-pressed={onion.onion.mode === 'fill'} onClick={() => onOnionAction({ kind: 'button', button: 'fill' })}>{Icon.onionSkin}</button>
-            <button className={`icon-button${onion.onion.mode === 'outline' ? ' toggled' : ''}`} data-layout="timeline.onionOutlines" title="Onion Skin Outlines" aria-pressed={onion.onion.mode === 'outline'} onClick={() => onOnionAction({ kind: 'button', button: 'outline' })}>{Icon.onionOutlines}</button>
-            <button className={`icon-button${onion.onion.editMultiple ? ' toggled' : ''}`} data-layout="timeline.editMultiple" title="Edit Multiple Frames" aria-pressed={!!onion.onion.editMultiple} onClick={() => onOnionAction({ kind: 'editMultiple' })}>{Icon.editMultiple}</button>
+            <button className="icon-button icon-colored" data-layout="timeline.centerFrame" title="Center Frame" disabled={noDocument} onClick={centerFrame}>{Icon.centerFrame}</button>
+            <button className={`icon-button icon-colored${onion.onion.mode === 'fill' ? ' toggled' : ''}`} data-layout="timeline.onionSkin" title="Onion Skin" disabled={noDocument} aria-pressed={onion.onion.mode === 'fill'} onClick={() => onOnionAction({ kind: 'button', button: 'fill' })}>{Icon.onionSkin}</button>
+            <button className={`icon-button icon-colored${onion.onion.mode === 'outline' ? ' toggled' : ''}`} data-layout="timeline.onionOutlines" title="Onion Skin Outlines" disabled={noDocument} aria-pressed={onion.onion.mode === 'outline'} onClick={() => onOnionAction({ kind: 'button', button: 'outline' })}>{Icon.onionOutlines}</button>
+            <button className={`icon-button icon-colored${onion.onion.editMultiple ? ' toggled' : ''}`} data-layout="timeline.editMultiple" title="Edit Multiple Frames" disabled={noDocument} aria-pressed={!!onion.onion.editMultiple} onClick={() => onOnionAction({ kind: 'editMultiple' })}>{Icon.editMultiple}</button>
             <button
-              className="icon-button"
+              className="icon-button icon-colored"
               data-layout="timeline.modifyMarkers"
               title="Modify Onion Markers"
+              disabled={noDocument}
               onClick={(e) => {
                 const box = e.currentTarget.getBoundingClientRect();
                 setOnionMenu({ x: box.left, y: box.bottom });

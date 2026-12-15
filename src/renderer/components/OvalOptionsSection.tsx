@@ -15,6 +15,7 @@ import {
   type OvalField,
   type OvalOptions,
 } from '../../core/ovalOptions';
+import { RubySlider } from './RubySlider';
 
 const SLUGS: Record<OvalField, string> = { startAngle: 'start', endAngle: 'end', innerRadius: 'inner' };
 
@@ -41,8 +42,7 @@ export function OvalOptionsSection(props: { options: OvalOptions; onChange: (o: 
     return (
       <div className="oval-row" key={field}>
         <span className="oval-label">{OVAL_FIELD_LABELS[field]}</span>
-        <input
-          type="range"
+        <RubySlider
           className="oval-slider"
           data-prop={`oval-${slug}-slider`}
           min={0}

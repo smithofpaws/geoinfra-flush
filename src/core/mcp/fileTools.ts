@@ -84,14 +84,14 @@ export const MCP_FILE_TOOLS: readonly McpToolDefinition[] = [
   tool(
     'export_image',
     'Export an image',
-    `Exports the current frame (or the given one) as PNG, JPEG or SVG, like File > Export > Export Image but without any dialog. The path must be absolute and its extension (.png, .jpg, .jpeg, .svg) picks the format; the folder must exist. An existing file is replaced only with overwrite: true. ${SAME_AS_WINDOW} Give only one of resolution, width or height (the other two follow, as in the window). Exporting is not an Undo step and does not mark the document as changed.`,
+    `Exports the current frame (or the given one) as PNG, JPEG, SVG or DXF, like File > Export > Export Image but without any dialog. The path must be absolute and its extension (.png, .jpg, .jpeg, .svg, .dxf) picks the format; the folder must exist. An existing file is replaced only with overwrite: true. ${SAME_AS_WINDOW} Give only one of resolution, width or height (the other two follow, as in the window). SVG and DXF take no options; the DXF is a CAD drawing of outlines in twips (fills become closed outlines, bitmaps and dashed strokes are left out). Exporting is not an Undo step and does not mark the document as changed.`,
     WRITES,
     {
       document: DOCUMENT('Document id from list_documents. Default: the front document.'),
       scene: { type: 'string', description: 'Scene name. Default: the scene being edited.' },
       symbol: { type: 'string', description: 'Library symbol (id, "Folder/Name" path or name) exported instead of a scene. Default: the symbol being edited, if any.' },
       frame: { type: 'integer', minimum: 1, description: 'Frame number, starting at 1. Default: the current frame.' },
-      path: PATH('Absolute path of the image file (.png, .jpg, .jpeg or .svg).'),
+      path: PATH('Absolute path of the image file (.png, .jpg, .jpeg, .svg or .dxf).'),
       overwrite: OVERWRITE,
       include: { type: 'string', enum: ['minimum', 'full'], description: 'Minimum Image Area (the content) or Full Document Size.' },
       resolution: { type: 'number', description: 'Resolution in dpi, 1 to 1200 (72 = the stage size in pixels).' },

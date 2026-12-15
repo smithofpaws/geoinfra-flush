@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDocument } from '../document';
-import { fakeEnvironment, fakeFont, sampleField, sampleRun, textElement } from './fixtures';
+import { fakeEnvironment, fakeEnvironmentOf, fakeFont, sampleField, sampleRun, textElement } from './fixtures';
 import { layoutText, lineMetricsOf, resolveTexts } from './layout';
 import type { TextField, TextRun } from './field';
 import { TEXT_TOOL_FACTORY, newTextFieldWithText, type TextToolAttributes } from './textTool';
@@ -243,5 +243,154 @@ describe('layout de um texto enorme', () => {
     const lines = layoutText(field('A'.repeat(200_000), { area: { minX: 0, minY: 0, maxX: 1e9, maxY: 20 } }), env).lines;
     expect(lines).toHaveLength(1);
     expect(lines[0]!.count).toBe(200_000);
+  });
+});
+
+describe('layout: fontes de símbolo', () => {
+  // Symbol falsa (só a, b, A, B, espaço e * na tabela, ascent 1000 e descent 300 no Windows) e Times falsa (a, é, espaço).
+  const symbolFont = fakeFont({ family: 'Symbol', symbol: true, familyClass: 0x0c03, serifStyle: 5, codePages: 0x80000000, advances: { 97: 700, 98: 650, 233: 900 }, win: [1000, 300] });
+  const timesFont = fakeFont({ family: 'Times New Roman', advances: { 97: 450, 233: 440 } });
+  const env = fakeEnvironmentOf([timesFont, symbolFont]);
+  const times = (characters: string, over: Partial<TextRun> = {}): TextRun => run({ characters, face: 'Times New Roman', postScript: 'Times New Roman', ...over });
+  const symbol = (characters: string, over: Partial<TextRun> = {}): TextRun => run({ characters, face: 'Symbol', postScript: 'Symbol', ...over });
+  const area = (runs: TextRun[], over: Partial<TextField> = {}): TextField => sampleField({ area: { minX: 0, minY: 0, maxX: 100, maxY: 20 }, autoExpand: false, runs, ...over });
+  const TIMES = 'Times New Roman.ttf#0';
+  const SYMBOL = 'Symbol.ttf#0';
+
+  it('letra que a fonte de símbolo não procura sai da substituta, com o avanço dela; a fonte de símbolo só entra na altura da linha quando desenha', () => {
+    const l = layoutText(area([times('a'), symbol('a'), symbol('é')]), env);
+    // a letra da tabela fica no Symbol (700 por 1000 a 10 px); o é (0xE9) não é procurado nele: Times New Roman, 440
+    expect(l.glyphs.map((g) => [g.code, g.face, g.advance])).toEqual([[97, TIMES, 90], [97, SYMBOL, 140], [233, TIMES, 88]]);
+    expect(l.glyphs.map((g) => g.substitute)).toEqual([undefined, undefined, 'Times New Roman']);
+    expect(l.glyphs[2]!.x).toBe(90 + 140);
+    // o Symbol que desenha sobe a linha: 1000 + 300 contra 800 + 200 da Times (10 px = 200 twips)
+    expect(l.area.maxY).toBe((200 + 60) / 20);
+    // só a substituta desenha o trecho em Symbol: a altura é a da Times
+    const onlyAccent = layoutText(area([times('a'), symbol('é')]), env);
+    expect(onlyAccent.area.maxY).toBe(10);
+    expect(onlyAccent.glyphs.map((g) => g.face)).toEqual([TIMES, TIMES]);
+    // negrito do trecho: a substituta leva o estilo (sem a face em negrito, o sintético)
+    const bold = layoutText(area([symbol('é', { bold: true })]), env);
+    expect(bold.glyphs[0]).toMatchObject({ face: TIMES, syntheticBold: true });
+  });
+
+  it('a letra sem glifo na fonte de símbolo nem na substituta fica no retângulo e a sem substituta (classe que não é de símbolo) desenha o glifo vazio da própria fonte', () => {
+    // o ¥ (0xA5) não está na Times falsa: o retângulo dela (avanço 500)
+    const l = layoutText(area([symbol('¥')]), env);
+    expect(l.glyphs[0]).toMatchObject({ code: 0xa5, glyph: 0, face: TIMES, advance: 100, substitute: 'Times New Roman' });
+    // fonte de símbolo sem substituta (classe 0, o Marlett): o glifo 0 da própria fonte
+    const marlett = fakeFont({ family: 'Marlett', symbol: true, familyClass: 0, serifStyle: 0, codePages: 0x80000000, advances: { 97: 500 } });
+    const alone = layoutText(area([run({ characters: 'é', face: 'Marlett', postScript: 'Marlett' })]), fakeEnvironmentOf([timesFont, marlett]));
+    expect(alone.glyphs[0]).toMatchObject({ glyph: 0, face: 'Marlett.ttf#0' });
+    expect(alone.glyphs[0]!.substitute).toBeUndefined();
+    // sem a face da substituta lida (não está nos arquivos): como antes, a própria fonte
+    const noTimes = layoutText(area([symbol('é')]), { ...env, files: new Map([[SYMBOL, symbolFont]]) });
+    expect(noTimes.glyphs[0]).toMatchObject({ glyph: 0, face: SYMBOL });
+  });
+
+  it('Dynamic com Render as HTML desenha cada parágrafo na família do 1º trecho; a letra que a fonte de símbolo do próprio trecho não procura vai para a substituta e nunca é pulada', () => {
+    const html = { textType: 'dynamic', renderAsHTML: true } as const;
+    // Times primeiro: o "a" do trecho em Symbol sai da Times (90, não 140); o Z (que a Times não tem) desenha o retângulo dela, com o avanço dele (100), em vez de sumir; o é vai
+    // para a substituta; o ¥ fica no retângulo da substituta
+    const l = layoutText(area([times('a'), symbol('aZé¥')], html), env);
+    expect(l.glyphs.map((g) => [g.code, g.face, g.glyph])).toEqual([[97, TIMES, 97], [97, TIMES, 97], [90, TIMES, 0], [233, TIMES, 233], [0xa5, TIMES, 0]]);
+    expect(l.glyphs.map((g) => g.substitute)).toEqual([undefined, undefined, undefined, 'Times New Roman', 'Times New Roman']);
+    expect(l.glyphs.map((g) => g.advance)).toEqual([90, 90, 100, 88, 100]);
+    expect(l.glyphs[3]!.x).toBe(90 + 90 + 100);
+    // Symbol primeiro: o trecho em Times sai do Symbol (a do Symbol, 140) e a letra que ele não procura vai para a substituta dele
+    const first = layoutText(area([symbol('a'), times('a é')], html), env);
+    expect(first.glyphs.map((g) => [g.code, g.face, g.substitute])).toEqual([[97, SYMBOL, undefined], [97, SYMBOL, undefined], [32, SYMBOL, undefined], [233, TIMES, 'Times New Roman']]);
+    // cada parágrafo tem a sua família: o 2º começa em Times
+    const two = layoutText(area([symbol('a\r'), times('a')], html), env);
+    expect(two.glyphs.map((g) => g.face)).toEqual([SYMBOL, TIMES]);
+    // sem HTML no Dynamic e no Static sem link cada trecho tem a sua fonte
+    for (const own of [{ textType: 'dynamic', renderAsHTML: false } as const, {}]) {
+      expect(layoutText(area([times('a'), symbol('a')], own), env).glyphs.map((g) => g.face)).toEqual([TIMES, SYMBOL]);
+    }
+  });
+
+  it('Dynamic com Render as HTML: a letra sem glifo na família do 1º trecho desenha o retângulo da fonte com o avanço dele, ou o CJK quando a fonte japonesa a tem; o Static com link a pula', () => {
+    const html = { textType: 'dynamic', renderAsHTML: true } as const;
+    const gothic = fakeFont({ family: 'MS Gothic', advances: { 0x65e5: 1000 } });
+    const cjkEnv = fakeEnvironmentOf([timesFont, symbolFont, gothic]);
+    // "[" "Z" "]" em Times: o Z (sem glifo na Times) fica no retângulo, 100 de avanço a 10 px, e o "]" vem depois dele
+    const rect = layoutText(area([times('a'), times('Z'), times('a')], html), env);
+    expect(rect.glyphs.map((g) => [g.code, g.glyph, g.advance])).toEqual([[97, 97, 90], [90, 0, 100], [97, 97, 90]]);
+    expect(rect.glyphs[2]!.x).toBe(90 + 100);
+    // Times primeiro e o 日 no trecho seguinte: o fallback japonês o desenha (1000 por 1000 a 10 px = 200 twips), a substituta não se aplica
+    const jp = layoutText(area([times('a'), times('日')], html), cjkEnv);
+    expect(jp.glyphs.map((g) => [g.code, g.face, g.advance])).toEqual([[97, TIMES, 90], [0x65e5, 'MS Gothic.ttf#0', 200]]);
+    // o mesmo trecho no Static com link: a letra que a Times não tem não aparece nem ocupa lugar
+    const linked = layoutText(area([times('a', { url: 'x' }), times('Z', { url: 'x' }), times('a', { url: 'x' })]), env);
+    expect(linked.glyphs.map((g) => g.code)).toEqual([97, 97]);
+    expect(linked.glyphs[1]!.x).toBe(90);
+  });
+
+  it('medidas da linha pelo OS/2 do Windows quando ele difere da hhea (ascent 2048 em 2048, descent 0)', () => {
+    // hhea 940 por 1000 (o Marlett tem 1920 por 2048 na hhea e 2048 no OS/2); a 10 px (200 twips): OS/2 200 e 0 contra hhea 188 e 40
+    const font = fakeFont({ ascender: 940, win: [1000, 0] });
+    const l = layoutText(area([run({ characters: 'A' })]), fakeEnvironment(font));
+    expect(l.lines[0]).toMatchObject({ baseline: 200, ascent: 200, descent: 0 });
+    expect(l.area.maxY).toBe(10);
+    expect(lineMetricsOf(run(), fakeEnvironment(font))).toMatchObject({ ascent: 200, descent: 0 });
+    // 2ª linha: o passo é (ascent + descent) × tamanho + entrelinha = 10 + 2 px
+    expect(layoutText(area([run({ characters: 'A\rA' })]), fakeEnvironment(font)).lines.map((x) => x.baseline)).toEqual([200, 440]);
+  });
+});
+
+describe('layout: família do 1º trecho do parágrafo', () => {
+  // Arial (a = 500), Arial Bold (a = 560) e Times (a = 450) falsas; a 10 px (200 twips) o a tem 100, 112 e 90 twips.
+  const arial = fakeFont({ family: 'Arial', postScript: 'ArialMT', advances: { 97: 500 } });
+  const arialBold = fakeFont({ family: 'Arial', postScript: 'Arial-BoldMT', bold: true, advances: { 97: 560 } });
+  const timesFont = fakeFont({ family: 'Times New Roman', postScript: 'TimesNewRomanPSMT', advances: { 97: 450 } });
+  const env = fakeEnvironmentOf([arial, arialBold, timesFont]);
+  const ARIAL = 'Arial.ttf#0';
+  const ARIAL_BOLD = 'Arial Bold.ttf#0';
+  const inArial = (characters: string, over: Partial<TextRun> = {}): TextRun => run({ characters, face: 'Arial', postScript: 'ArialMT', ...over });
+  const inArialBold = (characters: string, over: Partial<TextRun> = {}): TextRun => run({ characters, face: 'Arial', postScript: 'Arial-BoldMT', bold: true, ...over });
+  const inTimes = (characters: string, over: Partial<TextRun> = {}): TextRun => run({ characters, face: 'Times New Roman', postScript: 'TimesNewRomanPSMT', ...over });
+  const area = (runs: TextRun[], over: Partial<TextField> = {}): TextField => sampleField({ area: { minX: 0, minY: 0, maxX: 100, maxY: 20 }, autoExpand: false, runs, ...over });
+  const html = { textType: 'dynamic', renderAsHTML: true } as const;
+
+  it('Dynamic com Render as HTML: o trecho em negrito ou itálico desenha na face de verdade da família do 1º trecho, sem estilo sintético', () => {
+    const l = layoutText(area([inArial('a'), inArialBold('a')], html), env);
+    expect(l.glyphs.map((g) => [g.face, g.syntheticBold, g.advance])).toEqual([[ARIAL, false, 100], [ARIAL_BOLD, false, 112]]);
+    // o trecho de outra família também: a família é a do 1º trecho, o estilo é o dele
+    const other = layoutText(area([inArial('a'), inTimes('a', { bold: true })], html), env);
+    expect(other.glyphs.map((g) => [g.face, g.syntheticBold, g.advance])).toEqual([[ARIAL, false, 100], [ARIAL_BOLD, false, 112]]);
+    // o 1º trecho em negrito e o seguinte normal: a família é Arial, o estilo do seguinte é o normal
+    const reverse = layoutText(area([inArialBold('a'), inTimes('a')], html), env);
+    expect(reverse.glyphs.map((g) => [g.face, g.syntheticBold, g.advance])).toEqual([[ARIAL_BOLD, false, 112], [ARIAL, false, 100]]);
+    // o itálico que a família não tem fica sintético (só Arial normal e Bold instaladas)
+    const italic = layoutText(area([inArial('a'), inArial('a', { italic: true })], html), env);
+    expect(italic.glyphs[1]).toMatchObject({ face: ARIAL, syntheticItalic: true, syntheticBold: false });
+  });
+
+  it('Static com link mantém a face do 1º trecho e o estilo sintético sobre ela (o negrito do trecho não troca a face)', () => {
+    const l = layoutText(area([inArial('a', { url: 'x' }), inArialBold('a', { url: 'x' })]), env);
+    expect(l.glyphs.map((g) => [g.face, g.syntheticBold, g.advance])).toEqual([[ARIAL, false, 100], [ARIAL, true, 101]]);
+  });
+
+  it('escolha por letra com catálogo de 1500 faces: a face do trecho e a substituta saem de uma busca por trecho, não por letra', () => {
+    // Symbol falsa (só a e b na tabela) e Times falsa (a, é); o resto do catálogo é de enchimento, com as leituras do nome contadas
+    const symbolFont = fakeFont({ family: 'Symbol', postScript: 'SymbolMT', symbol: true, familyClass: 0x0c03, serifStyle: 5, codePages: 0x80000000, advances: { 97: 700, 98: 650 } });
+    const times2 = fakeFont({ family: 'Times New Roman', postScript: 'TimesNewRomanPSMT', advances: { 97: 450, 233: 440 } });
+    let reads = 0;
+    const filler = Array.from({ length: 1500 }, (_, i) => {
+      const info = { ...times2.info, file: `filler${i}.ttf` };
+      for (const key of ['family', 'postScript'] as const) Object.defineProperty(info, key, { enumerable: true, get: () => (reads++, `Filler ${i}`) });
+      return info;
+    });
+    const big = { ...fakeEnvironmentOf([times2, symbolFont]), catalog: [...filler, times2.info, symbolFont.info] };
+    const letters = 20_000;
+    const field2 = area([inTimes('a', { postScript: 'TimesNewRomanPSMT' }), run({ characters: 'é'.repeat(letters), face: 'Symbol', postScript: 'SymbolMT' })], html);
+    const started = performance.now();
+    const l = layoutText(field2, big);
+    const ms = performance.now() - started;
+    expect(l.glyphs).toHaveLength(letters + 1);
+    expect(l.glyphs[letters]).toMatchObject({ code: 233, face: 'Times New Roman.ttf#0', substitute: 'Times New Roman' });
+    // cada busca no catálogo lê o nome das 1500 faces: o texto inteiro faz só uma ou duas por trecho, nunca uma por letra
+    expect(reads).toBeLessThan(40 * 1500);
+    expect(ms).toBeLessThan(5000);
   });
 });

@@ -4,7 +4,7 @@ import { drawIntoObject, drawObjectOnLayer } from '../drawingObject';
 import { shapeFromDrag } from '../drawingTools';
 import { placeFrameSelection } from '../group';
 import { setFrameContent } from '../document';
-import { DEFAULT_TOOLBAR, toolbarAfter, toolbarStyle, type ToolbarPaint } from '../repaint';
+import { DEFAULT_TOOLBAR, toolbarAfter, toolbarStyle, toolbarWithHinting, type ToolbarPaint } from '../repaint';
 import type { OvalOptions } from '../ovalOptions';
 import { penSegmentShape } from '../pen';
 import { ovalShape, rectangleShape, roundedRectangleShape, type Shape } from '../shape';
@@ -206,6 +206,33 @@ describe('draw: formas', () => {
     const bar = toolbarAfter(DEFAULT_TOOLBAR, { kind: 'fillColor', color: '#123456' });
     const own = ok(run('draw_rectangle', { x: 0, y: 0, width: 50, height: 50 }, doc, envOf({ toolbar: bar })));
     expect(shapeOf(own.view).edges.some((x) => x.right?.color === '#123456')).toBe(true);
+  });
+
+  it('draw_line, draw_rectangle, draw_oval e draw_path seguem o Hinting da barra', () => {
+    const doc = docWith();
+    const hinting = envOf({ toolbar: toolbarWithHinting(DEFAULT_TOOLBAR, true) });
+    const strokes = (edit: McpEdit) => shapeOf(edit.view).edges.flatMap((e) => (e.stroke ? [e.stroke] : []));
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['draw_line', { from: [10, 10], to: [210, 60] }],
+      ['draw_rectangle', { x: 10, y: 10, width: 100, height: 80 }],
+      ['draw_oval', { x: 10, y: 10, width: 100, height: 80 }],
+      ['draw_path', { start: [10, 10], segments: [{ to: [110, 10] }, { to: [110, 90], controls: [[130, 30], [130, 70]] }] }],
+    ];
+    for (const [name, args] of calls) {
+      // a barra de hoje (com Hinting) desenha com ele; a do original, sem
+      const on = strokes(ok(run(name, args, doc, hinting)));
+      expect(on.length, name).toBeGreaterThan(0);
+      expect(on.every((t) => t.hinting === true), name).toBe(true);
+      const off = strokes(ok(run(name, args, doc)));
+      expect(off.length, name).toBeGreaterThan(0);
+      expect(off.every((t) => !('hinting' in t)), name).toBe(true);
+    }
+    // com a barra com Hinting o traço sai igual ao da ferramenta
+    const shape = shapeFromDrag('line', [10, 10], [210, 60], false, toolbarStyle(hinting.toolbar, 'line'))!;
+    expect(ok(run('draw_line', { from: [10, 10], to: [210, 60] }, doc, hinting)).view).toEqual(drawOnLayer(doc, 0, 0, shape));
+    // os argumentos de traço (cor, espessura, estilo) não tiram o Hinting da barra
+    const styled = strokes(ok(run('draw_line', { from: [0, 0], to: [50, 0], stroke: { color: '#00ff00', thickness: 3, style: 'dashed' } }, doc, hinting)));
+    expect(styled[0]).toMatchObject({ color: '#00ff00', thickness: 3, hinting: true });
   });
 
   it('limites: espessura cortada como o Properties, alfa fora de 0 a 100 e tamanho zero recusados', () => {

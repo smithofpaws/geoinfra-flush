@@ -2,12 +2,13 @@
 // e o original pintam é conferido na comparação visual; a leitura do XFL tem teste próprio.
 import { describe, expect, it } from 'vitest';
 import { IDENTITY, type Matrix } from './affine';
-import { bitmapFillPlan, MISSING_BITMAP_FILL_COLOR, type BitmapPatch } from './bitmapFill';
+import { bitmapFillPlan, bitmapCenteredAt, bitmapLockMatrix, bitmapSizesOf, barBitmapFill, gridBitmapMatrix, lockedBitmapMatrix, MISSING_BITMAP_FILL_COLOR, NO_BITMAPS, originBitmapMatrix, type BitmapPatch } from './bitmapFill';
 import { applyColorEffects } from './colorEffect';
 import { checkDocument } from './checkDocument';
-import { createDocument, type Doc, type GroupElement } from './document';
+import { createDocument, type Doc, type GroupElement, type MediaItem } from './document';
 import { fadeContent } from './editInPlace';
 import { lineSeg, type Box } from './geometry';
+import { boxCenter } from './gradientPlace';
 import { parseDocument, serializeDocument } from './nfl';
 import {
   bitmapFill,
@@ -209,5 +210,77 @@ describe('.nfl com preenchimento de bitmap', () => {
     expect(checkDocument(docWith(rect(fill())), 5)).toEqual([]);
     expect(checkDocument(docWith(rect(fill({ mediaId: '' }))), 5).map((p) => p.rule)).toContain('bitmapFill');
     expect(checkDocument(docWith(rect({ ...fill(), gradient: undefined, bitmap: { mediaId: 'x', matrix: IDENTITY, clipped: false as unknown as true } })), 5).map((p) => p.rule)).toContain('bitmapFill');
+  });
+});
+
+describe('o bitmap escolhido para a barra', () => {
+  const item = (id: string, width: number, height: number, kind: 'bitmap' | 'sound' = 'bitmap'): MediaItem =>
+    kind === 'bitmap'
+      ? { kind: 'bitmap', id, name: id, width, height, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) } }
+      : { kind: 'sound', id, name: id, rate: 3, bits: 16, stereo: false, sampleCount: 0, samples: new Uint8Array(0) };
+
+  it('os tamanhos vêm só dos itens bitmap da Library', () => {
+    const sizes = bitmapSizesOf([item('media-1', 120, 80), item('media-2', 1, 1, 'sound'), item('media-3', 48, 96)]);
+    expect(sizes('media-1')).toEqual({ width: 120, height: 80 });
+    expect(sizes('media-3')).toEqual({ width: 48, height: 96 });
+    expect(sizes('media-2')).toBeUndefined();
+    expect(sizes('media-9')).toBeUndefined();
+    expect(NO_BITMAPS('media-1')).toBeUndefined();
+  });
+
+  it('a base fica 1:1 centrada na origem e o preenchimento da barra a leva', () => {
+    expect(originBitmapMatrix({ width: 120, height: 80 })).toEqual(M(1, 0, 0, 1, -60, -40));
+    expect(originBitmapMatrix({ width: 7, height: 3 })).toEqual(M(1, 0, 0, 1, -3.5, -1.5));
+    const f = barBitmapFill({ mediaId: 'media-1', width: 48, height: 96 });
+    expect(f.bitmap).toEqual({ mediaId: 'media-1', matrix: M(1, 0, 0, 1, -24, -48) });
+    expect(f.color).toBe(BITMAP_FILL_SAMPLE);
+  });
+
+  it('a base transladada fica 1:1 com o meio twip para baixo', () => {
+    const base = barBitmapFill({ mediaId: 'media-1', width: 120, height: 80 });
+    const [cx, cy] = boxCenter({ minX: 50, minY: 40, maxX: 250, maxY: 160 });
+    expect(bitmapCenteredAt(base, [cx, cy]).bitmap!.matrix).toEqual(M(1, 0, 0, 1, 90, 60));
+    // O retângulo 299,95-499,95 tem centro 399,95 e o azulejo vai a 339,95; 40-140 dá 90 e o ty 50.
+    const c = boxCenter({ minX: 299.95, minY: 40, maxX: 499.95, maxY: 140 });
+    expect(c).toEqual([399.95, 90]);
+    expect(bitmapCenteredAt(base, c).bitmap!.matrix).toEqual(M(1, 0, 0, 1, 339.95, 50));
+    // O meio twip cai para baixo: o centro 3499,5 twips é 3499 (e 175 px com 126,95 de ty nas faixas).
+    const stripes = barBitmapFill({ mediaId: 'media-2', width: 48, height: 96 });
+    expect(bitmapCenteredAt(stripes, boxCenter({ minX: 99.95, minY: 100, maxX: 299.95, maxY: 249.95 })).bitmap!.matrix).toEqual(M(1, 0, 0, 1, 175.95, 126.95));
+  });
+
+  it('centrar não muda o preenchimento recebido nem a repetição', () => {
+    const base = bitmapFill({ mediaId: 'media-1', matrix: M(1, 0, 0, 1, -60, -40), clipped: true });
+    const copy = JSON.stringify(base);
+    const out = bitmapCenteredAt(base, [10, 20]);
+    expect(JSON.stringify(base)).toBe(copy);
+    expect(out).not.toBe(base);
+    expect(out.bitmap).toMatchObject({ mediaId: 'media-1', clipped: true });
+    expect(out.bitmap!.matrix).toEqual(M(1, 0, 0, 1, -50, -20));
+  });
+
+  it('a matriz travada vira a do bitmap dividindo a..d por 20 e volta', () => {
+    const lock = M(20, 0, 0, 20, -59.999, -39.999);
+    const m = lockedBitmapMatrix(lock);
+    expect(m).toEqual(M(1, 0, 0, 1, -59.999, -39.999));
+    expect(lockedBitmapMatrix(IDENTITY)).toEqual(M(1 / 20, 0, 0, 1 / 20, 0, 0));
+    expect(bitmapLockMatrix(m)).toEqual(lock);
+    expect(bitmapLockMatrix(lockedBitmapMatrix(M(16.5, 11, -11, 16.5, 3, 4)))).toEqual(M(16.5, 11, -11, 16.5, 3, 4));
+  });
+
+  it('a grade do arquivo guarda a..d em 1/(20·65536) e tx, ty no twip', () => {
+    const g = gridBitmapMatrix(M(0.8316192626953125, 0.5526275634765625, -0.5526275634765625, 0.8316192626953125, 157.8, 186.4));
+    const unit = 1 / (20 * 65536);
+    for (const v of [g.a, g.b, g.c, g.d]) expect(Math.abs(v / unit - Math.round(v / unit))).toBeLessThan(1e-6);
+    expect(g.tx).toBe(157.8);
+    expect(g.ty).toBe(186.4);
+    // idempotente; tx e ty arredondam no twip (meio para cima).
+    expect(gridBitmapMatrix(g)).toEqual(g);
+    expect(gridBitmapMatrix(M(1, 0, 0, 1, 0.025, -0.025)).tx).toBe(0.05);
+    expect(gridBitmapMatrix(M(1, 0, 0, 1, 0.0249, 10.04)).tx).toBe(0);
+    expect(gridBitmapMatrix(M(1, 0, 0, 1, 0.0249, 10.04)).ty).toBe(10.05);
+    // 1 pixel por pixel e a identidade do Lock Fill passam sem mudar.
+    expect(gridBitmapMatrix(M(1, 0, 0, 1, 90, 60))).toEqual(M(1, 0, 0, 1, 90, 60));
+    expect(gridBitmapMatrix(M(1 / 20, 0, 0, 1 / 20, 0, 0))).toEqual(M(1 / 20, 0, 0, 1 / 20, 0, 0));
   });
 });

@@ -249,7 +249,7 @@ export function measuredFor(id: string, measured: readonly MeasuredBox[]): Measu
   return parent?.glyph ? { id, box: parent.glyph, glyph: parent.glyph, ...(parent.font ? { font: parent.font } : {}) } : undefined;
 }
 
-const edgeValue = (b: PixelBox, edge: LayoutEdge | 'cx' | 'cy'): number => {
+export const edgeValue = (b: PixelBox, edge: LayoutEdge | 'cx' | 'cy'): number => {
   switch (edge) {
     case 'left':
       return b.x;
@@ -267,6 +267,38 @@ const edgeValue = (b: PixelBox, edge: LayoutEdge | 'cx' | 'cy'): number => {
 };
 
 const rounded = (n: number) => Math.round(n * 100) / 100;
+
+/** O que uma distância entre duas bordas deve ser (expectGap dos roteiros e2e). */
+export interface GapWant {
+  /** Distância exata pedida, ±tolerance (padrão 0,5 px). */
+  readonly px?: number;
+  /** Distância mínima. */
+  readonly min?: number;
+  readonly tolerance?: number;
+}
+
+const fmtPx = (n: number) => String(rounded(n)).replace('.', ',');
+
+/**
+ * d = borda `toEdge` de `to` menos borda `fromEdge` de `from` (negativa se as caixas se sobrepõem); null se d atende `want`, senão a mensagem com d e o
+ * pedido. Sem px nem min não há o que conferir: também é mensagem, para o roteiro não passar sem medir nada.
+ */
+export function edgeGapProblem(from: PixelBox, fromEdge: LayoutEdge, to: PixelBox, toEdge: LayoutEdge, want: GapWant): string | null {
+  const d = edgeValue(to, toEdge) - edgeValue(from, fromEdge);
+  if (want.px === undefined && want.min === undefined) return `distância ${fmtPx(d)} px sem px nem min pedidos`;
+  const tolerance = want.tolerance ?? 0.5;
+  const asked: string[] = [];
+  let ok = true;
+  if (want.px !== undefined) {
+    asked.push(`${fmtPx(want.px)} ±${fmtPx(tolerance)} px`);
+    if (Math.abs(d - want.px) > tolerance) ok = false;
+  }
+  if (want.min !== undefined) {
+    asked.push(`no mínimo ${fmtPx(want.min)} px`);
+    if (d < want.min) ok = false;
+  }
+  return ok ? null : `distância ${fmtPx(d)} px, pedido ${asked.join(' e ')}`;
+}
 const firstFamily = (family: string) => (family.split(',')[0] ?? '').trim().replace(/^["']|["']$/g, '').toLowerCase();
 
 /** Compara as caixas medidas no Flush com as do original de um print. Não muta o que recebe. */

@@ -1,7 +1,7 @@
 // A ferramenta MCP import_dxf. Cada chamada roda no harness (o que o renderer e o App fazem: o arquivo lido antes, o passo gravado, a seleção aplicada).
 import { describe, expect, it } from 'vitest';
 import { createDocument, frameContentAt } from '../document';
-import { dxfFile, line, circle, mtext, pair, style, text } from '../dxf/dxfFixtures';
+import { block, dxfFile, insert, line, circle, mtext, pair, style, text } from '../dxf/dxfFixtures';
 import { libraryOf } from '../symbol';
 import { fakeEnvironment, fakeFont } from '../text/fixtures';
 import { faceKey } from '../text/fonts';
@@ -49,6 +49,31 @@ describe('import_dxf', () => {
     h.call('import_dxf', { path: FILE, target: 'library' });
     expect(libraryOf(h.editor().real).map((s) => s.name)).toEqual(['planta.dxf', 'planta.dxf copy']);
     expect(frameContentAt(h.editor().real, 0, 0)?.elements ?? []).toHaveLength(0);
+  });
+
+  it('com blocos: os Graphics dos blocos entram na Library nos dois destinos, o symbolId é o do arquivo e é um passo só', () => {
+    const withBlocks = dxfFile(insert('Bloco', { x: 10, y: 10 }) + insert('Bloco', { x: 50, y: 50 }), EXTENTS, [block('Bloco', [0, 0], line(0, 0, 20, 0))]);
+    const h = harness({ [FILE]: withBlocks });
+    const stage = h.call('import_dxf', { dxf: withBlocks });
+    expect(stage.result.isError).toBeUndefined();
+    expect(stage.step).toBe('import.stage');
+    expect(libraryOf(h.editor().real).map((s) => s.name)).toEqual(['Bloco']);
+    expect(frameContentAt(h.editor().real, 0, 0)!.elements).toHaveLength(1);
+    expect(savedDocumentProblem(h.saved())).toBeNull();
+    const undone = h.undoAll();
+    expect(undone.steps).toBe(1);
+    expect(libraryOf(undone.restored)).toHaveLength(0);
+
+    const lib = harness({ [FILE]: withBlocks });
+    const call = lib.call('import_dxf', { path: FILE, target: 'library' });
+    expect(call.step).toBe('import.library');
+    const names = libraryOf(lib.editor().real);
+    expect(names.map((s) => s.name)).toEqual(['Bloco', 'planta.dxf']);
+    expect(structured(call).symbolId).toBe(names[1]!.id);
+    expect(savedDocumentProblem(lib.saved())).toBeNull();
+    // De novo: o do arquivo vira copy (não há janela) e o do bloco também.
+    lib.call('import_dxf', { path: FILE, target: 'library' });
+    expect(libraryOf(lib.editor().real).map((s) => s.name)).toEqual(['Bloco', 'planta.dxf', 'Bloco copy', 'planta.dxf copy']);
   });
 
   it('recusas: argumentos, caminho, arquivo ilegível, DXF ilegível e nada a desenhar, sem passo nem alteração', () => {

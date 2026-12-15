@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createDocument } from '../document';
+import { bufferShift, EXPORT_SCREEN_CHAIN, sampleAxis, type SampleLevel, type SampleView } from '../bitmapSampling';
 import { exportPlan, exportSource } from '../exportImage';
+import { screenStage } from '../screens';
+import { screensDocument } from '../screensScenario';
 import { buildSymbolScene } from '../symbolScenario';
 import { editorOf, openDoc, worldOf } from './mcpFixtures';
 import { planCapture } from './capture';
@@ -83,5 +86,51 @@ describe('captura de documento de telas', () => {
     const { screensDocument } = await import('../screensScenario');
     const c = ok(planCapture(worldOf([openDoc(1, screensDocument())]), {}));
     expect(c.plan.matrix).toMatchObject({ tx: 275, ty: 180 });
+  });
+});
+
+describe('MCP captura de um documento de telas', () => {
+  /** A apresentação com a raiz em x = 475,6 (fração fora da grade de 1/4) e a filha em 0,05, os dois eixos. */
+  const withRoot = (root: number, child: number) => {
+    const doc = screensDocument(2);
+    return { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((s) => (s.id === 'screen-1' ? { ...s, matrix: { ...s.matrix, tx: root } } : s.id === 'screen-2' ? { ...s, matrix: { ...s.matrix, tx: child } } : s)) } };
+  };
+
+  it('a fonte leva as translações das telas, como o palco, porque a matriz do plano já soma a da tela atual', () => {
+    const doc = withRoot(475.6, 0.05);
+    const c = ok(planCapture(worldOf([openDoc(1, doc)]), {}));
+    expect(c.source.screens).toEqual(screenStage(doc)!.sampling);
+    expect(c.source.screens).toEqual({ x: [475.6, 0.05], y: [180, 40] });
+    expect(c.plan.matrix.tx).toBeCloseTo(screenStage(doc)!.offset[0], 10);
+    // A exportação (Export Image) fica na cadeia vazia: a timeline da tela nas coordenadas dela.
+    expect(exportSource(doc, null, 0).screens).toEqual(EXPORT_SCREEN_CHAIN);
+  });
+
+  it('a posição do bitmap sem suavização na captura é a do palco (475,6 + 10,15 vai a 485,75) e o buffer do filtro anda até o pixel inteiro', () => {
+    const doc = withRoot(475.6, 0);
+    const c = ok(planCapture(worldOf([openDoc(1, doc)]), {}));
+    const stage = screenStage(doc)!;
+    const levels: SampleLevel[] = [{ scale: 1, t: 10.15, snap: true }];
+    // A vista da captura (matriz do plano + a cadeia da fonte) e a do palco a 100%: a mesma conta.
+    const captured: SampleView = { scale: c.plan.matrix.a, origin: c.plan.matrix.tx, screens: c.source.screens!.x };
+    const staged: SampleView = { scale: 1, origin: stage.offset[0], screens: stage.sampling.x };
+    expect(sampleAxis(captured, levels).at).toBeCloseTo(485.75, 10);
+    expect(sampleAxis(captured, levels).at).toBeCloseTo(sampleAxis(staged, levels).at, 10);
+    expect(bufferShift(captured, levels)).toBe(bufferShift(staged, levels));
+    expect(bufferShift(captured, levels)).toBe(0.25);
+    // Sem a cadeia (a regra de exportação): 475,6 + 10,0 = 485,6, fora da grade de 1/4.
+    expect(sampleAxis({ ...captured, screens: EXPORT_SCREEN_CHAIN.x }, levels).at).toBeCloseTo(485.6, 10);
+  });
+
+  it('documento comum e símbolo em edição não levam a cadeia', () => {
+    expect('screens' in ok(planCapture(worldOf([openDoc(1, createDocument('a'))]), {})).source).toBe(false);
+    const doc = screensDocument(1);
+    const sc = buildSymbolScene([['rect', [0, 0, 100, 50], '#ff0000', null], ['all'], ['symbol', 'graphic', 'Bola', 'top left']]);
+    const withScreens = { ...sc.doc, screens: doc.screens };
+    const base = editorOf(withScreens, { frame: 0 });
+    const inSymbol = { ...base, symbolLevels: [{ symbolId: 'sym-1', mode: 'isolated', entry: 1, view: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 }, outer: base.stage }] as never };
+    const s = ok(planCapture(worldOf([{ id: 1, file: untitledFile(1), editor: inSymbol }]), {}));
+    expect(s.timeline.kind).toBe('symbol');
+    expect('screens' in s.source).toBe(false);
   });
 });

@@ -3,7 +3,7 @@ import { FACTORY_TOOL_SLOTS, visibleToolSlots } from './toolSlots';
 import { frameContextMenu, FRAME_CONTEXT_MENU } from './frameClipboard';
 import { groupNodes } from './shortcuts';
 import { prefCategoriesFor, FACTORY_PREFERENCES, setHideUnavailable, openPrefsDialog } from './preferences';
-import { publishSectionLayout } from './publish';
+import { PLAYER_LIST, publishDialogView, publishSectionLayout } from './publish';
 import { STAGE_CONTEXT_MENUS, STAGE_MENU_OUT_OF_SCOPE, stageContextMenu, type StageMenuTarget } from './stageContextMenu';
 import { NOTHING_UNAVAILABLE, UNAVAILABLE, unavailableOf } from './unavailable';
 import { shortcutGroupsShown } from './shortcutsDialog';
@@ -18,7 +18,7 @@ describe('a tabela do que some', () => {
     }
     expect(UNAVAILABLE.menuItems.has('Enable Simple Frame Actions')).toBe(false);
     expect([...UNAVAILABLE.stageMenuItems].sort()).toEqual([...STAGE_MENU_OUT_OF_SCOPE].sort());
-    expect([...UNAVAILABLE.rows].sort()).toEqual(['doc.air', 'doc.class', 'doc.script', 'find.actionScript', 'find.stringsInAS', 'screen.class']);
+    expect([...UNAVAILABLE.rows].sort()).toEqual(['doc.air', 'doc.class', 'doc.script', 'find.actionScript', 'find.stringsInAS', 'publish.disabledPlayers', 'publish.profileButtons', 'publish.script', 'screen.class']);
     expect([...UNAVAILABLE.shortcutGroups].sort()).toEqual(['actionsPanel', 'debugMovie', 'scriptEdit']);
     expect(UNAVAILABLE.frameMenuItems.has('Remove Tween' as never)).toBe(false);
     expect(unavailableOf(true)).toBe(UNAVAILABLE);
@@ -26,7 +26,7 @@ describe('a tabela do que some', () => {
     for (const set of Object.values(NOTHING_UNAVAILABLE)) expect((set as ReadonlySet<unknown>).size).toBe(0);
   });
 
-  it('com NOTHING_UNAVAILABLE cada função devolve o de hoje (mesma identidade): visibleToolSlots, stageContextMenu, frameContextMenu, groupNodes, prefCategoriesFor, publishSectionLayout', () => {
+  it('com NOTHING_UNAVAILABLE cada função devolve o de hoje (mesma identidade): visibleToolSlots, stageContextMenu, frameContextMenu, groupNodes, prefCategoriesFor, publishSectionLayout, publishDialogView', () => {
     const N = NOTHING_UNAVAILABLE;
     expect(visibleToolSlots(FACTORY_TOOL_SLOTS, N.tools)).toBe(FACTORY_TOOL_SLOTS);
     for (const t of Object.keys(STAGE_CONTEXT_MENUS) as StageMenuTarget[]) expect(stageContextMenu(t, false, N.stageMenuItems)).toBe(STAGE_CONTEXT_MENUS[t]);
@@ -37,5 +37,6 @@ describe('a tabela do que some', () => {
     const off = setHideUnavailable(openPrefsDialog(FACTORY_PREFERENCES), false).draft;
     expect(prefCategoriesFor(off).length).toBe(10);
     expect(publishSectionLayout(N.rows).bodyHeight).toBe(145);
+    expect(publishDialogView(N.rows).players).toBe(PLAYER_LIST);
   });
 });

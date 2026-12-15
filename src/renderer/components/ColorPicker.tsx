@@ -155,7 +155,7 @@ export function ColorPicker({ anchor, current, noColorEnabled, onPick, onClose, 
         )}
         {!hideNoColor && (
           <button className={`picker-none mini-button${hideAlpha ? ' picker-right' : ''}`} title="No color" disabled={!noColorEnabled} onClick={() => onPick(null)}>
-            {Icon.noColor}
+            {Icon.noColor12}
           </button>
         )}
         {!hideSystemPicker && (
@@ -172,7 +172,7 @@ export function ColorPicker({ anchor, current, noColorEnabled, onPick, onClose, 
             });
           }}
         >
-          {Icon.systemPicker}
+          {Icon.systemPicker12}
         </button>
         )}
       </div>

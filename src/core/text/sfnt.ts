@@ -2,6 +2,7 @@
 // OpenType. Puro sobre bytes: o processo principal passa uma leitura posicional (lê só o diretório e as tabelas pequenas), os testes e
 // o renderer passam o arquivo inteiro. Nada daqui é do original.
 import { cffOutlines, type CffOutlines } from './cff';
+import { symbolCode } from './symbolCharset';
 
 /** Leitura posicional (o main lê do disco sem carregar o arquivo inteiro; os testes e o renderer passam bytes). */
 export type FontBytesReader = (offset: number, length: number) => Uint8Array;
@@ -26,6 +27,10 @@ export interface FontFaceInfo {
   readonly localTypographicFamily?: string;
   /** OS/2 ulCodePageRange1; ausente sem OS/2 versão 1 ou maior. */
   readonly codePages?: number;
+  /** OS/2 sFamilyClass (u16: a classe no byte alto, a subclasse no baixo); ausente sem OS/2 que o traga. */
+  readonly familyClass?: number;
+  /** PANOSE bSerifStyle (o 2º byte do PANOSE do OS/2); ausente sem OS/2 que o traga. */
+  readonly serifStyle?: number;
 }
 
 /** Comandos em unidades da fonte, y para cima. */
@@ -42,12 +47,17 @@ export interface FontMetrics {
   readonly lineGap: number;
   readonly underlinePosition: number; // post
   readonly underlineThickness: number;
+  /** OS/2 usWinAscent e usWinDescent (positivos): as medidas da linha no Windows. Sem OS/2, ou com os dois em 0, os da hhea (ascender, −descender). */
+  readonly winAscent: number;
+  readonly winDescent: number;
 }
 
 export interface FontFile {
   readonly info: FontFaceInfo;
   readonly metrics: FontMetrics;
-  /** cmap (formatos 4 e 12, Windows Unicode); 0 = .notdef (o retângulo vazio). */
+  /** A tabela escolhida é a de símbolo (3,0) e não há Unicode: `glyphOf` procura `symbolCode(code)` e devolve 0 quando ele é null. */
+  readonly symbol: boolean;
+  /** cmap (formatos 4 e 12, Windows Unicode ou de símbolo); 0 = .notdef (o retângulo vazio). */
   glyphOf(code: number): number;
   advanceOf(glyph: number): number;
   /** Tabela kern formato 0 (o que o GDI usa); 0 sem par. */
@@ -179,6 +189,7 @@ function faceInfo(s: Sfnt, file: string, index: number): FontFaceInfo {
     ...(locals.has(1) ? { localFamily: locals.get(1)! } : {}),
     ...(locals.has(16) ? { localTypographicFamily: locals.get(16)! } : {}),
     ...(os2 && os2.length >= 86 && u16(os2, 0) >= 1 ? { codePages: u32(os2, 78) } : {}),
+    ...(os2 && os2.length >= 42 ? { familyClass: u16(os2, 30), serifStyle: os2[33]! } : {}),
   };
 }
 
@@ -203,8 +214,10 @@ export function readFontFaces(read: FontBytesReader, size: number, file: string)
 
 // ---- cmap ----
 
-function cmapLookup(t: Uint8Array | null): (code: number) => number {
-  if (!t || t.length < 4) return () => 0;
+/** A tabela de caracteres da fonte: `symbol` quando só há a subtabela de símbolo (3,0). */
+function cmapLookup(t: Uint8Array | null): { readonly lookup: (code: number) => number; readonly symbol: boolean } {
+  const none = { lookup: () => 0, symbol: false };
+  if (!t || t.length < 4) return none;
   const n = u16(t, 2);
   let best: { offset: number; format: number } | null = null;
   let bestScore = 0;
@@ -214,18 +227,19 @@ function cmapLookup(t: Uint8Array | null): (code: number) => number {
     const offset = u32(t, 8 + i * 8);
     const format = u16(t, offset);
     if (format !== 4 && format !== 12) continue;
-    // Windows UCS-4 (3,10) vale mais que Windows BMP (3,1), que vale mais que Unicode.
-    const score = platform === 3 && encoding === 10 ? 4 : platform === 3 && encoding === 1 ? 3 : platform === 0 ? 2 : 0;
+    // Windows UCS-4 (3,10) vale mais que Windows BMP (3,1), que vale mais que Unicode, que vale mais que a de símbolo (3,0).
+    const score = platform === 3 && encoding === 10 ? 4 : platform === 3 && encoding === 1 ? 3 : platform === 0 ? 2 : platform === 3 && encoding === 0 ? 1 : 0;
     if (score > bestScore) {
       best = { offset, format };
       bestScore = score;
     }
   }
-  if (!best) return () => 0;
+  if (!best) return none;
   const o = best.offset;
+  const symbol = bestScore === 1;
   if (best.format === 12) {
     const groups = u32(t, o + 12);
-    return (code) => {
+    const lookup = (code: number): number => {
       let lo = 0;
       let hi = groups - 1;
       while (lo <= hi) {
@@ -239,13 +253,14 @@ function cmapLookup(t: Uint8Array | null): (code: number) => number {
       }
       return 0;
     };
+    return { lookup, symbol };
   }
   const segX2 = u16(t, o + 6);
   const ends = o + 14;
   const starts = ends + segX2 + 2;
   const deltas = starts + segX2;
   const ranges = deltas + segX2;
-  return (code) => {
+  const lookup = (code: number): number => {
     if (code > 0xffff) return 0;
     for (let s = 0; s < segX2; s += 2) {
       if (code > u16(t, ends + s)) continue;
@@ -258,6 +273,7 @@ function cmapLookup(t: Uint8Array | null): (code: number) => number {
     }
     return 0;
   };
+  return { lookup, symbol };
 }
 
 // ---- kern (formato 0) ----
@@ -349,7 +365,11 @@ function contoursToCommands(contours: readonly (readonly Pt[])[]): GlyphCommand[
   return out;
 }
 
-function glyfOutlines(glyf: Uint8Array, loca: Uint8Array, longLoca: boolean, count: number): (glyph: number, depth?: number) => GlyphCommand[] {
+/**
+ * `lsbOf` = a margem esquerda da hmtx do glifo (ou null): o rasterizador do TrueType põe o glifo de modo que a margem esquerda do avanço (xMin − lsb)
+ * fique na origem, então o contorno sobe o deslocamento lsb − xMin. É zero nas fontes bem feitas; no Symbol, de xMin 0, passa de 900 unidades.
+ */
+function glyfOutlines(glyf: Uint8Array, loca: Uint8Array, longLoca: boolean, count: number, lsbOf: (glyph: number) => number | null): (glyph: number, depth?: number) => GlyphCommand[] {
   const at = (g: number): [number, number] => (longLoca ? [u32(loca, g * 4), u32(loca, g * 4 + 4)] : [u16(loca, g * 2) * 2, u16(loca, g * 2 + 2) * 2]);
   const points = (g: number, depth: number): Pt[][] => {
     if (g < 0 || g >= count || depth > 8) return [];
@@ -443,7 +463,14 @@ function glyfOutlines(glyf: Uint8Array, loca: Uint8Array, longLoca: boolean, cou
     }
     return out;
   };
-  return (glyph) => contoursToCommands(points(glyph, 0));
+  return (glyph) => {
+    const contours = points(glyph, 0);
+    const lsb = lsbOf(glyph);
+    if (lsb === null || glyph < 0 || glyph >= count) return contoursToCommands(contours);
+    const a = longLoca ? u32(loca, glyph * 4) : u16(loca, glyph * 2) * 2;
+    const dx = lsb - i16(glyf, a + 2);
+    return contoursToCommands(dx === 0 ? contours : contours.map((c) => c.map((q) => ({ ...q, x: q.x + dx }))));
+  };
 }
 
 /** null se os bytes não são uma fonte legível. Imutável; os bytes não são copiados nem mudados. */
@@ -458,6 +485,11 @@ export function parseFontFile(bytes: Uint8Array, index: number, file: string): F
   const upem = u16(head, 18);
   if (upem === 0) return null;
   const post = s.table('post');
+  const os2 = s.table('OS/2');
+  // As medidas da linha no Windows: usWinAscent e usWinDescent (OS/2); os dois em 0 (ou sem OS/2 que os traga) valem a hhea.
+  const winA = os2 && os2.length >= 78 ? u16(os2, 74) : 0;
+  const winD = os2 && os2.length >= 78 ? u16(os2, 76) : 0;
+  const hasWin = winA !== 0 || winD !== 0;
   const metrics: FontMetrics = {
     unitsPerEm: upem,
     ascender: i16(hhea, 4),
@@ -465,9 +497,11 @@ export function parseFontFile(bytes: Uint8Array, index: number, file: string): F
     lineGap: i16(hhea, 8),
     underlinePosition: post && post.length >= 12 ? i16(post, 8) : -upem / 10,
     underlineThickness: post && post.length >= 12 ? i16(post, 10) : upem / 20,
+    winAscent: hasWin ? winA : i16(hhea, 4),
+    winDescent: hasWin ? winD : -i16(hhea, 6),
   };
   const numH = u16(hhea, 34);
-  const lookup = cmapLookup(s.table('cmap'));
+  const { lookup, symbol } = cmapLookup(s.table('cmap'));
   let kern: ReadonlyMap<number, number> | null = null;
   let outline: ((g: number) => readonly GlyphCommand[]) | null = null;
   let cff: CffOutlines | null = null;
@@ -476,7 +510,14 @@ export function parseFontFile(bytes: Uint8Array, index: number, file: string): F
   return {
     info,
     metrics,
-    glyphOf: lookup,
+    symbol,
+    // A fonte de símbolo só procura os códigos que `symbolCode` diz (0x20 a 0x7E em F000 + código e F020 a F0FF); o resto não tem glifo nela.
+    glyphOf: symbol
+      ? (code) => {
+          const searched = symbolCode(code);
+          return searched === null ? 0 : lookup(searched);
+        }
+      : lookup,
     advanceOf(glyph) {
       if (numH === 0) return 0;
       return u16(hmtx, Math.min(glyph, numH - 1) * 4);
@@ -497,7 +538,11 @@ export function parseFontFile(bytes: Uint8Array, index: number, file: string): F
           const glyf = s.table('glyf');
           const loca = s.table('loca');
           const count = u16(s.table('maxp') ?? new Uint8Array(6), 4);
-          outline = glyf && loca ? glyfOutlines(glyf, loca, i16(head, 50) !== 0, count) : () => [];
+          const lsbOf = (g: number): number | null => {
+            const at = g < numH ? g * 4 + 2 : numH * 4 + (g - numH) * 2;
+            return numH > 0 && at + 2 <= hmtx.length ? i16(hmtx, at) : null;
+          };
+          outline = glyf && loca ? glyfOutlines(glyf, loca, i16(head, 50) !== 0, count, lsbOf) : () => [];
         }
       }
       const out = outline(glyph);

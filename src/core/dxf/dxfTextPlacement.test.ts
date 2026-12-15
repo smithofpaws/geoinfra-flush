@@ -255,7 +255,7 @@ describe('o campo de um TEXT', () => {
     expect(dxfTextElement(textOf({ runs: [run('AB', { cap: Infinity })] }), ENV)).toBeNull();
     expect(dxfTextElement(textOf({ anchor: [1e9, 0] }), ENV)).toBeNull();
     expect(dxfTextElement(textOf({ rotation: NaN }), ENV)).toBeNull();
-    const notes = dxfTextNotes({ extents: true, shape: emptyShape(), texts: [textOf(), absurd, absurd, mtextOf({ anchor: [1e9, 0] })], notes: [] }, ENV);
+    const notes = dxfTextNotes({ extents: true, shape: emptyShape(), texts: [textOf(), absurd, absurd, mtextOf({ anchor: [1e9, 0] })], items: [], graphics: [], notes: [] }, ENV);
     expect(notes).toEqual([
       { kind: 'textRange', type: 'TEXT', count: 2 },
       { kind: 'textRange', type: 'MTEXT', count: 1 },
@@ -473,6 +473,8 @@ describe('a fonte que falta', () => {
       extents: true,
       shape: emptyShape(),
       texts: [textOf(), mtextOf({ runs: [missing, run('AB')] }), textOf({ runs: [missing, missing] }), textOf({ runs: [missing] }), mtextOf({ runs: [missing] })],
+      items: [],
+      graphics: [],
       notes: [],
     };
     expect(dxfTextNotes(drawing, ENV)).toEqual([

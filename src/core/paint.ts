@@ -5,7 +5,8 @@ import type { Matrix } from './affine';
 import { gapClosures, gapWidth, insertClosures } from './gaps';
 import type { Point, Segment } from './geometry';
 import { withMatrix } from './gradient';
-import { fitBucketFill, fitInkStroke } from './gradientPlace';
+import { lockedBitmapMatrix } from './bitmapFill';
+import { fitBucketBitmap, fitBucketFill, fitInkStroke } from './gradientPlace';
 import { hitTest } from './selection';
 import {
   cleanupShape,
@@ -123,16 +124,25 @@ export interface BucketOptions {
   gap: GapSize;
   /** Tamanho de um pixel de tela em pixels do desenho (1 / zoom), o mesmo `pixel` da Eraser e do Lasso. */
   pixel: number;
-  /** Lock Fill ligado: o gradiente vai com esta matriz como está (sem fitBucketFill). */
+  /** Lock Fill ligado: o gradiente (ou o bitmap, com a..d ÷ 20) vai com esta matriz como está, sem ajustar à região. */
   lock?: Matrix;
 }
 
 /** Pinta os lados de `region` com `fill`: a própria forma se já têm essa cor, senão a forma nova (limpa). */
 function fillRegion(shape: Shape, region: EdgeSide[][], tint: Fill, click: Point, original: Shape = shape, lock?: Matrix): Shape {
   const sides = region.flat();
-  // O gradiente da barra ganha a matriz da região (linear no meio da caixa, radial no clique).
+  // O gradiente da barra ganha a matriz da região (linear no meio da caixa, radial no clique); o bitmap, 1:1 no meio da caixa dela.
   // Com o Lock Fill a matriz travada vale como está.
-  const fill = tint.gradient ? (lock ? { ...tint, gradient: withMatrix(tint.gradient, lock) } : fitBucketFill(tint, sides.map((es) => directedSeg(shape, es)), click)) : tint;
+  const segs = (): Segment[] => sides.map((es) => directedSeg(shape, es));
+  const fill = tint.bitmap
+    ? lock
+      ? { ...tint, bitmap: { ...tint.bitmap, matrix: lockedBitmapMatrix(lock) } }
+      : fitBucketBitmap(tint, segs())
+    : tint.gradient
+      ? lock
+        ? { ...tint, gradient: withMatrix(tint.gradient, lock) }
+        : fitBucketFill(tint, segs(), click)
+      : tint;
   if (sides.every((es) => sameFill(shape.edges[es.edge]![es.side], fill))) return original;
   const keys = new Set(sides.map(sideKey));
   return cleanupShape({

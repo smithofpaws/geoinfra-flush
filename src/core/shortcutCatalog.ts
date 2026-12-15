@@ -97,7 +97,7 @@ const DRAWING: readonly ShortcutCommand[] = [
   d('File > Export > Export HTML Canvas...', none, 'Exports the animation as a single web page that plays on a canvas.'),
   d('File > Publish Settings...', ['Ctrl+Shift+F12'], 'Opens the settings that decide which files Publish writes.'),
   d('File > Publish Preview > Default - (HTML)', ['F12', 'Ctrl+F12'], 'Publishes and previews the default format.', { action: { kind: 'publishPreview', item: 'default' } }),
-  d('File > Publish Preview > SWF', none, 'Publishes and previews the movie file.', { action: { kind: 'publishPreview', item: 'swf' } }),
+  d('File > Publish Preview > Flush', none, 'Publishes and previews the movie file.', { action: { kind: 'publishPreview', item: 'swf' } }),
   d('File > Publish Preview > HTML', none, 'Publishes and previews the web page.', { action: { kind: 'publishPreview', item: 'html' } }),
   d('File > Publish Preview > GIF', none, 'Previews the animated GIF.', { action: { kind: 'publishPreview', item: 'gif' } }),
   d('File > Publish Preview > JPEG', none, 'Previews the JPEG image.', { action: { kind: 'publishPreview', item: 'jpeg' } }),

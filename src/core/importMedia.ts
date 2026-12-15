@@ -20,7 +20,7 @@ import { mp3Info, type SoundData } from './soundImport';
 import type { SoundSource } from './soundProperties';
 import { pasteOffset, pasteTargetOk, type LibraryConflictChoice } from './stageClipboard';
 import { dxfOutputLines, DXF_MAX_BYTES, mergeDxfNotes, type DxfRead } from './dxf/dxfImport';
-import { dxfGroup, dxfStageOffset, dxfTextNotes } from './dxf/dxfPlacement';
+import { dxfPlaced, dxfStageOffset, dxfSymbols, dxfTextNotes, type DxfPlaced } from './dxf/dxfPlacement';
 import { libraryOf, resolveInstances } from './symbol';
 import { svgOutputLines, type SvgDrawing, type SvgRead } from './svg/svgImport';
 import { svgPlacement, symbolAllocator, type SvgPlacement } from './svg/svgPlacement';
@@ -268,8 +268,8 @@ export type ImportedFile =
   | { readonly kind: 'sound'; readonly name: string; readonly path: string; readonly modified?: number; readonly sound: SoundData }
   /** O que a leitura do SVG deu (itens do arquivo e Graphics novos); sem item nem Graphic (SVG sem nada para desenhar), o arquivo não entra. `path` vazio = o texto do MCP. */
   | { readonly kind: 'svg'; readonly name: string; readonly path: string; readonly modified?: number; readonly drawing: SvgDrawing }
-  /** O grupo do .dxf nas coordenadas do símbolo; null = nada desenhado (o planImport o descarta, sem passo). `path` vazio = o texto do MCP. */
-  | { readonly kind: 'dxf'; readonly name: string; readonly path: string; readonly modified?: number; readonly group: GroupElement | null };
+  /** O que o .dxf deu, com os textos já postos: o grupo do arquivo e os Graphics dos blocos (ainda por montar); null = nada desenhado (o planImport o descarta, sem passo). `path` vazio = o texto do MCP. */
+  | { readonly kind: 'dxf'; readonly name: string; readonly path: string; readonly modified?: number; readonly placed: DxfPlaced | null };
 
 /**
  * O .svg já lido (`readSvgBytes`): o arquivo e as linhas do Output (`"<nome>: …"`: erro de leitura, o que não foi lido e "Nothing to draw."). `file` null = o arquivo foi pulado
@@ -286,13 +286,13 @@ export function svgImportedFile(name: string, path: string, modified: number | u
 /**
  * O .dxf já lido (`readDxfBytes`): o arquivo e as linhas do Output (a das extensões inválidas ou "Nothing to draw."). `file` null = o arquivo foi pulado (ilegível, grande demais): o aviso
  * do original para o arquivo que não deu para ler. Os textos são postos aqui, com o ambiente de fontes que o renderer carregou antes (as faces que `dxfTextFaces` pede); as notas da colocação (fonte
- * que falta, texto fora do alcance) somam às da leitura antes das linhas do Output, e o arquivo cujos textos nenhum entrou conta como nada desenhado.
+ * que falta, texto fora do alcance, os dos Graphics dos blocos também) somam às da leitura antes das linhas do Output, e o arquivo cujos textos nenhum entrou conta como nada desenhado.
  */
 export function dxfImportedFile(name: string, path: string, modified: number | undefined, read: DxfRead, fonts: FontEnvironment): { readonly file: Extract<ImportedFile, { kind: 'dxf' }> | null; readonly output: readonly string[] } {
   if (!read.ok) return { file: null, output: [] };
-  const group = dxfGroup(read.drawing, fonts);
-  const drawing = { ...read.drawing, texts: group ? read.drawing.texts : [], notes: mergeDxfNotes([read.drawing.notes, dxfTextNotes(read.drawing, fonts)]) };
-  return { file: { kind: 'dxf', name, path, ...(modified !== undefined ? { modified } : {}), group }, output: dxfOutputLines(name, drawing) };
+  const placed = dxfPlaced(read.drawing, fonts);
+  const drawing = { ...read.drawing, texts: placed ? read.drawing.texts : [], items: placed ? read.drawing.items : [], notes: mergeDxfNotes([read.drawing.notes, dxfTextNotes(read.drawing, fonts)]) };
+  return { file: { kind: 'dxf', name, path, ...(modified !== undefined ? { modified } : {}), placed }, output: dxfOutputLines(name, drawing) };
 }
 
 /** O teto de bytes que o main confere antes de ler o arquivo: DXF_MAX_BYTES para `.dxf`, undefined para os outros. */
@@ -368,10 +368,12 @@ function placeKeyframes(t: Timeline, layer: number, starts: readonly number[], e
  *   (sequência: só a última, e o quadro atual vai para ela; GIF animado: nenhuma; só som: a de antes).
  * - SVG: os Graphics do desenho (`use`, `symbol` e `mask`) entram na Library nos dois comandos, com ids e nomes de um alocador só para o Import todo; no Stage o grupo do arquivo vai para o palco; na
  *   Library o Graphic do arquivo vem por último (o nome dele é reservado antes dos de dentro). Arquivo só com `symbol`: só a Library ganha, e o palco e a seleção ficam.
+ * - DXF: igual ao SVG para os blocos: o Graphic de cada bloco inserido entra na Library nos dois comandos (na raiz, cada um depois dos que usa); no Stage o grupo do arquivo vai para o palco; na Library
+ *   o Graphic do arquivo vem por último, com o nome reservado antes dos de dentro, ou troca a linha do tempo do dono do nome no Replace (os Graphics de blocos de um Import anterior ficam).
  */
 export function planImport(state: ImportState, given: readonly ImportedFile[], opts: ImportOptions): ImportPlan | null {
   // O SVG sem item nem Graphic e o DXF sem nada desenhado saem antes de tudo (só eles: nenhum passo).
-  const files = given.filter((f) => (f.kind !== 'svg' || f.drawing.items.length > 0 || f.drawing.symbols.length > 0) && (f.kind !== 'dxf' || f.group !== null));
+  const files = given.filter((f) => (f.kind !== 'svg' || f.drawing.items.length > 0 || f.drawing.symbols.length > 0) && (f.kind !== 'dxf' || f.placed !== null));
   if (files.length === 0) return null;
   const { view } = state;
   const stage = opts.target === 'stage';
@@ -413,20 +415,25 @@ export function planImport(state: ImportState, given: readonly ImportedFile[], o
   };
   /** O que cada .svg deu: os Graphics (já na Library) e o grupo do arquivo. */
   const placements = new Map<ImportedFile, SvgPlacement>();
+  /** O grupo de cada .dxf (os Graphics dos blocos já estão na Library). */
+  const dxfGroups = new Map<ImportedFile, GroupElement>();
 
   for (const file of files) {
     if (file.kind === 'dxf') {
-      // O .dxf só cria item no Import to Library: um Graphic com o grupo em (0, 0). Com o nome repetido e Replace, o símbolo da raiz com esse nome troca a linha do tempo (as instâncias
-      // seguem por `resolveInstances`); o dono do nome que não é símbolo, ou o Don't replace, dão "<nome> copy".
+      // Com o nome repetido e Replace, o símbolo da raiz com esse nome troca a linha do tempo (as instâncias seguem por `resolveInstances`); o dono do nome que não é símbolo, ou o Don't replace, dão
+      // "<nome> copy". O nome do Graphic do arquivo (só no Import to Library) é reservado antes dos de dentro: o nome do arquivo, ou o próximo "Symbol N" quando não há arquivo (o texto do MCP).
+      const owner = !stage && choice === 'replace' && file.path !== '' ? library.find((i) => i.folder === undefined && i.name.toLowerCase() === file.name.toLowerCase()) : undefined;
+      const fileName = stage || owner ? null : file.path === '' ? nextSymbolName() : alloc.name(file.name);
+      const { symbols, group } = dxfSymbols(file.placed!, alloc, opts.now);
+      // Um laço, não `push(...lista)`: com dezenas de milhares de Graphics o espalhamento estoura a pilha.
+      for (const symbol of symbols) library.push(symbol);
+      dxfGroups.set(file, group);
       if (stage) continue;
-      const keyframes = [{ ...blankKeyframe(0), elements: [file.group!] }];
-      const owner = choice === 'replace' && file.path !== '' ? library.find((i) => i.folder === undefined && i.name.toLowerCase() === file.name.toLowerCase()) : undefined;
+      const keyframes = [{ ...blankKeyframe(0), elements: [group] }];
       if (owner) {
         const timeline = { name: owner.name, layers: [{ ...createLayer(1), keyframes }] };
         library = library.map((i) => (i === owner ? { ...i, symbolType: 'graphic' as const, timeline, modified: opts.now } : i));
-      } else {
-        addSymbol(file.path === '' ? nextSymbolName() : alloc.name(file.name), 'graphic', keyframes);
-      }
+      } else addSymbol(fileName!, 'graphic', keyframes);
       continue;
     }
     if (file.kind === 'svg') {
@@ -500,9 +507,10 @@ export function planImport(state: ImportState, given: readonly ImportedFile[], o
   const groups = files.flatMap((f): GroupElement[] => {
     if (f.kind === 'dxf') {
       // O centro da caixa do conteúdo vai ao centro da vista, sem a esquerda e o topo abaixo de 0; sem documento (origin) o canto de cima à esquerda fica em (0, 0).
-      const box = groupBounds(f.group!)!;
+      const group = dxfGroups.get(f)!;
+      const box = groupBounds(group)!;
       const [dx, dy] = opts.origin ? [-Math.round(box.minX * 20) / 20, -Math.round(box.minY * 20) / 20] : dxfStageOffset(box, opts.center!);
-      return [translateGroup(f.group!, dx, dy)];
+      return [translateGroup(group, dx, dy)];
     }
     const group = f.kind === 'svg' ? placements.get(f)!.group : null;
     return group ? [group] : [];

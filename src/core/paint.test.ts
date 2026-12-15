@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { barBitmapFill } from './bitmapFill';
 import type { FrameContent } from './document';
 import { paintContent } from './drawingObject';
 import { emptyHistory, record, undo } from './history';
 import { eyedropper, inkBottle, paintBucket, regionLocator } from './paint';
-import { emptyShape, lineShape, mergeShapes, ovalShape, rectangleShape, summarizeShape, type Shape } from './shape';
+import { emptyShape, fillAt, lineShape, mergeShapes, ovalShape, rectangleShape, summarizeShape, type Shape } from './shape';
 
 const RED = { color: '#ff0000' };
 const BLUE = { color: '#0000ff' };
@@ -286,5 +287,50 @@ describe('paintBucket com Gap Size', () => {
     expect(back.present).toBe(start);
     expect(unstroked(back.present.shape)).toHaveLength(0);
     expect(area(back.present.shape, RED.color)).toBe(0);
+  });
+});
+
+describe('paintBucket com bitmap', () => {
+  const AZULEJO = barBitmapFill({ mediaId: 'media-1', width: 120, height: 80 });
+  const A = { left: 50, top: 40, right: 250, bottom: 160 };
+  const matrixOf = (s: Shape, p: [number, number]) => fillAt(s, p)!.bitmap!.matrix;
+
+  it('o balde com bitmap centra na caixa da região', () => {
+    const s = draw(rectangleShape(A, { color: '#cccccc' }, BLACK));
+    // Onde quer que seja o clique, o bitmap 1:1 fica no meio da caixa da região.
+    for (const click of [[100, 70], [240, 150], [150, 100]] as const) {
+      const painted = paintBucket(s, [...click], AZULEJO)!;
+      expect(matrixOf(painted, [150, 100])).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 90, ty: 60 });
+      expect(painted.edges.every((e) => e.right?.bitmap?.mediaId === 'media-1')).toBe(true);
+      // O traço fica como estava.
+      expect(painted.edges.map((e) => e.stroke)).toEqual(s.edges.map((e) => e.stroke));
+    }
+    // Uma região de buraco: a caixa é a da borda de fora.
+    const holed = draw(rectangleShape(A, { color: '#cccccc' }, BLACK), rectangleShape({ left: 100, top: 60, right: 150, bottom: 100 }, null, BLACK));
+    expect(matrixOf(paintBucket(holed, [60, 50], AZULEJO)!, [60, 50])).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 90, ty: 60 });
+  });
+
+  it('o mesmo bitmap com a mesma matriz não regrava e o movido recentra', () => {
+    const s = draw(rectangleShape(A, { color: '#cccccc' }, BLACK));
+    const painted = paintBucket(s, [100, 70], AZULEJO)!;
+    expect(paintBucket(painted, [240, 150], AZULEJO)).toBe(painted);
+    const movedFill = { ...AZULEJO, bitmap: { ...AZULEJO.bitmap!, matrix: { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 70 } } };
+    const moved: Shape = { edges: painted.edges.map((e) => ({ ...e, right: movedFill })) };
+    const again = paintBucket(moved, [100, 70], AZULEJO)!;
+    expect(again).not.toBe(moved);
+    expect(matrixOf(again, [150, 100])).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 90, ty: 60 });
+    // Outro bitmap na mesma região troca e recentra.
+    const faixas = barBitmapFill({ mediaId: 'media-2', width: 48, height: 96 });
+    expect(matrixOf(paintBucket(painted, [100, 70], faixas)!, [150, 100])).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 126, ty: 52 });
+  });
+
+  it('com o Lock Fill o bitmap vai com a matriz travada dividida por 20, sem centrar', () => {
+    const s = draw(rectangleShape(A, { color: '#cccccc' }, BLACK));
+    const lock = { a: 20, b: 0, c: 0, d: 20, tx: -59.999, ty: -39.999 };
+    const painted = paintBucket(s, [100, 70], AZULEJO, { gap: 'none', pixel: 1, lock })!;
+    expect(matrixOf(painted, [150, 100])).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: -59.999, ty: -39.999 });
+    // A identidade do Lock Fill: um pixel do bitmap por twip.
+    const tiny = paintBucket(s, [100, 70], AZULEJO, { gap: 'none', pixel: 1, lock: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } })!;
+    expect(matrixOf(tiny, [150, 100])).toEqual({ a: 1 / 20, b: 0, c: 0, d: 1 / 20, tx: 0, ty: 0 });
   });
 });

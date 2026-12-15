@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import type { TextEditSession } from './edit';
 import { insertAtCaret } from './edit';
 import { textOf, type TextField } from './field';
-import { sampleField, sampleRun } from './fixtures';
-import type { FontFaceInfo } from './sfnt';
+import { fakeEnvironmentOf, fakeFont, sampleField, sampleRun } from './fixtures';
+import type { FontEnvironment } from './fonts';
+import type { FontFaceInfo, FontFile } from './sfnt';
+import { layoutText } from './layout';
+import { textPropsFaces } from './textFlow';
+import { textMenuChange } from './textMenu';
 import {
-  applyTextChange, applyToToolAttributes, changeTextType, clampFontSize, clampLetterSpacing, clampParagraph, paragraphRange, pendingAfter, textChangeEnabled, textChangeStep, toggledValue,
+  applyTextChange, applyToToolAttributes, changeTextType, clampFontSize, clampLetterSpacing, clampParagraph, paragraphRange, pendingAfter, textChangeEcho, textChangeEnabled, textChangeStep, toggledValue,
   type TextChange,
 } from './textProps';
 import { TEXT_TOOL_FACTORY } from './textTool';
@@ -319,5 +323,334 @@ describe('textFlow: cada mudança é um passo', () => {
     const st = sim();
     st.selectionDoubleClick(0, [101, 101]);
     expect(st.scrollHandle()).toBe(false);
+  });
+});
+
+describe('textProps: fontes de símbolo e o formato único do Dynamic', () => {
+  // Symbol falsa (tabela de símbolo, classe Symbolic) e Times falsa: o catálogo é o do ambiente, a escolha da família acha o PostScript nele.
+  const symbolFont = fakeFont({ family: 'Symbol', symbol: true, familyClass: 0x0c03, serifStyle: 5, codePages: 0x80000000, advances: { 97: 700, 98: 650, 103: 600, 100: 600 } });
+  const timesFont = fakeFont({ family: 'Times New Roman', advances: { 97: 450, 98: 500, 103: 500, 100: 500, 109: 700, 120: 500 } });
+  const attrs = { ...TEXT_TOOL_FACTORY, face: 'Times New Roman', size: 10 };
+  /** Um campo "Area = abg m2" já digitado e deixado em edição com a palavra abg selecionada (de 7 a 10). */
+  const editing = (over: Partial<typeof attrs> = {}): TextPropsSim => {
+    const s = new TextPropsSim(fakeEnvironmentOf([timesFont, symbolFont]), { ...attrs, ...over });
+    s.textPress([100, 100]);
+    s.type('Area = abg m2');
+    s.press(key('Escape'));
+    s.selectionDoubleClick(0, [101, 101]);
+    s.press(key('Home'));
+    for (let i = 0; i < 7; i++) s.press(key('ArrowRight'));
+    for (let i = 0; i < 3; i++) s.press(key('ArrowRight', { shift: true }));
+    return s;
+  };
+  const runs = (s: TextPropsSim): [string, string][] => s.edited()!.text!.runs.map((r) => [r.characters, r.face]);
+  const symbolChange: TextChange = { kind: 'family', face: 'Symbol', via: 'panel' };
+
+  it('Static: família escolhida com trecho selecionado muda só ele; a letra digitada logo depois entra no trecho e a do fim segue o último', () => {
+    const s = editing();
+    const rows = s.rows().length;
+    expect(s.change(symbolChange)).toBe(true);
+    expect(runs(s)).toEqual([['Area = ', 'Times New Roman'], ['abg', 'Symbol'], [' m2', 'Times New Roman']]);
+    expect(s.edited()!.text!.runs[1]).toMatchObject({ postScript: 'Symbol' });
+    expect(s.rows().slice(rows)).toEqual(['Apply Font']);
+    // o cursor logo depois do trecho: a letra digitada fica em Symbol, com o código comum
+    s.press(key('ArrowRight'));
+    s.type('d');
+    expect(runs(s)).toEqual([['Area = ', 'Times New Roman'], ['abgd', 'Symbol'], [' m2', 'Times New Roman']]);
+    // no fim do campo: na fonte do último trecho
+    s.press(key('End'));
+    s.type('x');
+    expect(runs(s)).toEqual([['Area = ', 'Times New Roman'], ['abgd', 'Symbol'], [' m2x', 'Times New Roman']]);
+    expect(s.undo()).toBe(true);
+  });
+
+  it('Dynamic sem Render as HTML: mudança de letra com trecho ou com o cursor vale para o campo inteiro, num passo; com HTML e no Static só o trecho', () => {
+    // com a palavra selecionada: o campo inteiro em Symbol, um passo
+    const s = editing({ textType: 'dynamic' });
+    const rows = s.rows().length;
+    expect(s.change(symbolChange)).toBe(true);
+    expect(runs(s)).toEqual([['Area = abg m2', 'Symbol']]);
+    expect(s.rows().slice(rows)).toEqual(['Apply Font']);
+    expect(s.undo()).toBe(true);
+    expect(runs(s)).toEqual([['Area = abg m2', 'Times New Roman']]);
+    // só com o cursor: também no documento (não fica pendente) e no campo inteiro
+    s.press(key('ArrowRight'));
+    expect(s.change(symbolChange)).toBe(true);
+    expect(runs(s)).toEqual([['Area = abg m2', 'Symbol']]);
+    expect(s.state.session!.pending).toBeUndefined();
+    // outra mudança de letra segue a mesma regra (tamanho de um trecho vale para o campo)
+    s.press(key('Home'));
+    s.press(key('ArrowRight', { shift: true }));
+    expect(s.change({ kind: 'size', size: 30 })).toBe(true);
+    expect(s.edited()!.text!.runs.map((r) => [r.characters, r.size])).toEqual([['Area = abg m2', 30]]);
+    // com Render as HTML o campo guarda os trechos: só o selecionado muda
+    const html = editing({ textType: 'dynamic', renderAsHTML: true });
+    expect(html.change(symbolChange)).toBe(true);
+    expect(runs(html)).toEqual([['Area = ', 'Times New Roman'], ['abg', 'Symbol'], [' m2', 'Times New Roman']]);
+    // o Input fica como era (cada trecho com o seu formato)
+    const input = editing({ textType: 'input' });
+    expect(input.change(symbolChange)).toBe(true);
+    expect(runs(input)).toEqual([['Area = ', 'Times New Roman'], ['abg', 'Symbol'], [' m2', 'Times New Roman']]);
+  });
+
+  it('applyTextChange e pendingAfter: formato único só no Dynamic sem HTML, e só nas mudanças de letra', () => {
+    const plain = field('Hello world', { textType: 'dynamic', renderAsHTML: false });
+    const withRuns = { ...plain, runs: [sampleRun({ characters: 'Hello ', size: 20 }), sampleRun({ characters: 'world', size: 20, bold: true })] };
+    // trecho, cursor e campo inteiro dão o mesmo resultado
+    for (const range of [[0, 3], [2, 2], null] as const) expect(apply(withRuns, { kind: 'size', size: 40 }, range).runs.map((r) => [r.characters, r.size])).toEqual([['Hello world'.slice(0, 6), 40], ['world', 40]]);
+    // a de parágrafo e a do campo não mudam de regra
+    expect(apply(withRuns, { kind: 'alignment', alignment: 'right' }, [0, 3]).runs.map((r) => r.alignment)).toEqual(['right', 'right']);
+    const session: TextEditSession = { layer: 0, frame: 0, element: 0, anchor: 1, caret: 1 };
+    expect(pendingAfter(session, plain, { kind: 'toggleBold' }, catalog)).toBeNull();
+    // com HTML e no Static o cursor segue pendente e o trecho só o trecho
+    const html = { ...withRuns, renderAsHTML: true };
+    expect(pendingAfter(session, html, { kind: 'toggleBold' }, catalog)?.pending).toMatchObject({ bold: true });
+    expect(apply(html, { kind: 'size', size: 40 }, [0, 3]).runs.map((r) => [r.characters, r.size])).toEqual([['Hel', 40], ['lo ', 20], ['world', 20]]);
+    const stat = { ...withRuns, textType: 'static' as const };
+    expect(apply(stat, { kind: 'size', size: 40 }, [0, 3]).runs.map((r) => [r.characters, r.size])).toEqual([['Hel', 40], ['lo ', 20], ['world', 20]]);
+    expect(pendingAfter(session, stat, { kind: 'toggleBold' }, catalog)?.pending).toMatchObject({ bold: true });
+  });
+});
+
+describe('textFlow: as faces que a mudança pede antes de aplicar', () => {
+  // O catálogo conhece as faces (o Properties as lista); o ambiente só tem o arquivo das que já foram lidas.
+  const times = fakeFont({ family: 'Times New Roman', postScript: 'TimesNewRomanPSMT', advances: { 97: 450, 98: 500, 103: 500, 109: 700, 50: 500 } });
+  const timesBold = fakeFont({ family: 'Times New Roman', postScript: 'TimesNewRomanPS-BoldMT', bold: true, advances: { 97: 500, 98: 550, 103: 500, 109: 800, 50: 500 } });
+  const arial = fakeFont({ family: 'Arial', postScript: 'ArialMT', advances: { 97: 600, 98: 600, 103: 600, 109: 900, 50: 600 } });
+  const arialBold = fakeFont({ family: 'Arial', postScript: 'Arial-BoldMT', bold: true, advances: { 97: 700, 98: 700, 103: 700, 109: 1000, 50: 700 } });
+  const symbolFont = fakeFont({ family: 'Symbol', postScript: 'Symbol', symbol: true, familyClass: 0x0c03, serifStyle: 5, codePages: 0x80000000, advances: { 97: 700, 98: 650, 103: 600 } });
+  const full = fakeEnvironmentOf([times, timesBold, arial, arialBold, symbolFont]);
+  const lacking = (...fonts: readonly FontFile[]) => ({ ...full, files: new Map([...full.files].filter(([, f]) => !fonts.includes(f))) });
+  const attrs = { ...TEXT_TOOL_FACTORY, face: 'Times New Roman', size: 10 };
+  const arialChange: TextChange = { kind: 'family', face: 'Arial', via: 'panel' };
+  const familyNames = (faces: readonly FontFaceInfo[]): string[] => faces.map((f) => f.fullName);
+
+  /** "Area = abg m2" em Times, o campo em edição com a palavra abg escolhida (de 7 a 10), com o ambiente `env`. */
+  const editing = (env: FontEnvironment, over: Partial<typeof attrs> = {}): TextPropsSim => {
+    const s = new TextPropsSim(env, { ...attrs, ...over });
+    s.textPress([100, 100]);
+    s.type('Area = abg m2');
+    s.press(key('Escape'));
+    s.selectionDoubleClick(0, [101, 101]);
+    s.press(key('Home'));
+    for (let i = 0; i < 7; i++) s.press(key('ArrowRight'));
+    for (let i = 0; i < 3; i++) s.press(key('ArrowRight', { shift: true }));
+    return s;
+  };
+  const faces = (s: TextPropsSim, change: TextChange, env: FontEnvironment = s.env) => textPropsFaces(s.state, change, env);
+  const width = (s: TextPropsSim): number => s.box(s.edited()!)[2];
+
+  it('a família nova sem arquivo é pedida; com o arquivo, nada', () => {
+    const s = editing(lacking(arial));
+    expect(familyNames(faces(s, arialChange))).toEqual(['Arial']);
+    expect(faces(s, arialChange, full)).toEqual([]);
+    // a Symbol lida e a Arial não: só a que falta
+    expect(familyNames(faces(s, { kind: 'family', face: 'Symbol', via: 'panel' }))).toEqual([]);
+    expect(familyNames(faces(editing(lacking(symbolFont)), { kind: 'family', face: 'Symbol', via: 'panel' }))).toEqual(['Symbol']);
+    // a mudança que não muda nada (a família que o trecho já tem) não pede face
+    expect(faces(s, { kind: 'family', face: 'Times New Roman', via: 'panel' })).toEqual([]);
+  });
+
+  it('sem o arquivo da face o campo perderia as letras do trecho na caixa', () => {
+    const s = editing(lacking(arial));
+    const before = width(s);
+    // é por isso que a face é pedida antes de aplicar
+    expect(familyNames(faces(s, arialChange))).toEqual(['Arial']);
+    s.change(arialChange);
+    // a face não lida deixa o trecho sem medida: "abg" sai da caixa, que encolhe
+    expect(width(s)).toBeLessThan(before);
+    // com o arquivo lido (a face pedida chegou) a caixa cobre o texto todo e cresce
+    const ready = editing(full);
+    ready.change(arialChange);
+    expect(width(ready)).toBeGreaterThan(before);
+    expect(faces(ready, arialChange)).toEqual([]);
+  });
+
+  it('Bold pede a face negrita da família; Size e Letter spacing não pedem nada', () => {
+    const s = editing(lacking(timesBold));
+    expect(familyNames(faces(s, { kind: 'toggleBold' }))).toEqual(['Times New Roman Bold']);
+    expect(familyNames(faces(s, { kind: 'fontStyle', style: 'Bold', via: 'panel' }))).toEqual(['Times New Roman Bold']);
+    expect(faces(s, { kind: 'size', size: 30 })).toEqual([]);
+    expect(faces(s, { kind: 'letterSpacing', value: 5 })).toEqual([]);
+    // com a negrita lida, Bold não pede nada
+    expect(faces(s, { kind: 'toggleBold' }, full)).toEqual([]);
+  });
+
+  it('Text > Font pede a face da família e do estilo', () => {
+    const s = editing(lacking(arial, arialBold));
+    expect(familyNames(faces(s, textMenuChange({ kind: 'font', family: 'Arial', style: null })))).toEqual(['Arial']);
+    expect(familyNames(faces(s, textMenuChange({ kind: 'font', family: 'Arial', style: 'Bold' })))).toEqual(['Arial Bold']);
+    // o estilo que a família não tem pede só a face da família
+    expect(familyNames(faces(s, textMenuChange({ kind: 'font', family: 'Arial', style: 'Light' })))).toEqual(['Arial']);
+  });
+
+  it('cursor sem trecho: a face do estilo pendente; a Text sem campo: nada', () => {
+    const s = editing(lacking(arial));
+    s.press(key('ArrowRight')); // o trecho recolhe: o cursor sem trecho
+    expect(s.state.session!.anchor).toBe(s.state.session!.caret);
+    expect(familyNames(faces(s, arialChange))).toEqual(['Arial']);
+    expect(faces(s, arialChange, full)).toEqual([]);
+    // mudança que não muda o estilo pendente
+    expect(faces(s, { kind: 'family', face: 'Times New Roman', via: 'panel' })).toEqual([]);
+    // sem campo: a Text guarda só os atributos do próximo campo
+    const tool = new TextPropsSim(lacking(arial), attrs);
+    expect(faces(tool, arialChange)).toEqual([]);
+  });
+
+  it('campos escolhidos: a face de cada campo que muda', () => {
+    const s = editing(lacking(arial));
+    s.press(key('Escape'));
+    expect(s.state.selection).not.toBeNull();
+    expect(familyNames(faces(s, arialChange))).toEqual(['Arial']);
+    expect(faces(s, { kind: 'size', size: 30 })).toEqual([]);
+  });
+
+  it('Dynamic e Input: a face do trecho também', () => {
+    for (const textType of ['dynamic', 'input'] as const) {
+      const s = editing(lacking(arial), { textType, renderAsHTML: true });
+      expect(familyNames(faces(s, arialChange))).toEqual(['Arial']);
+    }
+    // o Dynamic sem HTML muda o campo inteiro, e os trechos de antes também precisam do arquivo
+    const plain = editing(lacking(arial, times), { textType: 'dynamic' });
+    expect(familyNames(faces(plain, arialChange))).toEqual(['Arial']);
+  });
+
+  it('é pura: não muda o estado nem o ambiente', () => {
+    const s = editing(lacking(arial));
+    const before = s.state;
+    faces(s, arialChange);
+    expect(s.state).toBe(before);
+  });
+});
+
+describe('textFlow: a caixa acompanha a letra do trecho', () => {
+  const times = fakeFont({ family: 'Times New Roman', postScript: 'TimesNewRomanPSMT', advances: { 97: 450, 98: 500, 103: 500, 109: 700, 50: 500 } });
+  const arial = fakeFont({ family: 'Arial', postScript: 'ArialMT', advances: { 97: 600, 98: 600, 103: 600, 109: 900, 50: 600 } });
+  // A Verdana falsa sobe e desce mais que as outras: a linha fica mais alta e a linha de base desce.
+  const verdana = fakeFont({ family: 'Verdana', postScript: 'Verdana', win: [1000, 300], advances: { 97: 700, 98: 700, 103: 700, 109: 1100, 50: 700 } });
+  const env = fakeEnvironmentOf([times, arial, verdana]);
+  const attrs = { ...TEXT_TOOL_FACTORY, face: 'Times New Roman', size: 10 };
+  const change = (face: string): TextChange => ({ kind: 'family', face, via: 'panel' });
+
+  /** "Area = abg m2" em Times; sem `drag` o campo cresce, com `drag` é de largura fixa. O trecho escolhido [from, to) (abg = 7 a 10). */
+  const editing = (drag: [number, number] | null = null, range: readonly [number, number] = [7, 10]): TextPropsSim => {
+    const s = new TextPropsSim(env, attrs);
+    s.textPress([100, 100], drag);
+    s.type('Area = abg m2');
+    s.press(key('Escape'));
+    s.selectionDoubleClick(0, [101, 101]);
+    s.press(key('Home'));
+    for (let i = 0; i < range[0]; i++) s.press(key('ArrowRight'));
+    for (let i = range[0]; i < range[1]; i++) s.press(key('ArrowRight', { shift: true }));
+    return s;
+  };
+  const box = (s: TextPropsSim) => s.box(s.edited()!);
+  const baseline = (s: TextPropsSim): number => layoutText(s.edited()!.text!, env, { editing: true }).lines[0]!.baseline / 20;
+  const selected = (s: TextPropsSim): [number, number] => [s.state.session!.anchor, s.state.session!.caret];
+
+  it('mudar a família de um trecho refaz o campo que cresce na hora: a caixa cobre o texto todo, cresce e encolhe', () => {
+    const s = editing();
+    const [x0, y0, w0, h0] = box(s);
+    expect(s.change(change('Arial'))).toBe(true);
+    const [x1, y1, w1, h1] = box(s);
+    // "abg" passa de 14,5 a 18 px: a linha inteira (inclusive " m2") fica dentro da caixa
+    expect(w1 - w0).toBeCloseTo(3.5, 6);
+    expect([x1, y1, h1]).toEqual([x0, y0, h0]);
+    // outra família mais larga ainda: cresce de novo; a Times de volta encolhe até a caixa de antes
+    expect(s.change(change('Verdana'))).toBe(true);
+    expect(box(s)[2] - w0).toBeCloseTo(6.5, 6);
+    expect(s.change(change('Times New Roman'))).toBe(true);
+    expect(box(s)[2]).toBeCloseTo(w0, 6);
+    // Ctrl+A e a mudança no texto inteiro: a caixa acompanha as letras todas
+    s.press(key('a', { ctrl: true }));
+    s.change(change('Arial'));
+    const whole = box(s)[2];
+    const alone = editing();
+    alone.press(key('a', { ctrl: true }));
+    alone.change(change('Arial'));
+    expect(whole).toBe(box(alone)[2]);
+  });
+
+  it('X e Y ficam; a linha de base desce o que a maior subida da linha pedir', () => {
+    const s = editing();
+    const [x0, y0, , h0] = box(s);
+    const base0 = baseline(s);
+    s.change(change('Verdana'));
+    const [x1, y1, , h1] = box(s);
+    expect([x1, y1]).toEqual([x0, y0]);
+    // a Verdana sobe 2 px mais (win 1000 contra 800 em 10 px) e desce 1 px mais: a linha de base desce 2 e a caixa ganha 3
+    expect(baseline(s) - base0).toBeCloseTo(2, 6);
+    expect(h1 - h0).toBeCloseTo(3, 6);
+    // a linha de uma família menor devolve a caixa
+    s.change(change('Times New Roman'));
+    expect(baseline(s)).toBeCloseTo(base0, 6);
+    expect(box(s)[3]).toBeCloseTo(h0, 6);
+  });
+
+  it('largura fixa: a largura fica, a quebra e a altura acompanham', () => {
+    const s = editing([164, 100]);
+    const [, , w0, h0] = box(s);
+    expect(s.edited()!.text!.autoExpand).toBe(false);
+    s.change(change('Verdana')); // 6,5 px a mais na linha (61 para 67,5 em 64): o " m2" desce para a 2ª linha
+    const [, , w1, h1] = box(s);
+    expect(w1).toBe(w0);
+    expect(h1).toBeGreaterThan(h0);
+    expect(layoutText(s.edited()!.text!, env, { editing: true }).lines).toHaveLength(2);
+    s.change(change('Times New Roman'));
+    expect(box(s)[2]).toBe(w0);
+    expect(box(s)[3]).toBeCloseTo(h0, 6);
+  });
+
+  it('Desfazer volta a letra e a caixa juntas com o trecho escolhido; Refazer igual', () => {
+    const s = editing();
+    const before = box(s);
+    const rows = s.rows().length;
+    s.change(change('Arial'));
+    const after = box(s);
+    expect(s.rows().slice(rows)).toEqual(['Apply Font']);
+    expect(s.undo()).toBe(true);
+    expect(box(s)).toEqual(before);
+    expect(selected(s)).toEqual([7, 10]);
+    expect(s.edited()!.text!.runs.map((r) => r.face)).toEqual(['Times New Roman']);
+    expect(s.redo()).toBe(true);
+    expect(box(s)).toEqual(after);
+    expect(selected(s)).toEqual([7, 10]);
+    expect(s.edited()!.text!.runs.map((r) => [r.characters, r.face])).toEqual([['Area = ', 'Times New Roman'], ['abg', 'Arial'], [' m2', 'Times New Roman']]);
+  });
+
+  it('a família digitada com Enter grava a mesma linha duas vezes: o primeiro Desfazer não muda nada', () => {
+    const s = editing();
+    const before = box(s);
+    const rows = s.rows().length;
+    s.change({ kind: 'family', face: 'Arial', via: 'typed' });
+    const after = box(s);
+    expect(s.rows().slice(rows)).toEqual(['Apply Font', 'Apply Font']);
+    s.undo();
+    expect(box(s)).toEqual(after);
+    expect(s.edited()!.text!.runs.map((r) => r.face)).toContain('Arial');
+    s.undo();
+    expect(box(s)).toEqual(before);
+    expect(selected(s)).toEqual([7, 10]);
+    // a escolhida na lista grava uma só
+    const listed = editing();
+    const n = listed.rows().length;
+    listed.change(change('Arial'));
+    expect(listed.rows().slice(n)).toEqual(['Apply Font']);
+  });
+
+  it('a mudança digitada só repete a linha na edição; nos campos escolhidos e na Text é uma só', () => {
+    const typed: TextChange = { kind: 'family', face: 'Arial', via: 'typed' };
+    expect(textChangeEcho(typed)).toBe('text.applyFont');
+    expect(textChangeEcho(change('Arial'))).toBeNull();
+    expect(textChangeEcho({ kind: 'family', face: 'Arial', via: 'menu' })).toBeNull();
+    expect(textChangeEcho({ kind: 'size', size: 9 })).toBeNull();
+    const s = editing();
+    s.press(key('Escape'));
+    const rows = s.rows().length;
+    s.change(typed);
+    expect(s.rows().slice(rows)).toEqual(['Apply Font']);
+    const tool = new TextPropsSim(env, attrs);
+    tool.change(typed);
+    expect(tool.rows()).toEqual([]);
   });
 });

@@ -19,11 +19,13 @@ import type { TextLayout } from '../core/text/layout';
 import { textEditMarks } from '../core/text/textTool';
 import { GRADIENT_HALF_PX } from '../core/gradient';
 import { FOCAL_TRIANGLE_PX, GRADIENT_AXIS_COLOR, GRADIENT_CIRCLE_COLOR, GRADIENT_HANDLE_PX, GRADIENT_LINE_COLOR, type GradientHandles } from '../core/gradientTransform';
+import { BITMAP_HANDLE_PX, type BitmapHandles } from '../core/bitmapTransform';
 import { placedFrame } from '../core/group';
 import type { OnionDraw } from '../core/onion';
 import { INSTANCE_HIGHLIGHT_COLOR, type InstanceMarks } from '../core/symbol';
 import { pointAt, segmentLength, type Box, type Point } from '../core/geometry';
-import { fillLoops, isRoughPattern, type Shape, type Stroke } from '../core/shape';
+import { isRoughPattern, type Shape, type Stroke } from '../core/shape';
+import type { SelectedPaintStep } from '../core/selectionPaint';
 import { roughLineWidth, roughMarks } from '../core/roughStroke';
 import { paintLayers } from './maskPaint';
 import { context2d, newCanvas, type ScratchCanvas } from './canvasFactory';
@@ -33,10 +35,12 @@ import type { ReshapePreview } from '../core/reshape';
 import type { AlignGuide, Snapped } from '../core/snap';
 import { HINT_MARKER_SIZE, HINT_OUTLINE_COLOR, SHAPE_HINT_COLORS, type HintMarker } from '../core/shapeHints';
 import { ANCHOR_FILL, ANCHOR_SIZE_PX, type SubselectionView } from '../core/subselection';
-import { addDiscs, drawOutline, drawShape, drawShown, drawTextElement, marksOf, strokeQuad, tracePath, traceOutline } from './contentDraw';
+import { addDiscs, drawFills, drawOutline, drawShape, drawShown, drawStrokes, drawTextElement, marksOf, strokeQuad, traceOutline, visibleFillPaths } from './contentDraw';
 
 export {
+  beginScreenSampling,
   beginStageCull,
+  beginStageSampling,
   beginTextAuthoring,
   drawBitmapElement,
   drawCacheOn,
@@ -56,6 +60,8 @@ export {
   resetDrawCacheStats,
   setDrawCache,
   withExactText,
+  withScreenSampling,
+  withStageSampling,
   withTextAuthoring,
 } from './contentDraw';
 export type { DrawCacheStats } from './contentDraw';
@@ -227,27 +233,29 @@ function devicePattern(ctx: CanvasRenderingContext2D, source: ScratchCanvas): Ca
 }
 
 /**
- * Destaque de seleção do original: pontos de 1 pixel na cor invertida, a cada 4 pixels com linhas
- * alternadas a cada 2 (preenchimentos); traços engrossados para ~3 pixels com pontos mais densos.
- *
+ * Os pontos do destaque sobre a área dos preenchimentos: `difference` com o ladrilho 4 × 4 de dois pontos brancos de 1 pixel do dispositivo, que inverte a cor de baixo.
+ * Pintados antes dos traços (selectedPaintSteps): o traço fica por cima, inteiro, como no original.
  */
-export function drawSelectionHighlight(ctx: CanvasRenderingContext2D, shape: Shape, pixel: number, strokes?: { shape: Shape; edges: ReadonlySet<number> }) {
+export function drawFillHighlight(ctx: CanvasRenderingContext2D, shape: Shape): void {
   fillPatternTile ??= tile(4, [[0, 0], [2, 2]]);
+  ctx.save();
+  ctx.globalCompositeOperation = 'difference';
+  ctx.fillStyle = devicePattern(ctx, fillPatternTile);
+  for (const path of visibleFillPaths(ctx, shape)) ctx.fill(path, 'nonzero');
+  ctx.restore();
+}
+
+/**
+ * O destaque dos traços (os de `edges`, ou todos): engrossados para ~3 pixels, com pontos invertidos por cima, mais densos que os do preenchimento. Com a seleção
+ * parada os traços vêm da forma inteira de antes (o padrão não muda ao selecionar um pedaço), só os de `edges`.
+ */
+export function drawStrokeHighlight(ctx: CanvasRenderingContext2D, shape: Shape, pixel: number, edges?: ReadonlySet<number>): void {
   strokePatternTile ??= tile(2, [[0, 0]]);
   ctx.save();
-  for (const { loops } of fillLoops(shape)) {
-    const path = new Path2D();
-    loops.forEach((loop) => tracePath(path, loop));
-    ctx.globalCompositeOperation = 'difference';
-    ctx.fillStyle = devicePattern(ctx, fillPatternTile);
-    ctx.fill(path, 'nonzero');
-  }
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  // Com a seleção parada os traços vêm de `strokes.shape` (o padrão não muda ao selecionar um pedaço), só os de `strokes.edges`.
-  const source = strokes?.shape ?? shape;
-  const picked = (i: number) => !strokes || strokes.edges.has(i);
-  for (const [i, e] of source.edges.entries()) {
+  const picked = (i: number) => !edges || edges.has(i);
+  for (const [i, e] of shape.edges.entries()) {
     if (!e.stroke || e.stroke.pattern || !picked(i)) continue;
     const path = new Path2D();
     path.moveTo(e.seg.a[0], e.seg.a[1]);
@@ -256,14 +264,14 @@ export function drawSelectionHighlight(ctx: CanvasRenderingContext2D, shape: Sha
     highlightStroke(ctx, path, e.stroke, pixel);
   }
   // Tracejado e pontilhado: o destaque só nos traços e nos pontos (os vãos ficam vazios).
-  for (const chain of strokeChains(source)) {
+  for (const chain of strokeChains(shape)) {
     const stroke = chain.edges[0]!.stroke!;
     if (!stroke.pattern) continue;
     if (isRoughPattern(stroke.pattern)) {
-      highlightRough(ctx, source, chain, stroke, picked, pixel);
+      highlightRough(ctx, shape, chain, stroke, picked, pixel);
       continue;
     }
-    const marks = marksOf(source, chain, stroke);
+    const marks = marksOf(shape, chain, stroke);
     const path = new Path2D();
     for (const dash of marks.dashes) {
       if (!dash.edges.some(picked)) continue;
@@ -283,6 +291,18 @@ export function drawSelectionHighlight(ctx: CanvasRenderingContext2D, shape: Sha
     highlightStroke(ctx, path, stroke, pixel);
   }
   ctx.restore();
+}
+
+/** Pinta os passos de `selectedPaintSteps`, na ordem, por uma tabela kind → pintor. */
+const SELECTED_PAINTERS: { readonly [K in SelectedPaintStep['kind']]: (ctx: CanvasRenderingContext2D, step: Extract<SelectedPaintStep, { kind: K }>, pixel: number) => void } = {
+  fills: (ctx, step) => drawFills(ctx, step.shape),
+  fillDots: (ctx, step) => drawFillHighlight(ctx, step.shape),
+  strokes: (ctx, step, pixel) => drawStrokes(ctx, step.shape, pixel),
+  strokeHighlight: (ctx, step, pixel) => drawStrokeHighlight(ctx, step.shape, pixel, step.edges),
+};
+
+export function drawSelectedShape(ctx: CanvasRenderingContext2D, steps: readonly SelectedPaintStep[], pixel: number): void {
+  for (const step of steps) (SELECTED_PAINTERS[step.kind] as (ctx: CanvasRenderingContext2D, step: SelectedPaintStep, pixel: number) => void)(ctx, step, pixel);
 }
 
 /**
@@ -997,6 +1017,73 @@ export function drawGradientHandles(ctx: CanvasRenderingContext2D, h: GradientHa
     ctx.strokeStyle = '#000000'; // doc-color
     ctx.stroke();
   }
+  ctx.restore();
+}
+
+/**
+ * As alças do ladrilho de um preenchimento de bitmap (Gradient Transform): a moldura de 1 px em GRADIENT_AXIS_COLOR e as sete alças brancas com contorno preto, de
+ * BITMAP_HANDLE_PX de lado: centro e giro (círculos), tamanho (círculo com a seta na diagonal), largura e altura (quadrados com a seta no eixo) e as duas
+ * inclinações (barras ao longo da borda, com a seta no sentido dela). Giram com os eixos do ladrilho. Desenhos próprios.
+ */
+export function drawBitmapHandles(ctx: CanvasRenderingContext2D, h: BitmapHandles, pixel: number): void {
+  const half = pixel / 2;
+  const at = (p: Point): Point => [p[0] + half, p[1] + half];
+  const [u, v] = [h.axisU, h.axisV];
+  ctx.save();
+  ctx.lineWidth = pixel;
+  ctx.strokeStyle = GRADIENT_AXIS_COLOR;
+  ctx.beginPath();
+  h.frame.forEach((p, i) => (i === 0 ? ctx.moveTo(...at(p)) : ctx.lineTo(...at(p))));
+  ctx.closePath();
+  ctx.stroke();
+  const on = (c: Point, a: number, b: number): Point => at([c[0] + (u[0] * a + v[0] * b) * pixel, c[1] + (u[1] * a + v[1] * b) * pixel]);
+  const paint = () => {
+    ctx.fillStyle = '#ffffff'; // doc-color
+    ctx.fill();
+    ctx.strokeStyle = '#000000'; // doc-color
+    ctx.stroke();
+  };
+  const circle = (c: Point, diameter: number) => {
+    ctx.beginPath();
+    ctx.arc(...at(c), (diameter / 2 - 0.5) * pixel, 0, Math.PI * 2);
+    paint();
+  };
+  const box = (c: Point, w: number, hh: number) => {
+    ctx.beginPath();
+    ctx.moveTo(...on(c, -w / 2, -hh / 2));
+    ctx.lineTo(...on(c, w / 2, -hh / 2));
+    ctx.lineTo(...on(c, w / 2, hh / 2));
+    ctx.lineTo(...on(c, -w / 2, hh / 2));
+    ctx.closePath();
+    paint();
+  };
+  /** Seta de `c` na direção (a, b) dos eixos do ladrilho, de `len` px de tela, com a ponta aberta. */
+  const arrow = (c: Point, a: number, b: number, len: number) => {
+    const [ta, tb] = [a * len, b * len];
+    ctx.strokeStyle = '#000000'; // doc-color
+    ctx.beginPath();
+    ctx.moveTo(...on(c, -ta / 2, -tb / 2));
+    ctx.lineTo(...on(c, ta / 2, tb / 2));
+    // A ponta: dois traços de 2 px para trás, abertos para os lados.
+    const [sa, sb] = [-b, a];
+    ctx.moveTo(...on(c, ta / 2 - a * 2 + sa * 2, tb / 2 - b * 2 + sb * 2));
+    ctx.lineTo(...on(c, ta / 2, tb / 2));
+    ctx.lineTo(...on(c, ta / 2 - a * 2 - sa * 2, tb / 2 - b * 2 - sb * 2));
+    ctx.stroke();
+  };
+  const P = BITMAP_HANDLE_PX;
+  box(h.skewH, P.skewH, 5);
+  arrow(h.skewH, 1, 0, P.skewH - 4);
+  box(h.skewV, 5, P.skewV);
+  arrow(h.skewV, 0, 1, P.skewV - 4);
+  box(h.width, P.width, P.width);
+  arrow(h.width, 1, 0, P.width - 4);
+  box(h.height, P.height, P.height);
+  arrow(h.height, 0, 1, P.height - 4);
+  circle(h.size, P.size);
+  arrow(h.size, Math.SQRT1_2, -Math.SQRT1_2, P.size - 3);
+  circle(h.rotate, P.rotate);
+  circle(h.center, P.center);
   ctx.restore();
 }
 

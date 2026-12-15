@@ -37,6 +37,17 @@ export interface BuildOptions {
   readonly selection?: number;
   /** Name ID 0 (direitos autorais). */
   readonly copyright?: string;
+  /** cmap só com a subtabela de símbolo (3,0): os glifos 1 a 3 em F041 a F043. */
+  readonly symbol?: boolean;
+  /** Com `symbol`: também a subtabela Unicode (3,1) (A e B nos glifos 1 e 2); a fonte usa a Unicode e não é de símbolo. */
+  readonly unicodeToo?: boolean;
+  /** OS/2 sFamilyClass (u16) e bSerifStyle do PANOSE. */
+  readonly familyClass?: number;
+  readonly serifStyle?: number;
+  /** OS/2 usWinAscent e usWinDescent. */
+  readonly win?: readonly [ascent: number, descent: number];
+  /** hmtx: a margem esquerda do glifo 1 (o retângulo de xMin 0); sem ela 0, como nas fontes bem feitas. */
+  readonly leftBearing?: number;
 }
 
 /** Glifos: 0 .notdef vazio; 1 retângulo 500 × 700; 2 quadrado só com pontos fora da curva; 3 composto do 1 deslocado em (100, 50). */
@@ -56,8 +67,12 @@ export function buildTrueType(opts: BuildOptions = {}): Uint8Array {
   loca.push(...w16(glyf.length / 2));
   const cmap4 = [...w16(4), ...w16(32), ...w16(0), ...w16(4), ...w16(4), ...w16(1), ...w16(0), ...w16(66), ...w16(0xffff), ...w16(0), ...w16(65), ...w16(0xffff), ...w16((1 - 65) & 0xffff), ...w16(1), ...w16(0), ...w16(0)];
   const cmap12 = [...w16(12), ...w16(0), ...w32(16 + 24), ...w32(0), ...w32(2), ...w32(65), ...w32(65), ...w32(1), ...w32(0x1f600), ...w32(0x1f600), ...w32(2)];
-  const sub = opts.cmap12 ? cmap12 : cmap4;
-  const cmap = [...w16(0), ...w16(1), ...w16(3), ...w16(opts.cmap12 ? 10 : 1), ...w32(12), ...sub];
+  // Símbolo: o segmento F041 a F043 (glifos 1 a 3), como as fontes de símbolo do Windows.
+  const cmap4Symbol = [...w16(4), ...w16(32), ...w16(0), ...w16(4), ...w16(4), ...w16(1), ...w16(0), ...w16(0xf043), ...w16(0xffff), ...w16(0), ...w16(0xf041), ...w16(0xffff), ...w16((1 - 0xf041) & 0xffff), ...w16(1), ...w16(0), ...w16(0)];
+  const sub = opts.symbol ? cmap4Symbol : opts.cmap12 ? cmap12 : cmap4;
+  const cmap = opts.symbol && opts.unicodeToo
+    ? [...w16(0), ...w16(2), ...w16(3), ...w16(0), ...w32(20), ...w16(3), ...w16(1), ...w32(20 + cmap4Symbol.length), ...cmap4Symbol, ...cmap4]
+    : [...w16(0), ...w16(1), ...w16(3), ...w16(opts.symbol ? 0 : opts.cmap12 ? 10 : 1), ...w32(12), ...sub];
   const nameStrings: [number, string, number][] = [[1, opts.family ?? 'Montada', 0x409], [2, opts.style ?? 'Bold Italic', 0x409], [4, `${opts.family ?? 'Montada'} ${opts.style ?? 'Bold Italic'}`, 0x409], [6, opts.postScript ?? 'Montada-BoldItalic', 0x409]];
   if (opts.copyright) nameStrings.push([0, opts.copyright, 0x409]);
   if (opts.typographic) nameStrings.push([16, opts.typographic[0], 0x409], [17, opts.typographic[1], 0x409]);
@@ -74,8 +89,15 @@ export function buildTrueType(opts: BuildOptions = {}): Uint8Array {
   const head = [...w32(0x10000), ...w32(0x10000), ...w32(0), ...w32(0x5f0f3cf5), ...w16(0), ...w16(1000), ...new Array(16).fill(0), ...w16(0), ...w16(0), ...w16(1000), ...w16(1000), ...w16(3), ...w16(8), ...w16(2), ...w16(0), ...w16(0)];
   const hhea = [...w32(0x10000), ...w16(800), ...w16(-200 & 0xffff), ...w16(0), ...new Array(24).fill(0), ...w16(4)];
   const maxp = [...w32(0x10000), ...w16(4)];
-  const hmtx = [500, 600, 500, 600].flatMap((a) => [...w16(a), ...w16(0)]);
+  const hmtx = [500, 600, 500, 600].flatMap((a, i) => [...w16(a), ...w16(i === 1 ? (opts.leftBearing ?? 0) : 0)]);
   const os2 = opts.codePages === undefined ? [...new Array(62).fill(0), ...w16(opts.selection ?? 33), ...new Array(16).fill(0)] : [...w16(1), ...new Array(60).fill(0), ...w16(opts.selection ?? 33), ...new Array(14).fill(0), ...w32(opts.codePages), ...w32(0)];
+  const patch16 = (at: number, v: number): void => {
+    os2[at] = (v >> 8) & 255;
+    os2[at + 1] = v & 255;
+  };
+  if (opts.familyClass !== undefined) patch16(30, opts.familyClass);
+  if (opts.serifStyle !== undefined) os2[33] = opts.serifStyle;
+  if (opts.win) (patch16(74, opts.win[0]), patch16(76, opts.win[1]));
   const post = [...w32(0x30000), ...w32(0), ...w16(-100 & 0xffff), ...w16(50), ...new Array(20).fill(0)];
   const kern = [...w16(0), ...w16(1), ...w16(0), ...w16(20), ...w16(1), ...w16(1), ...w16(6), ...w16(0), ...w16(0), ...w16(1), ...w16(2), ...w16(-50 & 0xffff)];
   const vdmx = [...w16(1), ...w16(1), ...w16(1), 1, 1, 1, 1, ...w16(12), ...w16(1), 8, 255, ...w16(240), ...w16(215), ...w16(-52 & 0xffff)];

@@ -8,14 +8,16 @@ import {
   openPrefsDialog,
   parsePreferences,
   rememberToolOrientation,
-  runHideUnavailable,
+  runOriginalInterface,
   serializePreferences,
   setExtraFolderDir,
   setOnLaunch as withOnLaunch,
+  withThemePref,
   type Preferences,
   type PrefsDialog,
 } from '../core/preferences';
 import type { TextOrientation } from '../core/text/field';
+import type { ThemePref } from '../core/uiTheme';
 import type { OnLaunch } from '../core/welcome';
 import { setTooltipsEnabled } from './tooltips';
 
@@ -50,6 +52,8 @@ export interface PreferencesActions {
   rememberTextOrientation(orientation: TextOrientation): void;
   /** O Don't show again da tela inicial grava o On launch fora da janela (sem passo de Desfazer, sem o `applied`: a tela continua como está). */
   setOnLaunch(onLaunch: OnLaunch): void;
+  /** O seletor da barra: grava a escolha fora da janela (sem passo de Desfazer, sem o `applied`, como setOnLaunch); o tema muda pelo useUiTheme. */
+  setTheme(theme: ThemePref): void;
   /** Browse... de uma linha da página Flush; relê a janela depois do await (pode ter fechado). */
   browseFolder(key: 'openFolder' | 'exportFolder'): Promise<void>;
 }
@@ -58,12 +62,12 @@ interface Args {
   tell(message: string): Promise<void>;
   /** As preferências mudaram (o OK, ou o arquivo que chegou na partida): o App aplica o que mora nele (o limite do histórico). */
   applied(prev: Preferences, next: Preferences): void;
-  /** Lote e e2e (LaunchInfo.originalInterface) partem com "Hide features unavailable" desmarcada; o OK da janela vale como marcado. */
+  /** Lote e e2e (LaunchInfo.originalInterface) partem com "Hide features unavailable", "Show theme switcher" e "Stroke hinting on by default" desmarcadas; o OK da janela vale como marcado. */
   originalInterface?: boolean;
 }
 
 export function usePreferences(args: Args): PreferencesActions {
-  const [prefs, setPrefs] = useState<Preferences>(() => runHideUnavailable(FACTORY_PREFERENCES, args.originalInterface === true));
+  const [prefs, setPrefs] = useState<Preferences>(() => runOriginalInterface(FACTORY_PREFERENCES, args.originalInterface === true));
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const [dialog, setDialog] = useState<PrefsDialog | null>(null);
@@ -83,7 +87,7 @@ export function usePreferences(args: Args): PreferencesActions {
       if (!alive) return;
       setLoaded(true);
       if (touched.current) return;
-      const loaded = runHideUnavailable(parsePreferences(text), latest.current.originalInterface === true);
+      const loaded = runOriginalInterface(parsePreferences(text), latest.current.originalInterface === true);
       const prev = prefsRef.current;
       prefsRef.current = loaded;
       setPrefs(loaded);
@@ -147,6 +151,15 @@ export function usePreferences(args: Args): PreferencesActions {
     },
     setOnLaunch: (onLaunch) => {
       const next = withOnLaunch(prefsRef.current, onLaunch);
+      if (next === prefsRef.current) return;
+      touched.current = true;
+      setLoaded(true);
+      prefsRef.current = next;
+      setPrefs(next);
+      window.host?.setPreferences?.(serializePreferences(next));
+    },
+    setTheme: (theme) => {
+      const next = withThemePref(prefsRef.current, theme);
       if (next === prefsRef.current) return;
       touched.current = true;
       setLoaded(true);

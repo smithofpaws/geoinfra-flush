@@ -5,7 +5,7 @@
 // O SWF e o Export Image entram como pedidos do mesmo Worker. A sonda passa a guardar de onde veio cada exportação (a interface ou o MCP), a vez dela na fila
 // (`marks.begun`) e os títulos das janelas de progresso que abriram, na ordem.
 
-export type ExportRunKind = 'gif' | 'mp4' | 'webm' | 'swf' | 'png' | 'jpeg' | 'svg' | 'html';
+export type ExportRunKind = 'gif' | 'mp4' | 'webm' | 'swf' | 'png' | 'jpeg' | 'svg' | 'dxf' | 'html';
 export interface ExportRunStats {
   readonly path: 'worker' | 'main';
   readonly kind: ExportRunKind;

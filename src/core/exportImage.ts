@@ -3,6 +3,10 @@
 // Puro e imutável; nada daqui entra no documento nem no Desfazer.
 
 import { bitmapLocalBox } from './bitmap';
+import { EXPORT_SCREEN_CHAIN, type ScreenChain } from './bitmapSampling';
+import { fieldBox } from './text/field';
+import { DXF_FILTER_BASE_MARGIN, dxfFilterMargin, type DxfFilterMargin } from './dxf/dxfFilterMargin';
+import type { Filter } from './filters';
 import { applyMatrix, compose, IDENTITY, type Matrix } from './affine';
 import {
   keyframeAt,
@@ -23,11 +27,11 @@ import { shownLayerAt } from './looping';
 import { isTweenFrame, type TweenFrame } from './shapeTween';
 import type { Shape } from './shape';
 
-export type ExportFormat = 'png' | 'jpeg' | 'svg';
+export type ExportFormat = 'png' | 'jpeg' | 'svg' | 'dxf';
 export type ExportArea = 'minimum' | 'full';
 
 /** O pedido de uma exportação de imagem já conferido (o que o OK da janela dá); vinha do renderer, o plano do MCP o carrega. */
-export type ExportRequest = { format: 'png'; options: PngExportOptions } | { format: 'jpeg'; options: JpegExportOptions } | { format: 'svg' };
+export type ExportRequest = { format: 'png'; options: PngExportOptions } | { format: 'jpeg'; options: JpegExportOptions } | { format: 'svg' } | { format: 'dxf' };
 
 /** O que sai: uma Timeline (a da cena ou a de um símbolo, em coordenadas dele) num quadro, com a Library e o tamanho e fundo do documento. */
 export interface ExportSource {
@@ -39,6 +43,12 @@ export interface ExportSource {
   readonly height: number;
   /** #rrggbb do documento. */
   readonly background: string;
+  /**
+   * Documento de telas na tela atual: as translações das telas que o plano já soma na matriz, e os bitmaps sem suavização seguem a conta das telas (bitmapSampling.ts). A exportação
+   * desenha a timeline da tela nas coordenadas dela, sem as matrizes das telas (EXPORT_SCREEN_CHAIN, o que exportSource põe); a captura do palco soma a da tela atual na matriz
+   * e leva a cadeia dela (screenChain). Ausente no documento comum e na edição de um símbolo.
+   */
+  readonly screens?: ScreenChain;
 }
 
 /**
@@ -56,6 +66,7 @@ export function exportSource(doc: Doc, symbolId: string | null, frame: number, s
     width: doc.width,
     height: doc.height,
     background: doc.backgroundColor,
+    ...(doc.screens && !item ? { screens: EXPORT_SCREEN_CHAIN } : {}),
   };
 }
 
@@ -101,6 +112,8 @@ export interface ExportFrame {
   readonly layers: readonly (FrameContent | TweenFrame | null)[];
   readonly roles: readonly MaskRole[];
   readonly clips: ReadonlyMap<number, MaskClip | null>;
+  /** Copiado da fonte (ExportSource.screens): o pintor liga a conta das telas na amostragem do bitmap, com a cadeia de telas que o plano já trouxe. */
+  readonly screens?: ScreenChain;
 }
 
 /**
@@ -113,7 +126,7 @@ export function exportFrameOf(source: ExportSource): ExportFrame {
   const layers = t.layers.map((layer, i) => (isFolder(layer) || !layer.visible || roles[i]!.kind === 'hidden' ? null : exportShownLayer(t, i, source.frame, source.library)));
   const clips = new Map<number, MaskClip | null>();
   for (const role of roles) if (role.kind === 'clipped' && !clips.has(role.mask)) clips.set(role.mask, maskClipAt(t, role.mask, source.frame, source.library));
-  return { layers, roles, clips };
+  return { layers, roles, clips, ...(source.screens ? { screens: source.screens } : {}) };
 }
 
 // ---- Caixa do Minimum Image Area ----
@@ -143,8 +156,53 @@ function tweenBox(frame: TweenFrame, m: Matrix | null): Box | null {
   return box;
 }
 
-function elementBox(e: FrameElement, outer: Matrix | null, library: readonly SymbolItem[]): Box | null {
+/** As opções de caixa já com o padrão (nenhuma ligada): o que a recursão carrega. */
+type BoxOptions = Required<Omit<ContentBoxOptions, 'filters'>> & Pick<ContentBoxOptions, 'filters'>;
+const PLAIN_BOX: BoxOptions = { skipHidden: false, bitmapAtOrigin: false, filters: undefined, texts: false };
+
+/** A caixa alinhada aos eixos dos quatro cantos de `box` levados por `m` (sem matriz: a própria caixa). */
+function movedBox(box: Box, m: Matrix | null): Box {
+  const corners: Point[] = [
+    [box.minX, box.minY],
+    [box.maxX, box.minY],
+    [box.maxX, box.maxY],
+    [box.minX, box.maxY],
+  ];
+  const moved = m ? corners.map((p) => applyMatrix(m, p)) : corners;
+  return { minX: Math.min(...moved.map((p) => p[0])), minY: Math.min(...moved.map((p) => p[1])), maxX: Math.max(...moved.map((p) => p[0])), maxY: Math.max(...moved.map((p) => p[1])) };
+}
+
+/** O pixel inteiro do twip mais perto (o erro de ponto flutuante de 351,9999999 não vira 351). */
+const floorPixel = (v: number): number => Math.floor(Math.round(v * 20) / 20);
+
+/**
+ * A caixa de um elemento com filtro ligado no Match Contents e no Minimum Image Area: a margem (`pad`, de `dxfFilterMargin`, pixels do palco) entra sobre a
+ * caixa em pixels inteiros, não somada de cada lado como no DXF. Com (L, T, R, B) = `box` a caixa começa em (L − (pad.left − 2), T − (pad.top − 2)), com o canto
+ * 2 px para dentro (os 2 da base ficam dentro do elemento), e mede ⌊R⌋ − ⌊L⌋ + pad.left + pad.right por ⌊B⌋ − ⌊T⌋ + pad.top + pad.bottom. O canto não é
+ * arredondado (o Match Contents leva ao twip depois; o plano da exportação conta o lado em twips). Puro.
+ */
+export function imageFilterBox(box: Box, pad: DxfFilterMargin): Box {
+  const minX = box.minX - (pad.left - DXF_FILTER_BASE_MARGIN);
+  const minY = box.minY - (pad.top - DXF_FILTER_BASE_MARGIN);
+  const width = floorPixel(box.maxX) - floorPixel(box.minX) + pad.left + pad.right;
+  const height = floorPixel(box.maxY) - floorPixel(box.minY) + pad.top + pad.bottom;
+  return { minX, minY, maxX: minX + width, maxY: minY + height };
+}
+
+/** Os filtros ligados esticam a caixa pela margem de `dxfFilterMargin` (pixels do palco), pela regra pedida: 'dxf' soma a margem de cada lado; 'image' é a `imageFilterBox`. */
+function filtered(box: Box, filters: readonly Filter[] | undefined, options: BoxOptions): Box {
+  const pad = options.filters ? dxfFilterMargin(filters) : null;
+  if (!pad) return box;
+  if (options.filters === 'image') return imageFilterBox(box, pad);
+  return { minX: box.minX - pad.left, minY: box.minY - pad.top, maxX: box.maxX + pad.right, maxY: box.maxY + pad.bottom };
+}
+
+function elementBox(e: FrameElement, outer: Matrix | null, library: readonly SymbolItem[], options: BoxOptions): Box | null {
   const m = e.matrix ? (outer ? compose(outer, e.matrix) : e.matrix) : outer;
+  // O DXF conta o bitmap pela caixa dele sem a posição: de (0, 0) até o tamanho, sem matriz nenhuma.
+  if (e.bitmap && options.bitmapAtOrigin) return bitmapLocalBox(e);
+  // O campo de texto: a caixa do campo (a área com a margem de 2 px), levada pela matriz pelos quatro cantos; o filtro ligado a estica.
+  if (e.text) return options.texts ? filtered(movedBox(fieldBox(e.text), m), e.text.filters, options) : null;
   // O bitmap conta pela caixa dos quatro cantos levados pela matriz (Export Image "content").
   if (e.bitmap) {
     const local = bitmapLocalBox(e)!;
@@ -154,36 +212,51 @@ function elementBox(e: FrameElement, outer: Matrix | null, library: readonly Sym
   }
   if (e.instance) {
     const item = library.find((s) => s.id === e.instance!.symbolId);
-    const box = item ? symbolExportBox(item, library) : null;
+    const box = item ? symbolBoxWith(item, library, options) : null;
     if (!box) return null;
-    const corners: Point[] = [
-      [box.minX, box.minY],
-      [box.maxX, box.minY],
-      [box.maxX, box.maxY],
-      [box.minX, box.maxY],
-    ];
-    const moved = m ? corners.map((p) => applyMatrix(m, p)) : corners;
-    return { minX: Math.min(...moved.map((p) => p[0])), minY: Math.min(...moved.map((p) => p[1])), maxX: Math.max(...moved.map((p) => p[0])), maxY: Math.max(...moved.map((p) => p[1])) };
+    return filtered(movedBox(box, m), e.instance.filters, options);
   }
-  return contentBox({ shape: e.shape, elements: e.elements }, m, library);
+  return contentBox({ shape: e.shape, elements: e.elements }, m, library, options);
 }
 
-function contentBox(c: FrameContent, m: Matrix | null, library: readonly SymbolItem[]): Box | null {
+function contentBox(c: FrameContent, m: Matrix | null, library: readonly SymbolItem[], options: BoxOptions): Box | null {
   let box = shapeBox(c.shape, m);
-  for (const e of c.elements) box = union(box, elementBox(e, m, library));
+  for (const e of c.elements) box = union(box, elementBox(e, m, library, options));
   return box;
 }
+
+/** Como o filtro ligado de uma instância ou de um campo estica a caixa: 'dxf' soma a margem de cada lado (o arquivo DXF); 'image' é a do Match Contents e do Minimum Image Area (`imageFilterBox`). */
+export type FilterBoxRule = 'dxf' | 'image';
+
+/**
+ * Os ajustes da caixa de todos os quadros. Sem nenhum o resultado é o da caixa das formas, dos bitmaps e dos símbolos sem filtro (Show All, miniatura);
+ * o DXF liga `bitmapAtOrigin`, `filters: 'dxf'` e `texts`; o Match Contents e o Minimum Image Area ligam `IMAGE_CONTENT_BOX`.
+ */
+export interface ContentBoxOptions {
+  /** A camada escondida não conta (o Match Contents). */
+  readonly skipHidden?: boolean;
+  /** Bitmap pela caixa local, de (0, 0) até o tamanho, sem a matriz de posição. */
+  readonly bitmapAtOrigin?: boolean;
+  /** Instância e campo de texto com filtro ligado esticam a caixa pela margem de `dxfFilterMargin`, pela regra dada. Ausente: o filtro não mexe na caixa. */
+  readonly filters?: FilterBoxRule;
+  /** O campo de texto entra pela caixa dele (com a margem), levada pela matriz. */
+  readonly texts?: boolean;
+}
+
+/** As opções do Minimum Image Area (`exportContentBox`) e, com `skipHidden`, do Match Contents: o campo conta pela caixa dele e o filtro estica pela regra da imagem. */
+export const IMAGE_CONTENT_BOX: ContentBoxOptions = { texts: true, filters: 'image' };
 
 /**
  * A caixa de todos os quadros de uma Timeline (camadas que não são pasta nem Guide; escondidas entram, menos com `skipHidden`, que é o Match
  * Contents), com meio traço.
  */
-export function timelineContentBox(t: Timeline, library: readonly SymbolItem[], options?: { readonly skipHidden?: boolean }): Box | null {
+export function timelineContentBox(t: Timeline, library: readonly SymbolItem[], opts?: ContentBoxOptions): Box | null {
+  const options: BoxOptions = opts ? { ...PLAIN_BOX, ...opts } : PLAIN_BOX;
   const exported = exportTimeline(t);
   let box: Box | null = null;
   const frames = timelineFrameCount(t);
   exported.layers.forEach((layer, i) => {
-    if (isFolder(layer) || layer.layerType === 'guide' || (options?.skipHidden && !layer.visible)) return;
+    if (isFolder(layer) || layer.layerType === 'guide' || (options.skipHidden && !layer.visible)) return;
     const seen = new Set<unknown>();
     for (let f = 0; f < frames; f++) {
       // Um keyframe sem tween mostra sempre o mesmo conteúdo: conta uma vez.
@@ -195,7 +268,7 @@ export function timelineContentBox(t: Timeline, library: readonly SymbolItem[], 
       }
       const shown = exportShownLayer(exported, i, f, library);
       if (!shown) continue;
-      box = union(box, isTweenFrame(shown) ? tweenBox(shown, null) : contentBox(shown, null, library));
+      box = union(box, isTweenFrame(shown) ? tweenBox(shown, null) : contentBox(shown, null, library, options));
     }
   });
   return box;
@@ -211,7 +284,7 @@ export function frameContentBox(t: Timeline, frame: number, library: readonly Sy
     if (isFolder(layer)) return;
     const shown = exportShownLayer(t, i, frame, library);
     if (!shown) return;
-    box = union(box, isTweenFrame(shown) ? tweenBox(shown, place ?? null) : contentBox(shown, place ?? null, library));
+    box = union(box, isTweenFrame(shown) ? tweenBox(shown, place ?? null) : contentBox(shown, place ?? null, library, PLAIN_BOX));
   });
   return box;
 }
@@ -223,33 +296,45 @@ export function frameContentBox(t: Timeline, frame: number, library: readonly Sy
 export function layerFrameContentBox(t: Timeline, index: number, frame: number, library: readonly SymbolItem[]): Box | null {
   const shown = exportShownLayer(t, index, frame, library);
   if (!shown) return null;
-  return isTweenFrame(shown) ? tweenBox(shown, null) : contentBox(shown, null, library);
+  return isTweenFrame(shown) ? tweenBox(shown, null) : contentBox(shown, null, library, PLAIN_BOX);
 }
 
 /**
  * Caixa do Minimum Image Area: união, em todos os quadros e em todas as camadas que não são pasta nem Guide (escondidas dentro), do conteúdo mostrado:
  * cada aresta pela segmentBounds da geometria (levada pela matriz acumulada dos grupos de fora) aumentada da meia espessura do próprio traço (sem
- * escalar); instância = os 4 cantos da caixa do símbolo (com traço, todos os quadros) levados pela matriz acumulada. null se vazio.
+ * escalar); instância = os 4 cantos da caixa do símbolo (com traço, todos os quadros) levados pela matriz acumulada; campo de texto = os 4 cantos da
+ * caixa do campo; o filtro ligado de uma instância ou de um campo estica a caixa (`imageFilterBox`). null se vazio.
  */
 export function exportContentBox(source: ExportSource): Box | null {
-  return timelineContentBox(source.timeline, source.library);
+  return timelineContentBox(source.timeline, source.library, IMAGE_CONTENT_BOX);
 }
 
-const symbolBoxMemo = new WeakMap<Timeline, WeakMap<readonly SymbolItem[], Box | null>>();
+const symbolBoxMemo = new WeakMap<Timeline, WeakMap<readonly SymbolItem[], Map<string, Box | null>>>();
+
+/** Com as opções que mudam a caixa: a chave do memo (o padrão é a chave vazia). */
+const optionsKey = (o: BoxOptions): string => [o.bitmapAtOrigin && 'b', o.filters && 'f' + o.filters, o.texts && 't'].filter(Boolean).join('');
+
+/** A caixa de um símbolo pelas opções (memo por Timeline, Library e opções): o símbolo dentro de um símbolo usa as mesmas. */
+function symbolBoxWith(item: SymbolItem, library: readonly SymbolItem[], options: BoxOptions): Box | null {
+  let byLibrary = symbolBoxMemo.get(item.timeline);
+  if (!byLibrary) symbolBoxMemo.set(item.timeline, (byLibrary = new WeakMap()));
+  let byOptions = byLibrary.get(library);
+  if (!byOptions) byLibrary.set(library, (byOptions = new Map()));
+  const key = optionsKey(options);
+  if (!byOptions.has(key)) byOptions.set(key, timelineContentBox(item.timeline, library, { ...options, skipHidden: false }));
+  return byOptions.get(key)!;
+}
 
 /** A caixa com meio traço de todos os quadros de um símbolo, nas coordenadas dele (a mesma regra, recursiva, memo por Timeline e Library). */
 export function symbolExportBox(item: SymbolItem, library: readonly SymbolItem[]): Box | null {
-  let byLibrary = symbolBoxMemo.get(item.timeline);
-  if (!byLibrary) symbolBoxMemo.set(item.timeline, (byLibrary = new WeakMap()));
-  if (!byLibrary.has(library)) byLibrary.set(library, timelineContentBox(item.timeline, library));
-  return byLibrary.get(library)!;
+  return symbolBoxWith(item, library, PLAIN_BOX);
 }
 
 // ---- Tamanho e plano ----
 
 type Areas = Readonly<Record<ExportArea, { readonly w: number; readonly h: number }>>;
 
-/** Largura e altura (px do documento, a 72 dpi) da área de cada Include: full = o documento; minimum = exportContentBox, ou 72 × 72 (1 polegada) se vazio. */
+/** Largura e altura (px do documento, a 72 dpi) da área de cada Include: full = o documento; minimum = exportContentBox (com os campos de texto e o filtro), ou 72 × 72 (1 polegada) se vazio. */
 export function exportAreaSizes(source: ExportSource): Areas {
   const box = exportContentBox(source);
   return {

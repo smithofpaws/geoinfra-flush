@@ -192,11 +192,11 @@ function firstItemOf(base: unknown, schema: JsonSchemaProperty, hostile: unknown
 /**
  * Sobre MCP_VALID_ARGS[def.name]: cada propriedade do inputSchema com cada HOSTILE_VALUES ('x=NaN'); cada propriedade de um objeto aninhado (fill, stroke: 'fill.alpha=-0',
  * sobre { color: '#ff0000' }); o 1º item de cada array ('ids[0]=enorme', 'cornerRadii[0]=1e300', 'from[0]=-Inf'); em draw_path, segments[0].to[0], segments[0].control[0] e
- * segments[0].controls[0][0]; e cada HOSTILE_KEYS ('chave __proto__').
+ * segments[0].controls[0][0]; e cada HOSTILE_KEYS ('chave __proto__'). `given` troca argumentos da chamada válida (o export_image em outro formato).
  */
-export function hostileCases(def: McpToolDefinition): HostileCase[] {
+export function hostileCases(def: McpToolDefinition, given?: Readonly<Record<string, unknown>>): HostileCase[] {
   const tool = def.name as McpToolName;
-  const base = MCP_VALID_ARGS[tool];
+  const base = given ? { ...MCP_VALID_ARGS[tool], ...given } : MCP_VALID_ARGS[tool];
   const cases: HostileCase[] = [];
   const add = (label: string, args: Readonly<Record<string, unknown>>) => cases.push({ tool, label, args });
   for (const [key, schema] of Object.entries(def.inputSchema.properties)) {

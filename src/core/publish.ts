@@ -166,11 +166,11 @@ export interface ListItem<T> {
 const items = <T>(rows: readonly (readonly [string, T | null])[]): readonly ListItem<T>[] => rows.map(([label, value]) => ({ label, value }));
 
 export const PLAYER_LIST: readonly ListItem<PlayerVersion>[] = items<PlayerVersion>([
-  ['SWF 1', null], ['SWF 2', null], ['SWF 3', null], ['SWF 4', null], ['SWF 5', null],
-  ['SWF 6', 6], ['SWF 7', 7], ['SWF 8', 8], ['SWF 9', 9], ['SWF 10', 10],
+  ['Flush 1', null], ['Flush 2', null], ['Flush 3', null], ['Flush 4', null], ['Flush 5', null],
+  ['Flush 6', 6], ['Flush 7', 7], ['Flush 8', 8], ['Flush 9', 9], ['Flush 10', 10],
   // O rótulo do original para o AIR leva a marca da empresa: aqui só "AIR 1.5" (decisão 5).
   ['AIR 1.5', null],
-  ['SWF Lite 1.0', null], ['SWF Lite 1.1', null], ['SWF Lite 2.0', null], ['SWF Lite 2.1', null], ['SWF Lite 3.0', null], ['SWF Lite 3.1', null],
+  ['Flush Lite 1.0', null], ['Flush Lite 1.1', null], ['Flush Lite 2.0', null], ['Flush Lite 2.1', null], ['Flush Lite 3.0', null], ['Flush Lite 3.1', null],
 ]);
 export const SCRIPT_LIST: readonly ListItem<ScriptVersion>[] = items<ScriptVersion>([['ActionScript 1.0', 1], ['ActionScript 2.0', 2], ['ActionScript 3.0', 3]]);
 export const LOCAL_SECURITY_LIST: readonly ListItem<boolean>[] = items<boolean>([['Access local files only', false], ['Access network only', true]]);
@@ -189,7 +189,7 @@ export const V_ALIGN_LIST: readonly ListItem<VAlign>[] = items<VAlign>([['Top', 
 
 /** As linhas do Formats: rótulo do original, extensão e se o Flush grava (o original e HTML) ou fica inerte. */
 export const FORMAT_ROWS: readonly { readonly id: string; readonly label: string; readonly ext: string; readonly active: boolean }[] = [
-  { id: 'swf', label: 'SWF (.swf)', ext: 'swf', active: true },
+  { id: 'swf', label: 'Flush (.swf)', ext: 'swf', active: true },
   { id: 'html', label: 'HTML (.html)', ext: 'html', active: true },
   { id: 'gif', label: 'GIF Image (.gif)', ext: 'gif', active: false },
   { id: 'jpeg', label: 'JPEG Image (.jpg)', ext: 'jpg', active: false },
@@ -200,9 +200,9 @@ export const FORMAT_ROWS: readonly { readonly id: string; readonly label: string
 
 export type PublishTab = 'formats' | 'swf' | 'html';
 /** O rótulo de cada aba (o id interno é 'swf'). */
-export const PUBLISH_TAB_LABELS: Readonly<Record<PublishTab, string>> = { formats: 'Formats', swf: 'SWF', html: 'HTML' };
+export const PUBLISH_TAB_LABELS: Readonly<Record<PublishTab, string>> = { formats: 'Formats', swf: 'Flush', html: 'HTML' };
 
-/** As abas visíveis: Formats sempre; SWF com SWF (.swf) marcado; HTML com HTML (.html) marcado. */
+/** As abas visíveis: Formats sempre; a do formato do programa com Flush (.swf) marcado; HTML com HTML (.html) marcado. */
 export function publishTabs(s: PublishSettings): readonly PublishTab[] {
   return ['formats', ...(s.swf ? (['swf'] as const) : []), ...(s.html ? (['html'] as const) : [])];
 }
@@ -313,7 +313,7 @@ export function testMovieBounds(main: { x: number; y: number; width: number; hei
   return { x: Math.floor(main.x + (main.width - outer.width) / 2), y: Math.floor(main.y + (main.height - outer.height) / 2) };
 }
 
-/** Os rótulos do Properties > PUBLISH ("SWF 10", "ActionScript 3.0"). */
+/** Os rótulos do Properties > PUBLISH ("Flush 10", "ActionScript 3.0"). */
 export const playerLabel = (s: PublishSettings): string => PLAYER_LIST.find((i) => i.value === s.player)!.label;
 export const scriptLabel = (s: PublishSettings): string => SCRIPT_LIST.find((i) => i.value === s.script)!.label;
 
@@ -355,5 +355,41 @@ export function publishSectionLayout(rows: ReadonlySet<string>): PublishSectionL
     rows: PUBLISH_ROW_TOPS.filter((r) => !cuts.some((c) => c.row === r.row)).map((r) => ({ row: r.row, dy: shift(r.top) })),
     seps: PUBLISH_SEP_TOPS.filter((s) => !cuts.some((c) => s.top >= c.from && s.top < c.to)).map((s) => ({ id: s.id, top: s.top + shift(s.top) })),
     bodyHeight: PUBLISH_BODY_HEIGHT + shift(228),
+  };
+}
+
+// ---- a janela Publish Settings sem o que o Flush não tem ----
+
+export type ProfileButtonId = 'importExport' | 'new' | 'duplicate' | 'properties' | 'delete';
+/** Os botões do perfil na ordem do original, com a dica (nome do comando); sempre desabilitados: o Flush não tem perfis. */
+export const PROFILE_BUTTONS: readonly { readonly id: ProfileButtonId; readonly title: string }[] = [
+  { id: 'importExport', title: 'Import/Export Profile' },
+  { id: 'new', title: 'New Profile' },
+  { id: 'duplicate', title: 'Duplicate Profile' },
+  { id: 'properties', title: 'Profile Properties' },
+  { id: 'delete', title: 'Delete Profile' },
+];
+
+export interface PublishDialogView {
+  /** O Player: com publish.disabledPlayers só os itens que gravam (Flush 6 a 10); senão PLAYER_LIST (mesma identidade), os outros desabilitados. */
+  readonly players: readonly ListItem<PlayerVersion>[];
+  /** 'hidden' = a linha Script não existe (o valor fica no documento); 'disabled' = aparece com o valor do documento, sem escolha. */
+  readonly script: 'hidden' | 'disabled';
+  /** Os botões mostrados, na ordem; vazio = a linha só com Current profile. */
+  readonly profileButtons: readonly ProfileButtonId[];
+}
+
+const WRITABLE_PLAYERS: readonly ListItem<PlayerVersion>[] = PLAYER_LIST.filter((i) => i.value !== null);
+
+/**
+ * O que a janela Publish Settings mostra, com as linhas escondidas (`publish.disabledPlayers`, `publish.script`, `publish.profileButtons` de
+ * Unavailable.rows) como parâmetro, como publishSectionLayout. Só a lista e a presença mudam: o valor do documento (`player`, `script`) nunca é tocado
+ * (o Player do documento só guarda 6 a 10, que a lista filtrada sempre traz; o ActionScript escondido continua gravado e é o que o Var lê).
+ */
+export function publishDialogView(rows: ReadonlySet<string>): PublishDialogView {
+  return {
+    players: rows.has('publish.disabledPlayers') ? WRITABLE_PLAYERS : PLAYER_LIST,
+    script: rows.has('publish.script') ? 'hidden' : 'disabled',
+    profileButtons: rows.has('publish.profileButtons') ? [] : PROFILE_BUTTONS.map((b) => b.id),
   };
 }

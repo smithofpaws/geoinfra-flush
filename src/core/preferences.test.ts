@@ -332,7 +332,7 @@ describe('Preferences: opções do Flush', () => {
   });
 
   it('serialize e parse guardam extras (caixa, modos e pastas)', () => {
-    const p: Preferences = { ...FACTORY_PREFERENCES, extras: { enabled: false, options: { openFolder: { mode: 'fixed', dir: 'C:/a' }, exportFolder: { mode: 'last', dir: 'D:/b' }, mcp: { enabled: false, port: 7461 }, autoRecovery: { enabled: false, minutes: 9 }, theme: 'system', interfaceScale: 150, updates: { checkAutomatically: false }, hideUnavailable: false } } };
+    const p: Preferences = { ...FACTORY_PREFERENCES, extras: { enabled: false, options: { openFolder: { mode: 'fixed', dir: 'C:/a' }, exportFolder: { mode: 'last', dir: 'D:/b' }, mcp: { enabled: false, port: 7461 }, autoRecovery: { enabled: false, minutes: 9 }, theme: 'system', interfaceScale: 150, updates: { checkAutomatically: false }, hideUnavailable: false, themeSwitcher: false, strokeHinting: false } } };
     expect(JSON.parse(serializePreferences(p)).extras).toEqual(p.extras);
     expect(parsePreferences(serializePreferences(p))).toEqual(p);
   });
@@ -606,7 +606,7 @@ describe('Preferences: atualização automática', () => {
   });
 });
 
-import { hideUnavailableOf, runHideUnavailable, setHideUnavailable, setExtrasEnabled as setExtrasEnabled0214 } from './preferences';
+import { hideUnavailableOf, runOriginalInterface, setHideUnavailable, setExtrasEnabled as setExtrasEnabled0214 } from './preferences';
 import { UNAVAILABLE } from './unavailable';
 
 describe('Hide features unavailable', () => {
@@ -657,12 +657,178 @@ describe('Hide features unavailable', () => {
     expect(PREF_PAGES.warnings.every((c) => !prefControlEnabled(c, FACTORY_PREFERENCES))).toBe(true);
   });
 
-  it('runHideUnavailable: forçado → false; não forçado → o mesmo objeto', () => {
-    expect(runHideUnavailable(FACTORY_PREFERENCES, false)).toBe(FACTORY_PREFERENCES);
-    const f = runHideUnavailable(FACTORY_PREFERENCES, true);
-    expect(f.extras.options.hideUnavailable).toBe(false);
+  it('runOriginalInterface: lote e roteiro partem sem o seletor, sem esconder o indisponível e sem o Hinting padrão; fora deles o mesmo objeto', () => {
+    expect(runOriginalInterface(FACTORY_PREFERENCES, false)).toBe(FACTORY_PREFERENCES);
+    const f = deepFreeze(runOriginalInterface(FACTORY_PREFERENCES, true));
     expect(f).not.toBe(FACTORY_PREFERENCES);
-    expect(runHideUnavailable(f, true)).toBe(f);
+    expect(f.extras.options.hideUnavailable).toBe(false);
+    expect(f.extras.options.themeSwitcher).toBe(false);
+    expect(f.extras.options.strokeHinting).toBe(false);
+    // só as três caixas mudam: o resto das opções e do arquivo é o mesmo objeto
+    expect(f.extras.options.mcp).toBe(FACTORY_PREFERENCES.extras.options.mcp);
+    expect(f.extras.options.theme).toBe(FACTORY_PREFERENCES.extras.options.theme);
+    expect(f.extras.enabled).toBe(true);
+    expect(runOriginalInterface(f, true)).toBe(f);
+    // uma só das três ligada também muda (as outras ficam como estavam)
+    const onlySwitcher = { ...FACTORY_PREFERENCES, extras: { ...FACTORY_PREFERENCES.extras, options: { ...FACTORY_PREFERENCES.extras.options, hideUnavailable: false, strokeHinting: false } } };
+    const g = runOriginalInterface(onlySwitcher, true);
+    expect(g).not.toBe(onlySwitcher);
+    expect(g.extras.options.themeSwitcher).toBe(false);
+    const onlyHinting = { ...FACTORY_PREFERENCES, extras: { ...FACTORY_PREFERENCES.extras, options: { ...FACTORY_PREFERENCES.extras.options, hideUnavailable: false, themeSwitcher: false } } };
+    const h = runOriginalInterface(onlyHinting, true);
+    expect(h).not.toBe(onlyHinting);
+    expect(h.extras.options.strokeHinting).toBe(false);
+    expect(runOriginalInterface(h, true)).toBe(h);
     expect(FACTORY_PREFERENCES.extras.options.hideUnavailable).toBe(true);
+    expect(FACTORY_PREFERENCES.extras.options.themeSwitcher).toBe(true);
+    expect(FACTORY_PREFERENCES.extras.options.strokeHinting).toBe(true);
+  });
+});
+
+import { setThemeSwitcher, themeSwitcherOf, withThemePref } from './preferences';
+
+describe('Seletor de tema na barra', () => {
+  const open = () => openPrefsDialog(FACTORY_PREFERENCES);
+
+  it('themeSwitcherOf: só com as duas caixas marcadas; o valor fica guardado com a do Flush desmarcada', () => {
+    expect(themeSwitcherOf(FACTORY_PREFERENCES)).toBe(true);
+    const base = FACTORY_PREFERENCES.extras;
+    for (const themeSwitcher of [true, false]) {
+      for (const enabled of [true, false]) {
+        const p = { extras: { ...base, enabled, options: { ...base.options, themeSwitcher } } };
+        expect(themeSwitcherOf(p), `caixa ${themeSwitcher}, Flush ${enabled}`).toBe(enabled && themeSwitcher);
+        // o valor guardado não se perde ao desmarcar a do Flush
+        expect(p.extras.options.themeSwitcher).toBe(themeSwitcher);
+      }
+    }
+  });
+
+  it('setThemeSwitcher muda só o rascunho (o mesmo objeto se igual); OK grava, Cancel descarta', () => {
+    const d = deepFreeze(open());
+    expect(setThemeSwitcher(d, true)).toBe(d);
+    const off = setThemeSwitcher(d, false);
+    expect(off).not.toBe(d);
+    expect(off.draft.extras.options.themeSwitcher).toBe(false);
+    // só a caixa muda: o resto do rascunho é o mesmo objeto
+    expect(off.draft.extras.options.mcp).toBe(d.draft.extras.options.mcp);
+    expect(off.draft.extras.options.theme).toBe(d.draft.extras.options.theme);
+    expect(off.draft.extras.enabled).toBe(true);
+    expect(off.page).toBe(d.page);
+    // Cancel: as preferências de agora não foram tocadas e a janela reaberta parte delas
+    expect(FACTORY_PREFERENCES.extras.options.themeSwitcher).toBe(true);
+    expect(openPrefsDialog(FACTORY_PREFERENCES).draft.extras.options.themeSwitcher).toBe(true);
+    // OK: a caixa do rascunho chega nas preferências, com a do Flush marcada ou não
+    const ok = confirmPrefsDialog(off);
+    expect(ok.ok && ok.prefs.extras.options.themeSwitcher).toBe(false);
+    const nfOff = confirmPrefsDialog(setExtrasEnabled(off, false));
+    expect(nfOff.ok && nfOff.prefs.extras.options.themeSwitcher).toBe(false);
+  });
+
+  it('serialize e parse guardam extras.options.themeSwitcher', () => {
+    const p: Preferences = { ...FACTORY_PREFERENCES, extras: { ...FACTORY_PREFERENCES.extras, options: { ...FACTORY_PREFERENCES.extras.options, themeSwitcher: false } } };
+    expect(JSON.parse(serializePreferences(p)).extras.options.themeSwitcher).toBe(false);
+    expect(parsePreferences(serializePreferences(p)).extras.options.themeSwitcher).toBe(false);
+    expect(parsePreferences(serializePreferences(p)).extras).toEqual(p.extras);
+    const old = JSON.parse(serializePreferences(FACTORY_PREFERENCES));
+    delete old.extras.options.themeSwitcher;
+    expect(parsePreferences(JSON.stringify(old)).extras.options.themeSwitcher).toBe(true);
+  });
+
+  it('withThemePref muda só o tema guardado (o mesmo objeto se igual) e a janela reaberta mostra o mesmo valor', () => {
+    const p = deepFreeze({ ...FACTORY_PREFERENCES });
+    expect(withThemePref(p, 'dark')).toBe(p);
+    const light = withThemePref(p, 'light');
+    expect(light).not.toBe(p);
+    expect(light.extras.options.theme).toBe('light');
+    // nem a caixa do Flush nem o resto mudam: são os mesmos objetos
+    expect(light.extras.enabled).toBe(true);
+    expect(light.extras.options.mcp).toBe(p.extras.options.mcp);
+    expect(light.extras.options.themeSwitcher).toBe(true);
+    expect(light.undoLevels).toBe(p.undoLevels);
+    expect(light.highlight).toBe(p.highlight);
+    expect(p.extras.options.theme).toBe('dark');
+    // com a caixa do Flush desmarcada o valor guardado também muda (e continua sem valer: themePrefOf)
+    const off: Preferences = { ...p, extras: { ...p.extras, enabled: false } };
+    const offLight = withThemePref(off, 'light');
+    expect(offLight.extras.options.theme).toBe('light');
+    expect(offLight.extras.enabled).toBe(false);
+    expect(themePrefOf(offLight)).toBe('dark');
+    // a janela reaberta mostra o mesmo valor, e a ida e volta pelo arquivo também
+    expect(openPrefsDialog(light).draft.extras.options.theme).toBe('light');
+    expect(parsePreferences(serializePreferences(light)).extras.options.theme).toBe('light');
+  });
+});
+
+import { setStrokeHintingDefault, strokeHintingAfterPrefs, strokeHintingOf } from './preferences';
+
+describe('Hinting padrão do traço', () => {
+  const open = () => openPrefsDialog(FACTORY_PREFERENCES);
+  const withHinting = (strokeHinting: boolean, enabled = true): Preferences => ({ ...FACTORY_PREFERENCES, extras: { ...FACTORY_PREFERENCES.extras, enabled, options: { ...FACTORY_PREFERENCES.extras.options, strokeHinting } } });
+
+  it('strokeHintingOf: só com Enable Flush specific options marcada; desmarcada, false com o valor guardado', () => {
+    expect(strokeHintingOf(FACTORY_PREFERENCES)).toBe(true);
+    for (const strokeHinting of [true, false]) {
+      for (const enabled of [true, false]) {
+        const p = withHinting(strokeHinting, enabled);
+        expect(strokeHintingOf(p), `caixa ${strokeHinting}, Flush ${enabled}`).toBe(enabled && strokeHinting);
+        // o valor guardado não se perde ao desmarcar a do Flush
+        expect(p.extras.options.strokeHinting).toBe(strokeHinting);
+      }
+    }
+  });
+
+  it('setStrokeHintingDefault + confirmPrefsDialog grava; o mesmo objeto se igual; serialize/parse ida e volta', () => {
+    const d = deepFreeze(open());
+    expect(setStrokeHintingDefault(d, true)).toBe(d);
+    const off = setStrokeHintingDefault(d, false);
+    expect(off).not.toBe(d);
+    expect(off.draft.extras.options.strokeHinting).toBe(false);
+    // só a caixa muda: o resto do rascunho é o mesmo objeto
+    expect(off.draft.extras.options.mcp).toBe(d.draft.extras.options.mcp);
+    expect(off.draft.extras.options.hideUnavailable).toBe(true);
+    expect(off.draft.extras.enabled).toBe(true);
+    expect(off.page).toBe(d.page);
+    // Cancel: as preferências de agora não foram tocadas e a janela reaberta parte delas
+    expect(FACTORY_PREFERENCES.extras.options.strokeHinting).toBe(true);
+    expect(openPrefsDialog(FACTORY_PREFERENCES).draft.extras.options.strokeHinting).toBe(true);
+    // OK: a caixa do rascunho chega nas preferências, com a do Flush marcada ou não
+    const ok = confirmPrefsDialog(off);
+    expect(ok.ok && ok.prefs.extras.options.strokeHinting).toBe(false);
+    const nfOff = confirmPrefsDialog(setExtrasEnabled(off, false));
+    expect(nfOff.ok && nfOff.prefs.extras.options.strokeHinting).toBe(false);
+    const nfOffOn = confirmPrefsDialog(setExtrasEnabled(d, false));
+    expect(nfOffOn.ok && nfOffOn.prefs.extras.options.strokeHinting).toBe(true);
+    const round = ok.ok ? parsePreferences(serializePreferences(ok.prefs)) : null;
+    expect(round?.extras.options.strokeHinting).toBe(false);
+    expect(JSON.parse(serializePreferences(withHinting(false))).extras.options.strokeHinting).toBe(false);
+    const old = JSON.parse(serializePreferences(FACTORY_PREFERENCES));
+    delete old.extras.options.strokeHinting;
+    expect(parsePreferences(JSON.stringify(old)).extras.options.strokeHinting).toBe(true);
+  });
+
+  it('strokeHintingAfterPrefs: na partida o padrão lido; depois só quando o efetivo muda; null quando não muda', () => {
+    const on = withHinting(true);
+    const off = withHinting(false);
+    const flushOff = withHinting(true, false);
+    // na partida: sempre o efetivo (a barra nasce sem Hinting)
+    expect(strokeHintingAfterPrefs(FACTORY_PREFERENCES, on, true)).toBe(true);
+    expect(strokeHintingAfterPrefs(on, on, true)).toBe(true);
+    expect(strokeHintingAfterPrefs(off, off, true)).toBe(false);
+    expect(strokeHintingAfterPrefs(flushOff, flushOff, true)).toBe(false);
+    // depois: só quando o efetivo difere do de antes
+    expect(strokeHintingAfterPrefs(on, off, false)).toBe(false);
+    expect(strokeHintingAfterPrefs(off, on, false)).toBe(true);
+    expect(strokeHintingAfterPrefs(on, flushOff, false)).toBe(false);
+    expect(strokeHintingAfterPrefs(flushOff, on, false)).toBe(true);
+    // sem mudança efetiva: a barra fica como está (o que se escolheu no Properties continua)
+    expect(strokeHintingAfterPrefs(on, on, false)).toBeNull();
+    expect(strokeHintingAfterPrefs(off, off, false)).toBeNull();
+    expect(strokeHintingAfterPrefs(off, flushOff, false)).toBeNull();
+    expect(strokeHintingAfterPrefs(flushOff, off, false)).toBeNull();
+    expect(strokeHintingAfterPrefs(flushOff, flushOff, false)).toBeNull();
+    // o que não é a caixa (o tema, por exemplo) não conta
+    expect(strokeHintingAfterPrefs(on, withThemePref(on, 'light'), false)).toBeNull();
+    // entradas congeladas não são tocadas
+    expect(strokeHintingAfterPrefs(deepFreeze(withHinting(true)), deepFreeze(withHinting(false)), false)).toBe(false);
   });
 });

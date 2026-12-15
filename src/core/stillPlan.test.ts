@@ -3,7 +3,8 @@ import { blankKeyframe, createDocument, createLayer, setFrameContent, type Doc, 
 import type { EditBackdrop } from './editInPlace';
 import { mergeShapes, rectangleShape, emptyShape } from './shape';
 import { moveSelection, selectAll, type PlacedSelection } from './selection';
-import { MAX_STILL_IMAGES, RUNS_START, frameReadsBackdrop, pieceMoves, readsBackdrop, samePlan, sameBackdrop, stepRuns, stillPlan, type StillFrame, type StillPlan } from './stillPlan';
+import { textElement } from './text/fixtures';
+import { MAX_STILL_IMAGES, RUNS_START, drawsText, frameReadsBackdrop, pieceMoves, readsBackdrop, samePlan, sameBackdrop, stepRuns, stillPlan, textAbove, type StillFrame, type StillPlan } from './stillPlan';
 
 const RED = { color: '#ff0000' };
 const BLACK = { color: '#000000', thickness: 1 };
@@ -287,5 +288,76 @@ describe('sameBackdrop', () => {
     expect(sameBackdrop(make(), make())).toBe(true);
     // Vazia só vale contra vazia: com arestas continua diferente.
     expect(sameBackdrop(make(), { below: [], above: [{ shape: box(0), elements: els }] })).toBe(false);
+  });
+});
+
+describe('drawsText', () => {
+  const inst = (symbolId: string): GroupElement => ({ kind: 'group', shape: emptyShape(), elements: [], instance: { symbolId, type: 'movieClip' } });
+  const symbolWith = (id: string, elements: GroupElement[]): SymbolItem => ({ id, name: id, symbolType: 'movieClip', timeline: { name: id, layers: [{ ...createLayer(1), keyframes: [{ ...blankKeyframe(0), elements }] }] } });
+  it('drawsText: texto solto, em grupo e num símbolo aninhado conta; sem texto não', () => {
+    expect(drawsText([textElement()], [])).toBe(true);
+    expect(drawsText([group(0), group(60)], [])).toBe(false);
+    expect(drawsText([], [])).toBe(false);
+    expect(drawsText([{ kind: 'group', shape: emptyShape(), elements: [textElement()] }], [])).toBe(true);
+    const inner = symbolWith('b', [textElement()]);
+    const outer = symbolWith('a', [inst('b')]);
+    expect(drawsText([inst('a')], [outer, inner])).toBe(true);
+    expect(drawsText([inst('a')], [outer, symbolWith('b', [group(0)])])).toBe(false);
+    // Instância de um símbolo que não está na Library não tem o que desenhar.
+    expect(drawsText([inst('x')], [])).toBe(false);
+  });
+  it('drawsText: o símbolo já visto não é varrido de novo (e um ciclo não trava)', () => {
+    const loop = symbolWith('a', [inst('a')]);
+    expect(drawsText([inst('a'), inst('a')], [loop])).toBe(false);
+  });
+  it('drawsText: qualquer quadro do símbolo conta, e a instância com Blending também', () => {
+    const lateText: SymbolItem = { id: 'a', name: 'a', symbolType: 'movieClip', timeline: { name: 'a', layers: [{ ...createLayer(1), keyframes: [{ ...blankKeyframe(0, 5), elements: [] }, { ...blankKeyframe(5, 5), elements: [textElement()] }] }] } };
+    expect(drawsText([inst('a')], [lateText])).toBe(true);
+    const blended: GroupElement = { ...inst('a'), instance: { symbolId: 'a', type: 'movieClip', blendMode: 'multiply' } };
+    expect(drawsText([blended], [lateText])).toBe(true);
+  });
+});
+
+describe('textAbove', () => {
+  const withText = (doc: Doc, i: number, at = 0): Doc => {
+    const k = doc.timelines[0]!.layers[i]!.keyframes[at]!;
+    return withLayer(doc, i, (l) => ({ ...l, keyframes: l.keyframes.map((x, j) => (j === at ? { ...x, elements: [...k.elements, textElement()] } : x)) }));
+  };
+  const planOf = (doc: Doc, layer: number): StillPlan => {
+    const s = selectedLayer(doc, layer);
+    return stillPlan(frame(doc, s), frame(doc, moved(s)))!;
+  };
+  it('textAbove: texto na camada do plano ou acima conta, só abaixo não; camada escondida não conta; guarda por documento', () => {
+    const base = docOf(3);
+    expect(textAbove(base, planOf(base, 1))).toBe(false);
+    // A camada 0 é a do topo: acima da 1.
+    const top = withText(base, 0);
+    expect(textAbove(top, planOf(top, 1))).toBe(true);
+    // Na própria camada do plano também conta (texto abaixo do pedaço na mesma camada é conservador).
+    const same = withText(base, 1);
+    expect(textAbove(same, planOf(same, 1))).toBe(true);
+    // Só abaixo (camada 2) não conta.
+    const below = withText(base, 2);
+    expect(textAbove(below, planOf(below, 1))).toBe(false);
+    expect(textAbove(below, planOf(below, 2))).toBe(true);
+    // Escondida não é desenhada.
+    const hidden = withLayer(top, 0, (l) => ({ ...l, visible: false }));
+    expect(textAbove(hidden, planOf(hidden, 1))).toBe(false);
+    // O resultado é por documento: o documento sem texto não herda o do outro, e repetir dá o mesmo.
+    expect(textAbove(base, planOf(base, 1))).toBe(false);
+    expect(textAbove(top, planOf(top, 1))).toBe(true);
+  });
+  it('textAbove: o plano mais de baixo decide, e qualquer keyframe da camada conta', () => {
+    const two = withLayer(docOf(3), 0, (l) => ({ ...l, keyframes: [{ ...l.keyframes[0]!, duration: 5 }, { ...blankKeyframe(5, 5), elements: [] }] }));
+    const late = withText(two, 0, 1);
+    expect(textAbove(late, planOf(late, 2))).toBe(true);
+    expect(textAbove(two, planOf(two, 2))).toBe(false);
+  });
+  it('textAbove: texto dentro de um símbolo da Library conta', () => {
+    const base = docOf(2);
+    const sym: SymbolItem = { id: 's', name: 's', symbolType: 'graphic', timeline: { name: 's', layers: [{ ...createLayer(1), keyframes: [{ ...blankKeyframe(0), elements: [textElement()] }] }] } };
+    const inst: GroupElement = { kind: 'group', shape: emptyShape(), elements: [], instance: { symbolId: 's', type: 'graphic' } };
+    const doc = { ...withLayer(base, 0, (l) => ({ ...l, keyframes: l.keyframes.map((k) => ({ ...k, elements: [inst] })) })), library: [sym] };
+    expect(textAbove(doc, planOf(doc, 1))).toBe(true);
   });
 });

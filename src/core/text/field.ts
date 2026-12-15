@@ -4,6 +4,7 @@ import type { Matrix } from '../affine';
 import type { BitmapRecolor } from '../document';
 import type { Filter } from '../filters';
 import type { Box } from '../geometry';
+import { isDeviceRun } from './deviceFonts';
 
 export type TextType = 'static' | 'dynamic' | 'input';
 export type TextOrientation = 'horizontal' | 'verticalRightToLeft' | 'verticalLeftToRight';
@@ -18,6 +19,7 @@ export interface TextRun {
   readonly characters: string; // UTF-16; '\r' separa parágrafos; '' só no trecho único do campo vazio
   readonly face: string; // família como veio (ou a verdadeira, quando o PostScript foi achado ao abrir)
   readonly postScript: string;
+  /** O tipo de fonte do arquivo (0x40000000 ou 1), guardado como veio: não decide o desenho nem a publicação. */
   readonly fontKind: number;
   readonly pitchFamily: number;
   /** O conjunto de caracteres do Windows que o .fla traz no trecho (1..255); ausente = 0, nunca 0 nem undefined explícito. Só ida e volta ao
@@ -101,13 +103,17 @@ export type TextDrawMode = 'device' | 'bitmap' | 'animation' | 'readability' | '
 /** O campo tem caracteres embutidos (Character Embedding): faixa marcada ou letras listadas. */
 export const hasEmbeddedCharacters = (field: TextField): boolean => field.embedRanges.length > 0 || field.embeddedCharacters !== '';
 
-/** `fontKind` 1 = fonte de dispositivo (_sans, _serif, _typewriter): o texto do Windows, não contornos. */
+/**
+ * O tipo de fonte que o Flush grava nas fontes de dispositivo (_sans, _serif, _typewriter). Os arquivos do original trazem 1 em qualquer família escolhida na
+ * interface: o valor só vai e volta ao .fla e ao .nfl, nada que se desenha ou publica depende dele (o nome da família é que diz o que é de dispositivo).
+ */
 export const DEVICE_FONT_KIND = 1;
 
+/** O desenho de um trecho. O tipo de fonte (`fontKind`) não entra: dois trechos que só diferem nele desenham igual. */
 export function drawModeOf(field: TextField, run: TextRun): TextDrawMode {
   // Dynamic e Input sem caracteres embutidos usam sempre o texto do sistema, qualquer que seja o anti-alias (r-dyn).
   if (field.textType !== 'static' && !hasEmbeddedCharacters(field)) return 'device';
-  if (field.renderingMode === 'device' || run.fontKind === DEVICE_FONT_KIND) return 'device';
+  if (field.renderingMode === 'device' || isDeviceRun(run)) return 'device';
   switch (field.renderingMode) {
     case 'bitmap':
       return 'bitmap';
@@ -122,6 +128,12 @@ export function drawModeOf(field: TextField, run: TextRun): TextDrawMode {
 
 /** Static com algum link: o original o monta como HTML (a família só no 1º trecho de cada parágrafo). */
 export const isHtmlStatic = (field: TextField): boolean => field.textType === 'static' && field.runs.some((run) => run.url !== '');
+
+/** O parágrafo desenha na família do 1º trecho dele: o Static com link e o Dynamic com Render as HTML (fora da edição e no SWF). */
+export const drawsInFirstFamily = (field: TextField): boolean => isHtmlStatic(field) || (field.textType === 'dynamic' && field.renderAsHTML);
+
+/** Dynamic sem Render as HTML: um formato só (a mudança de letra vale para o campo inteiro). */
+export const isSingleFormat = (field: TextField): boolean => field.textType === 'dynamic' && !field.renderAsHTML;
 
 // 3ª corrida (r-xform, r-xform2, r-vertical): quando o readability e o Custom perdem a cor de subpixel.
 

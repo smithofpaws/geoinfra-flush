@@ -52,6 +52,8 @@ interface Props {
   /** O gradiente de cada caixa (a amostra com gradiente e a fileira do seletor). */
   strokeGradient?: Gradient;
   fillGradient?: Gradient;
+  /** O id do bitmap da Library que preenche a barra: a caixa de preenchimento mostra a miniatura dele. */
+  fillBitmap?: string;
   /** O alfa guardado na barra (0–255), que a faixa do seletor mostra mesmo com "sem cor". */
   strokeAlpha: number;
   fillAlpha: number;
@@ -256,7 +258,7 @@ export function ToolsPanel(props: Props) {
           onClick={() => setOptionMenu((m) => (m === menu ? null : menu))}
         >
           {current >= 0 && menuDrawing(menu, current, BUTTON_TIP_LIMIT)}
-          <span className="group-marker" />
+          <span className="group-marker">{Icon.groupMarker}</span>
         </button>
         {open && (
           <div ref={menuList} className={`tool-flyout${items.every((item) => item.label === null) ? ' compact' : ''}`}>
@@ -270,7 +272,7 @@ export function ToolsPanel(props: Props) {
                   setOptionMenu(null);
                 }}
               >
-                <span className="flyout-check">{i === current ? '■' : ''}</span>
+                <span className="flyout-check">{i === current ? Icon.flyoutMark : null}</span>
                 {menuDrawing(menu, i)}
                 {item.label !== null && <span>{item.label}</span>}
               </button>
@@ -316,7 +318,7 @@ export function ToolsPanel(props: Props) {
               onDoubleClick={() => props.onToolDoubleClick(shown.id)}
             >
               {TOOL_ICONS[shown.id]}
-              {group.length > 1 && <span className="group-marker" />}
+              {group.length > 1 && <span className="group-marker">{Icon.groupMarker}</span>}
             </button>
             {flyout === i && flyoutAt && createPortal(
               <div className="tool-flyout slot-flyout" style={{ right: flyoutAt.right, top: flyoutAt.top }}>
@@ -328,7 +330,7 @@ export function ToolsPanel(props: Props) {
                       className={`tool-flyout-item${id === shown.id ? ' current' : ''}`}
                       onMouseUp={() => props.onSelectTool(id, i)}
                     >
-                      <span className="flyout-check">{id === shown.id ? '■' : ''}</span>
+                      <span className="flyout-check">{id === shown.id ? Icon.flyoutMark : null}</span>
                       {TOOL_ICONS[id]}
                       <span>{tool.label}</span>
                       <span className="menu-shortcut">{props.toolKey(id) ? `(${props.toolKey(id)})` : ''}</span>
@@ -349,18 +351,18 @@ export function ToolsPanel(props: Props) {
         gradient={props.strokeGradient} onPickGradient={(g) => props.onPaint(pickerGradientChange('stroke', g))}
         onPick={(hex) => props.onPaint(hex === null ? { kind: 'noStroke' } : { kind: 'strokeColor', color: hex })}
       >
-        {Icon.strokeColor}
+        {Icon.strokeColor12}
       </ColorChip>
       <ColorChip
         layoutIcon="tools.fillIcon" layoutSwatch="tools.fillColor"
         className="color-well" target="fill" title="Fill color" color={props.fillColor} alpha={props.fillAlpha} noColorEnabled={!FILL_ONLY_TOOLS.has(props.activeTool)}
-        gradient={props.fillGradient} onPickGradient={(g) => props.onPaint(pickerGradientChange('fill', g))}
+        gradient={props.fillGradient} bitmap={props.fillBitmap} onPickGradient={(g) => props.onPaint(pickerGradientChange('fill', g))}
         onPick={(hex) => props.onPaint(hex === null ? { kind: 'noFill' } : { kind: 'fillColor', color: hex })}
       >
-        {Icon.fillColor}
+        {Icon.fillColor12}
       </ColorChip>
-      <button className="mini-button" data-layout="tools.blackWhite" title="Black and white" onClick={props.onBlackWhite}>{Icon.blackWhite}</button>
-      <button className="mini-button" data-layout="tools.swapColors" title="Swap colors" onClick={props.onSwapColors}>{Icon.swap}</button>
+      <button className="mini-button" data-layout="tools.blackWhite" title="Black and white" onClick={props.onBlackWhite}>{Icon.blackWhite12}</button>
+      <button className="mini-button" data-layout="tools.swapColors" title="Swap colors" onClick={props.onSwapColors}>{Icon.swap12}</button>
 
       <div className="tools-separator wide" data-layout="tools.sep5" />
       <div className="tool-options">

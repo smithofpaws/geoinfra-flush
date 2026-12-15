@@ -21,6 +21,56 @@ export const NEW_FEATURES_TITLE = 'New Features';
 /** Da mais nova para a mais velha; a do package.json é obrigatória (teste): subir a versão sem escrever a entrada quebra o npm test. */
 export const RELEASE_NOTES: readonly ReleaseNotes[] = [
   {
+    version: '0.14.0',
+    notes: [
+      {
+        text: 'DXF import also reads blocks: each block becomes a Graphic in the Library and each insert an instance with its base point, scale, rotation and extrusion, including nested blocks, arrays, dimensions, leaders and attribute text.',
+      },
+      {
+        text: 'File > Export > Export Image saves the current frame as an AutoCAD DXF drawing: fills and strokes as polylines, curves flattened, gradients in bands, text as text entities and colors from the AutoCAD palette.',
+      },
+      {
+        text: 'Bitmaps without smoothing are sampled pixel for pixel on the stage at 100% and in exported images, scaled down or up, also inside groups, screens and Movie Clips with filters.',
+      },
+      {
+        text: 'Symbol fonts (Symbol, Wingdings, Webdings, Marlett) work in text fields next to other fonts: on the stage, in exported images, in FLA files and in the published SWF, where their characters are embedded as outlines.',
+      },
+      {
+        text: 'In a text field that grows with its text, changing the font, style, size or letter spacing of part of the text resizes the box to the whole text at once, and Undo restores both together.',
+      },
+      {
+        text: 'The Text tool also works on the gray pasteboard around the stage, and text over the pasteboard or being dragged shows only its letters, without a white box.',
+      },
+      {
+        text: 'The Color panel has the Bitmap type: an Import... button and the list of the Library bitmaps. The chosen bitmap fills the selection, the Paint Bucket, Brush and Rectangle tile it, and the Gradient Transform tool moves, scales, rotates and skews it.',
+      },
+      {
+        text: 'Match Contents and Export Image with Minimum image area include text fields, and filters on text and Movie Clips widen the image to fit them.',
+      },
+      {
+        text: 'Entering and leaving a symbol edited in place shows a short animation of a dotted rectangle between the instance and the view.',
+      },
+      {
+        text: 'The Free Transform arrow cursor follows the box at any proportion, rotation or skew, and switching tools with a keyboard shortcut changes the cursor at once, without moving the mouse.',
+      },
+      {
+        text: 'Clicking the fill of a shape with a stroke highlights only the fill, and the stroke stays drawn on top.',
+      },
+      {
+        text: 'Interface icons have depth and contrast and stay sharp on the pixel grid, several of them were redrawn, panel tabs have separators and every slider has a ruby thumb.',
+      },
+      {
+        text: 'The application bar has a DARK / LIGHT / SYSTEM theme switcher, which Preferences > Flush can hide, and the workspace button grows with the name of the workspace.',
+      },
+      {
+        text: 'Publish Settings uses the Flush name for the format, the player versions and Publish Preview; with "Hide features unavailable in Flush" on, only the players Flush can publish are listed.',
+      },
+      {
+        text: 'Preferences > Flush > "Stroke hinting on by default" starts the Line, Rectangle, Oval, Pencil, Pen and Ink Bottle tools with stroke hinting on.',
+      },
+    ],
+  },
+  {
     version: '0.13.0',
     notes: [
       {

@@ -43,6 +43,7 @@ export class TextSim {
     if (s.action) this.h = record(this.h, this.state, stepRecord(s.action));
     if (s.endMerge) this.h = endMerge(this.h);
     this.state = s.state;
+    if (s.echo) this.h = record(this.h, this.state, stepRecord(s.echo));
     return true;
   }
 

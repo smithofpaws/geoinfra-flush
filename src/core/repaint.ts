@@ -11,7 +11,9 @@ import { canonicalColor } from './color';
 import { tidyRuns } from './text/edit';
 import { ROUGH_DEFAULTS, type HatchedParams, type RaggedParams, type StippleParams } from './roughParams';
 import { gradientLook, withMatrix, type Gradient } from './gradient';
-import { fittedSideFills, wholeShapeStrokeGradient } from './gradientPlace';
+import { fittedSideBitmapFills, fittedSideFills, wholeShapeStrokeGradient } from './gradientPlace';
+import { barBitmapFill, type BarBitmap } from './bitmapFill';
+import type { MediaItem } from './document';
 import type { PickedStyle } from './paint';
 import { commitSelection, reliftParts, toggleParts, type LiftedSelection, type SelectionParts } from './selection';
 import {
@@ -99,6 +101,8 @@ export type PaintChange =
   | { kind: 'strokeScale'; scale: StrokeScale }
   | { kind: 'strokeHinting'; hinting: boolean }
   | { kind: 'fillGradient'; gradient: Gradient; fit: GradientFit; gesture: GradientGesture; solid?: string }
+  /** O Color em Type Bitmap (a lista ou o Type): o bitmap 1:1 centrado na caixa de cada região. */
+  | { kind: 'fillBitmap'; bitmap: BarBitmap }
   | { kind: 'strokeGradient'; gradient: Gradient; fit: GradientFit; gesture: GradientGesture };
 
 /** "Sem cor": a mudança que apaga e solta a seleção (no original nada fica selecionado depois dela). */
@@ -113,7 +117,7 @@ interface Reach {
 const EVERYTHING: Reach = { left: true, right: true, stroke: true };
 
 // A cor sólida nova tira o gradiente: só é "igual" quem não tem gradiente e já tem a cor.
-const recolor = (f: Fill | null, color: string): Fill | null => (f && (f.gradient || f.color !== color) ? { color } : f);
+const recolor = (f: Fill | null, color: string): Fill | null => (f && (f.gradient || f.bitmap || f.color !== color) ? { color } : f);
 
 /** O traço com só o atributo da mudança trocado; o mesmo objeto quando o valor efetivo já é o pedido. */
 function restyle(t: Stroke, c: PaintChange): Stroke | null {
@@ -170,7 +174,7 @@ function inkedStroke(t: Stroke, c: Extract<PaintChange, { kind: 'strokeGradient'
 /** A aresta repintada só no que `reach` alcança; a mesma aresta se nada mudou. */
 function paintEdge(e: Edge, c: PaintChange, reach: Reach, index: number, fit: Fit): Edge {
   let { left, right, stroke } = e;
-  if (c.kind === 'fillGradient') {
+  if (c.kind === 'fillGradient' || c.kind === 'fillBitmap') {
     const pick = (old: Fill | null, key: string): Fill | null => {
       const next = old && fit.fills?.get(key);
       return next && !sameFill(next, old) ? next : old;
@@ -217,6 +221,7 @@ export function repaintShape(shape: Shape, change: PaintChange, whole: Shape = s
  */
 function fitFor(shape: Shape, change: PaintChange, sides: ReadonlySet<string> | 'all', whole: Shape): Fit {
   if (change.kind === 'fillGradient') return { fills: fittedSideFills(shape, sides, change.gradient, change.fit === 'keep', change.solid), inked: new Map() };
+  if (change.kind === 'fillBitmap') return { fills: fittedSideBitmapFills(shape, sides, change.bitmap), inked: new Map() };
   if (change.kind === 'strokeGradient') return { stroke: wholeShapeStrokeGradient(whole, change.gradient), inked: new Map() };
   return { inked: new Map() };
 }
@@ -249,7 +254,7 @@ export function repaintLifted(s: LiftedSelection, change: PaintChange): LiftedSe
     }));
     keep = next.size ? next : undefined;
   }
-  if (change.kind === 'fillColor' || change.kind === 'fillGradient') {
+  if (change.kind === 'fillColor' || change.kind === 'fillGradient' || change.kind === 'fillBitmap') {
     const next = new Set(s.keep);
     s.original.edges.forEach((e, i) => {
       const painted = original.edges[i]!;
@@ -332,6 +337,10 @@ export interface ToolbarPaint {
   strokeGradient?: Gradient;
   /** o último gradiente do Color (Solid → Linear parte dele); ausente = DEFAULT_GRADIENT. */
   lastGradient?: Gradient;
+  /** O preenchimento da barra é este bitmap (Color: Type ou célula da lista). Nunca junto de `fillGradient`. Ausente = `fillColor` ou `fillGradient`. */
+  fillBitmap?: BarBitmap;
+  /** O último bitmap escolhido (o Type Bitmap volta a ele, também depois de Solid ou de um gradiente). Ausente = o primeiro da lista. */
+  lastBitmap?: string;
 }
 /** Barra de um documento novo: preenchimento #7b7b7b, traço #000000 e DEFAULT_STROKE_SETTINGS. */
 export const DEFAULT_TOOLBAR: ToolbarPaint = { fillColor: '#7b7b7b', noFill: false, strokeColor: '#000000', noStroke: false, stroke: DEFAULT_STROKE_SETTINGS };
@@ -351,12 +360,18 @@ export function withBarSolid(change: PaintChange, t: ToolbarPaint): PaintChange 
  */
 export function toolbarAfter(t: ToolbarPaint, change: PaintChange): ToolbarPaint {
   switch (change.kind) {
-    case 'fillGradient':
-      return { ...t, fillGradient: gradientLook(change.gradient), lastGradient: gradientLook(change.gradient), noFill: false };
+    case 'fillGradient': {
+      const { fillBitmap: _b, ...rest } = t;
+      return { ...rest, fillGradient: gradientLook(change.gradient), lastGradient: gradientLook(change.gradient), noFill: false };
+    }
+    case 'fillBitmap': {
+      const { fillGradient: _g, ...rest } = t;
+      return { ...rest, fillBitmap: change.bitmap, lastBitmap: change.bitmap.mediaId, noFill: false };
+    }
     case 'strokeGradient':
       return { ...t, strokeGradient: gradientLook(change.gradient), lastGradient: gradientLook(change.gradient), noStroke: false };
     case 'fillColor': {
-      const { fillGradient: _g, ...rest } = t;
+      const { fillGradient: _g, fillBitmap: _b, ...rest } = t;
       return { ...rest, fillColor: change.color, noFill: false };
     }
     case 'noFill':
@@ -407,6 +422,9 @@ export function toolbarAfter(t: ToolbarPaint, change: PaintChange): ToolbarPaint
       return { ...t, stroke: { ...t.stroke, hinting: change.hinting } };
   }
 }
+
+/** A barra com o Hinting do traço trocado (o padrão das Preferences); o mesmo objeto quando já é esse. Só o Hinting muda. */
+export const toolbarWithHinting = (t: ToolbarPaint, hinting: boolean): ToolbarPaint => (t.stroke.hinting === hinting ? t : toolbarAfter(t, { kind: 'strokeHinting', hinting }));
 
 /** O item da lista Style de um padrão (o Stipple é "Stippled" na lista). */
 const patternItem = (p: StrokePattern): StrokeStyleItem => (p.kind === 'stipple' ? 'stippled' : p.kind);
@@ -496,7 +514,7 @@ export function toolbarStrokeSummary(t: ToolbarPaint): StrokeSummary {
  * traço leva os quatro ajustes.
  */
 export function toolbarStyle(t: ToolbarPaint, tool: ToolId): { fill: Fill | null; stroke: Stroke | null } {
-  const fill = t.noFill && !FILL_ONLY_TOOLS.has(tool) ? null : t.fillGradient ? gradientFill(t.fillGradient, t.fillColor) : { color: t.fillColor };
+  const fill = t.noFill && !FILL_ONLY_TOOLS.has(tool) ? null : t.fillBitmap ? barBitmapFill(t.fillBitmap) : t.fillGradient ? gradientFill(t.fillGradient, t.fillColor) : { color: t.fillColor };
   const base: Stroke = toolbarStroke(t);
   const stroke = t.noStroke && !STROKE_ONLY_TOOLS.has(tool) ? null : t.strokeGradient ? withStrokePaint(base, gradientFill(t.strokeGradient)) : base;
   return { fill, stroke };
@@ -587,6 +605,51 @@ export function toolbarAfterEyedropper(t: ToolbarPaint, picked: PickedStyle): { 
     return { toolbar: { ...painted, stroke }, tool: 'inkBottle' };
   }
   // (decisão 10): a barra do preenchimento fica com a aparência (identidade); a matriz da origem vai para o Lock Fill (lockFillAfterEyedropper).
-  if (picked.fill.gradient) return { toolbar: { ...t, fillGradient: gradientLook(picked.fill.gradient), lastGradient: gradientLook(picked.fill.gradient), noFill: false }, tool: 'paintBucket' };
+  if (picked.fill.gradient) {
+    const { fillBitmap: _b, ...rest } = t;
+    return { toolbar: { ...rest, fillGradient: gradientLook(picked.fill.gradient), lastGradient: gradientLook(picked.fill.gradient), noFill: false }, tool: 'paintBucket' };
+  }
   return { toolbar: toolbarAfter(t, { kind: 'fillColor', color: picked.fill.color }), tool: 'paintBucket' };
+}
+
+// ---------- Trocar as cores, preto e branco, documento novo e bitmap apagado ----------
+
+/**
+ * Swap colors: o traço recebe a cor sólida do preenchimento e o preenchimento a do traço, "No color" e os gradientes também trocam de
+ * caixa. O bitmap sai da barra (o traço ainda não aceita bitmap): o traço fica com a cor sólida lembrada do preenchimento; o último
+ * bitmap escolhido continua lembrado.
+ */
+export function toolbarAfterSwap(t: ToolbarPaint): ToolbarPaint {
+  const { fillGradient, strokeGradient, fillBitmap: _b, ...rest } = t;
+  return { ...rest, strokeColor: t.fillColor, fillColor: t.strokeColor, noStroke: t.noFill, noFill: t.noStroke, ...(fillGradient ? { strokeGradient: fillGradient } : {}), ...(strokeGradient ? { fillGradient: strokeGradient } : {}) };
+}
+
+/** Black and white: traço preto e preenchimento branco, opacos, sem gradiente nem bitmap. */
+export function toolbarAfterBlackWhite(t: ToolbarPaint): ToolbarPaint {
+  const { fillGradient: _f, strokeGradient: _s, fillBitmap: _b, ...rest } = t;
+  return { ...rest, strokeColor: '#000000', fillColor: '#ffffff', noStroke: false, noFill: false }; // doc-color: Black and white: o preto e o branco de fábrica
+}
+
+/** Preenchimento sólido a que a barra volta quando o bitmap dela some (documento novo, outra aba, item apagado). */
+const BAR_AFTER_BITMAP = '#000000'; // doc-color: o preto de fábrica da barra
+
+/**
+ * Outro documento ativo (aba, New, Open, fechar): os ids de mídia são de cada documento, então a barra em bitmap volta a sólido
+ * #000000 e o último bitmap é esquecido. O mesmo objeto quando nada disso estava na barra.
+ */
+export function toolbarAfterDocumentSwitch(t: ToolbarPaint): ToolbarPaint {
+  if (!t.fillBitmap && t.lastBitmap === undefined) return t;
+  const { fillBitmap, lastBitmap: _l, ...rest } = t;
+  return fillBitmap ? { ...rest, fillColor: BAR_AFTER_BITMAP } : rest;
+}
+
+/**
+ * Um bitmap saiu da Library (`media` é o que ficou): a barra em bitmap volta a sólido #000000 (o original voltou também com o outro
+ * bitmap na barra) e o último bitmap que não está mais em `media` é esquecido. O mesmo objeto quando nada muda.
+ */
+export function toolbarAfterBitmapDelete(t: ToolbarPaint, media: readonly MediaItem[]): ToolbarPaint {
+  const gone = t.lastBitmap !== undefined && !media.some((m) => m.kind === 'bitmap' && m.id === t.lastBitmap);
+  if (!t.fillBitmap && !gone) return t;
+  const { fillBitmap, lastBitmap, ...rest } = t;
+  return { ...rest, ...(fillBitmap ? { fillColor: BAR_AFTER_BITMAP } : {}), ...(gone || lastBitmap === undefined ? {} : { lastBitmap }) };
 }

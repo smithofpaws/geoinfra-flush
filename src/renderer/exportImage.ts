@@ -21,7 +21,7 @@ export function renderExportImage(source: ExportSource, plan: ExportPlan, backgr
 }
 
 /**
- * Os bytes do arquivo: a regra é do core (exportImageFile: PNG, JPEG sobre o fundo do documento, SVG em UTF-8); aqui o desenho é o da janela e o gate, sempre 'go'.
+ * Os bytes do arquivo: a regra é do core (exportImageFile: PNG, JPEG sobre o fundo do documento, SVG em UTF-8, DXF em CP-1252); aqui o desenho é o da janela e o gate, sempre 'go'.
  * O Worker de exportação roda o mesmo exportImageFile com o gate da janela de progresso; este é o caminho da janela (a sonda do e2e com o Worker desligado).
  */
 export async function exportBytes(source: ExportSource, request: ExportRequest, fonts: FontEnvironment = fontEnvironment()): Promise<Uint8Array> {

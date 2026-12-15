@@ -14,6 +14,7 @@ import {
   type BrushOptions,
   type BrushTip,
 } from './brush';
+import { barBitmapFill } from './bitmapFill';
 import type { FrameContent } from './document';
 import { BRUSH_SIZES } from './freehand';
 import { lineSeg, type Point, type Segment } from './geometry';
@@ -728,5 +729,25 @@ describe('Desfazer', () => {
       ['behind', 16, 'wideRectangle', 75],
       ['behind', 16, 'wideRectangle', 100],
     ]);
+  });
+});
+
+describe('a pincelada com bitmap', () => {
+  const fill = barBitmapFill({ mediaId: 'media-1', width: 120, height: 80 });
+  const tip: BrushTip = { shape: 'round', size: BRUSH_SIZES[1]! };
+  const matrices = (s: Shape) => [...new Set(s.edges.flatMap((e) => (e.right?.bitmap ? [JSON.stringify(e.right.bitmap.matrix)] : [])))];
+
+  it('a pincelada com bitmap fica centrada na origem do palco', () => {
+    const path: Point[] = [[400, 300], [460, 330]];
+    const sweep = brushSweep(path, tip, 50, fill, 1)!;
+    expect(matrices(sweep)).toEqual([JSON.stringify({ a: 1, b: 0, c: 0, d: 1, tx: -60, ty: -40 })]);
+    // Onde se pinta não muda a matriz (outro lugar, outra ponta, um clique).
+    expect(matrices(brushSweep([[10, 10], [20, 40]], tip, 50, fill, 1)!)).toEqual(matrices(sweep));
+    expect(matrices(brushSweep([[200, 200]], tip, 50, fill, 1)!)).toEqual(matrices(sweep));
+    // O Lock Fill vale: a matriz travada dividida por 20.
+    const locked = brushSweep(path, tip, 50, fill, 1, { a: 20, b: 0, c: 0, d: 20, tx: 45, ty: 40 })!;
+    expect(matrices(locked)).toEqual([JSON.stringify({ a: 1, b: 0, c: 0, d: 1, tx: 45, ty: 40 })]);
+    // O gradiente segue como antes: ajustado à caixa da própria pincelada.
+    expect(matrices(sweep).length).toBe(1);
   });
 });

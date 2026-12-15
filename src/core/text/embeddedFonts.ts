@@ -2,8 +2,8 @@
 // embutidas mandando. O processo principal só lê e entrega os bytes; a regra mora aqui. Decisões.
 import { crc32 } from '../crc32';
 import type { Doc } from '../document';
-import { DEVICE_FONT_KIND } from './field';
-import { cjkFallbackFace, faceKey, isCjk, isDeviceName, resolveFace, type FontEnvironment } from './fonts';
+import { isDeviceName, isDeviceRun } from './deviceFonts';
+import { cjkFallbackFace, faceKey, isCjk, resolveFace, type FontEnvironment } from './fonts';
 import { parseFontFile, readFontFaces, singleFaceFont, type FontFaceInfo, type FontFile } from './sfnt';
 import { forEachText } from './walk';
 
@@ -63,8 +63,7 @@ export function facesToEmbed(doc: Doc, env: Pick<FontEnvironment, 'catalog' | 'm
     if (field.renderingMode === 'device') return;
     for (const run of field.runs) {
       if (run.characters === '' && field.runs.length > 1) continue;
-      const device = run.fontKind === DEVICE_FONT_KIND || isDeviceName(run.postScript) || isDeviceName(run.face);
-      if (!device) {
+      if (!isDeviceRun(run)) {
         const face = resolveFace(run, env);
         if (face && !face.missing) out.set(faceKey(face.info), face.info);
       }

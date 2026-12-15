@@ -41,7 +41,7 @@ export interface LaunchInfo {
   readonly totalMemory?: number;
   /** O tema efetivo quando a janela nasceu (a página nasce no tema certo, sem piscar o Dark); ausente = 'dark'. */
   readonly theme?: UiTheme;
-  /** Lote e e2e sem startup.honorHideUnavailable: a caixa "Hide features unavailable" parte desmarcada nesta execução. */
+  /** Lote e e2e sem startup.honorHideUnavailable: as caixas "Hide features unavailable", "Show theme switcher" e "Stroke hinting on by default" partem desmarcadas nesta execução. */
   readonly originalInterface?: true;
 }
 export const LAUNCH_ARG_PREFIX = '--flush-launch=';

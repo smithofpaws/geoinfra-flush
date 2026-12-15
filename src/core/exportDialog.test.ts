@@ -37,9 +37,10 @@ describe('proposedExportPath e exportDialogFilters', () => {
   it('proposto primeiro, último formato salvo, PNG de fábrica', () => {
     expect(exportDialogFilters(FACTORY_EXPORT_PREFS.format)[0]!.extensions).toEqual(['png']);
     const filters = exportDialogFilters('jpeg');
-    expect(filters.map((f) => f.extensions[0])).toEqual(['jpg', 'png', 'svg']);
-    expect(exportDialogFilters('svg').map((f) => f.extensions[0])).toEqual(['svg', 'jpg', 'png']);
-    expect(EXPORT_IMAGE_TYPES).toHaveLength(3);
+    expect(filters.map((f) => f.extensions[0])).toEqual(['jpg', 'dxf', 'png', 'svg']);
+    expect(exportDialogFilters('svg').map((f) => f.extensions[0])).toEqual(['svg', 'dxf', 'jpg', 'png']);
+    expect(exportDialogFilters('dxf').map((f) => f.name)).toEqual(['AutoCAD DXF (*.dxf)', 'JPEG Image (*.jpg)', 'PNG (*.png)', 'SVG Image (*.svg)']);
+    expect(EXPORT_IMAGE_TYPES).toHaveLength(4);
   });
   it('junta a pasta com o separador dela', () => {
     expect(proposedExportPath('a', 'C:\\x\\', 'jpeg')).toBe('C:\\x\\a.jpg');
@@ -58,6 +59,12 @@ describe('resolveExportPath', () => {
     expect(resolveExportPath('a.bmp', 'png')).toEqual({ path: 'a.bmp.png', format: 'png' });
     expect(resolveExportPath('C:\\p.q\\a', 'jpeg')).toEqual({ path: 'C:\\p.q\\a.jpg', format: 'jpeg' });
     expect(resolveExportPath('a.svg', 'png').format).toBe('svg');
+  });
+  it('.dxf vale DXF em qualquer caixa; sem extensão com DXF lembrado recebe .dxf', () => {
+    expect(resolveExportPath('x.DXF', 'png')).toEqual({ path: 'x.DXF', format: 'dxf' });
+    expect(resolveExportPath('x', 'dxf')).toEqual({ path: 'x.dxf', format: 'dxf' });
+    expect(resolveExportPath('x.png', 'dxf').format).toBe('png');
+    expect(proposedExportPath('desenho.fla', null, 'dxf')).toBe('desenho.dxf');
   });
 });
 
@@ -79,6 +86,10 @@ describe('preferência', () => {
     expect([odd.jpeg.quality, odd.jpeg.progressive, odd.format, odd.dir]).toEqual([50, true, 'png', null]);
     const p = rememberTarget({ ...FACTORY_EXPORT_PREFS, png: { ...FACTORY_EXPORT_PREFS.png, resolution: 100.5, include: 'full' } }, 'svg', '/x');
     expect(parseExportPrefs(serializeExportPrefs(p))).toEqual(p);
+    // O DXF lembrado volta como DXF; um formato desconhecido cai em PNG.
+    const dxf = rememberTarget(FACTORY_EXPORT_PREFS, 'dxf', '/x');
+    expect(parseExportPrefs(serializeExportPrefs(dxf)).format).toBe('dxf');
+    expect(parseExportPrefs(JSON.stringify({ format: 'dwg' })).format).toBe('png');
   });
   it('parseExportPrefs: gif e movie ausentes, inválidos ou fora da faixa voltam à fábrica campo a campo; ida e volta pelo serialize', () => {
     expect(FACTORY_EXPORT_PREFS.gif).toEqual(FACTORY_GIF_OPTIONS);

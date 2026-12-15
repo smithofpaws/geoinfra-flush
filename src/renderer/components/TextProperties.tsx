@@ -175,8 +175,11 @@ export interface TextPropertiesProps {
   readonly view: TextPanelView;
   /** A lista Family. */
   readonly fontList: FontListProps;
-  /** Escolher um item da lista (ou digitar o começo do nome): o App monta a mudança (família, ou o símbolo de fonte). */
-  readonly onFamily: (entry: FontFamilyEntry) => void;
+  /**
+   * Escolher um item da lista (`'list'`) ou digitar o começo do nome e confirmar com Enter (`'typed'`): o App monta a mudança (família, ou o símbolo de fonte). A digitada
+   * grava a linha do History duas vezes, como o original.
+   */
+  readonly onFamily: (entry: FontFamilyEntry, how: 'list' | 'typed') => void;
   /** A cor de preenchimento da barra: o que a Text mostra no Color (o do campo vem do `view`). */
   readonly barColor: string;
   /** O Color do Properties: quem monta é o painel (ColorChip). */
@@ -200,14 +203,17 @@ export function TextProperties({ view, fontList, onFamily, barColor, renderColor
   const [embedDialog, setEmbedDialog] = useState(false);
   const [familyDraft, setFamilyDraft] = useState<string | null>(null);
   const [familyAnchor, setFamilyAnchor] = useState<DOMRect | null>(null);
+  // O Enter tira o foco do campo e o onBlur chega antes de a renderização limpar o rascunho: sem a trava a família entraria duas vezes.
+  const familyFinished = useRef(false);
   const tool = view.header === 'tool';
-  const commitFamily = () => {
-    if (familyDraft === null) return;
+  const commitFamily = (how: 'list' | 'typed') => {
+    if (familyFinished.current || familyDraft === null) return;
+    familyFinished.current = true;
     const typed = familyDraft;
     setFamilyDraft(null);
     // Digitar completa pelo começo do nome, sem aviso; nome que nada completa volta ao de antes.
     const hit = typed === '' ? null : (fontList.entries.find((f) => f.label.toLowerCase().startsWith(typed.toLowerCase())) ?? null);
-    if (hit && hit.key !== c.family.value) onFamily(hit);
+    if (hit && hit.key !== c.family.value) onFamily(hit, how);
   };
   return (
     <>
@@ -243,11 +249,17 @@ export function TextProperties({ view, fontList, onFamily, barColor, renderColor
             data-prop="family"
             value={familyDraft ?? c.familyLabel}
             spellCheck={false}
-            onChange={(e) => setFamilyDraft(e.target.value)}
-            onBlur={commitFamily}
+            onChange={(e) => {
+              familyFinished.current = false;
+              setFamilyDraft(e.target.value);
+            }}
+            onBlur={() => commitFamily('list')}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') commitFamily();
-              else if (e.key === 'Escape') setFamilyDraft(null);
+              if (e.key === 'Enter') {
+                commitFamily('typed');
+                // O teclado volta ao documento (o Ctrl+Z seguinte desfaz a mudança): na edição o palco devolve o foco à caixa do texto.
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') setFamilyDraft(null);
             }}
           />
           <button type="button" className="icon-button family-drop" data-prop="familyList" aria-label="Family list" title="Family list" onClick={(e) => setFamilyAnchor(e.currentTarget.parentElement!.getBoundingClientRect())}>
@@ -260,7 +272,7 @@ export function TextProperties({ view, fontList, onFamily, barColor, renderColor
               current={c.family.value ?? ''}
               onPick={(entry) => {
                 setFamilyAnchor(null);
-                if (entry.key !== c.family.value) onFamily(entry);
+                if (entry.key !== c.family.value) onFamily(entry, 'list');
               }}
               onClose={() => setFamilyAnchor(null)}
             />

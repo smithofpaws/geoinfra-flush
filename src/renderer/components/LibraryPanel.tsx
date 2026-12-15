@@ -343,10 +343,10 @@ export function LibraryPanel(props: {
             }}
           >
             <span className="library-doc-name">{props.head.name}</span>
-            <svg className="library-doc-arrow" width="7" height="5" viewBox="0 0 7 5" data-layout="library.docList.arrow"><path d="M0 0h7L3.5 5z" fill="currentColor" /></svg>
+            <span className="library-doc-arrow icon-box" data-layout="library.docList.arrow">{Icon.comboArrow}</span>
           </div>
           <button className={`library-pin${props.head.pinned ? ' pressed' : ''}`} data-layout="library.pin" aria-pressed={props.head.pinned} aria-label="Pin library" title="Pin library" onClick={props.head.onTogglePin}>{props.head.pinned ? Icon.pinned : Icon.pin}</button>
-          <button className="library-new-panel" data-layout="library.newPanel" aria-label="New library panel" title="New library panel" onClick={props.head.onNewPanel}>{Icon.newPanel}</button>
+          <button className="library-new-panel icon-colored" data-layout="library.newPanel" aria-label="New library panel" title="New library panel" onClick={props.head.onNewPanel}>{Icon.newPanel}</button>
         </div>
       )}
       {currentEntry?.kind === 'folder' || (currentEntry?.kind === 'media' && currentEntry.item.kind === 'font') ? (
@@ -368,10 +368,10 @@ export function LibraryPanel(props: {
       <div className="library-bar">
         <div className="library-count" data-layout="library.count">{libraryCountLabel(props.doc, props.search, rows.length)}</div>
         <div className="library-search-box" data-layout="library.search">
-          {Icon.search}
+          {Icon.search12}
           <input className="library-search" data-layout="library.search.edit" aria-label="Search library" placeholder="Search" value={props.search} onChange={(e) => props.onSearch(e.target.value)} onKeyDown={(e) => !(e.ctrlKey && e.key === 'Tab') && e.stopPropagation()} />
           {props.search !== '' && (
-            <button className="library-search-clear" aria-label="Clear search" title="Clear search" onClick={() => props.onSearch('')}>×</button>
+            <button className="library-search-clear" aria-label="Clear search" title="Clear search" onClick={() => props.onSearch('')}>{Icon.close8}</button>
           )}
         </div>
       </div>
@@ -460,9 +460,9 @@ export function LibraryPanel(props: {
                     if (row.hasChildren) props.onToggleFolder(row.id);
                   }}
                 >
-                  {row.hasChildren ? (row.expanded ? Icon.triangleDown : Icon.triangleRight) : null}
+                  {row.hasChildren ? (row.expanded ? Icon.triangleDown10 : Icon.triangleRight10) : null}
                 </span>
-                <span className="library-icon" data-layout={rowIndex === 0 ? 'library.row.icon' : undefined} onDoubleClick={row.kind === 'folder' ? () => props.onToggleFolder(row.id) : row.kind === 'symbol' ? () => props.onEdit?.(row.id) : () => props.onOpenMedia?.(row.id)}>
+                <span className="library-icon icon-colored" data-layout={rowIndex === 0 ? 'library.row.icon' : undefined} onDoubleClick={row.kind === 'folder' ? () => props.onToggleFolder(row.id) : row.kind === 'symbol' ? () => props.onEdit?.(row.id) : () => props.onOpenMedia?.(row.id)}>
                   {rowIcon(row)}
                 </span>
                 {editing === row.id ? (

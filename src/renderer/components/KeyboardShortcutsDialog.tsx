@@ -118,9 +118,9 @@ export function KeyboardShortcutsDialog({ dialog, onChange, onOk, onCancel, onEx
   const pressText = dialog.pressKey === null ? '' : dialog.pressKey === '' ? '<empty>' : dialog.pressKey;
   const notice =
     dialog.notice?.kind === 'conflict'
-      ? { icon: Icon.kshWarning, text: `"${dialog.notice.command}" already uses this shortcut.` }
+      ? { icon: Icon.kshWarning24, text: `"${dialog.notice.command}" already uses this shortcut.` }
       : dialog.notice?.kind === 'needsCtrl'
-        ? { icon: Icon.kshForbidden, text: 'Menu shortcuts with a letter or a number need the Control key.' }
+        ? { icon: Icon.kshForbidden24, text: 'Menu shortcuts with a letter or a number need the Control key.' }
         : null;
 
   const iconButton = (title: string, left: number, icon: ReactNode, enabled: boolean, onClick: () => void, data: string) => (
@@ -207,7 +207,7 @@ export function KeyboardShortcutsDialog({ dialog, onChange, onOk, onCancel, onEx
                   if (!factory) focusPress();
                 }}
               >
-                <span className="ksh-row-mark">{r.shared && Icon.kshWarning}</span>
+                <span className="ksh-row-mark">{r.shared && Icon.kshWarning14}</span>
                 {r.text}
               </div>
             ))}
@@ -259,7 +259,7 @@ export function KeyboardShortcutsDialog({ dialog, onChange, onOk, onCancel, onEx
       {top === 'reassign' && dialog.reassign && (
         <SmallDialog title="Reassign?" name="reassign">
           <div className="ksh-reassign">
-            <span className="ksh-notice-icon">{Icon.kshWarning}</span>
+            <span className="ksh-notice-icon">{Icon.kshWarning24}</span>
             <p className="modal-text modal-text-lines">
               {`"${dialog.reassign.cited}" already uses this shortcut.\nGive it to "${selectedName(dialog)}" instead?\n\n(Ctrl+click the "Change" button to skip this question.)`}
             </p>

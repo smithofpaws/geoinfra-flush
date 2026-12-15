@@ -506,7 +506,7 @@ export interface FlaTextRun {
   readonly sizeTwips: number;
   readonly face: string;
   readonly postScript: string;
-  readonly fontKind: number; // u32: 0x40000000 nas do sistema, 1 nas de dispositivo e nas que faltavam
+  readonly fontKind: number; // u32: 0x40000000 ou 1 (a interface do original grava 1 em toda família escolhida); só ida e volta, não muda o desenho
   readonly color: string; // canônica (#rrggbb ou #rrggbbaa)
   readonly pitchFamily: number; // u8 "pitch and family"
   /** U8 logo depois do pitch and family: o conjunto de caracteres do Windows da fonte (lfCharSet). 0 latinas, 1 texto colado de outro programa

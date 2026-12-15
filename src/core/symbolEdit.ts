@@ -102,6 +102,12 @@ export function viewSplit(levels: readonly SymbolLevel[]): { offset: Point; line
 /** O símbolo do nível de dentro; null na cena. */
 export const hostSymbol = (levels: readonly SymbolLevel[]): string | null => levels.at(-1)?.symbolId ?? null;
 
+/**
+ * O que, na edição de símbolo, pede a vista refeita (o centerKey do palco): só a edição isolada, pelo símbolo dela (`levels[0]`, o único nível
+ * que pode ser isolado). Entrar e sair no lugar mantêm a vista onde está, como o original, que não rola; '' na cena e na edição só no lugar.
+ */
+export const viewResetKey = (levels: readonly SymbolLevel[]): string => (levels[0]?.mode === 'isolated' ? levels[0].symbolId : '');
+
 const linearKey = (m: Matrix): string => `${m.a},${m.b},${m.c},${m.d}`;
 
 // O que veio da vista e de onde: a volta devolve os MESMOS objetos para tudo o que a edição não tocou.

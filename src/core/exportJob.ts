@@ -1,7 +1,7 @@
 // A exportação dos filmes (GIF, MP4 e WebM) num Worker. O pedido que o Worker recebe, as mensagens nos dois sentidos, o estado da janela de progresso e
 // da pergunta do Cancel (o mesmo do vídeo, agora comum ao GIF), o título por pedido e o hash do quadro que prova "igual byte a byte". Puro e imutável: o
 // desenho, o Worker e o encoder moram no renderer; nada daqui entra no documento nem no Desfazer.
-// O SWF (Export Movie, Publish, Test Movie e o MCP) e o Export Image (PNG, JPEG e SVG) entram como pedidos do mesmo Worker; a fila única das exportações
+// O SWF (Export Movie, Publish, Test Movie e o MCP) e o Export Image (PNG, JPEG, SVG e DXF) entram como pedidos do mesmo Worker; a fila única das exportações
 // (da interface e do MCP) e o que fazer com o resultado depois de um Yes (exportFinish) também são daqui.
 
 import type { Doc } from './document';

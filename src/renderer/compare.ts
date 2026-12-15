@@ -40,7 +40,7 @@ import { encodeJpeg } from '../core/jpeg';
 import { quantizeWebPalette, WEB_PALETTE, type RgbaImage } from '../core/png';
 import { renderExportImage } from './exportImage';
 import { gifBytes } from './gifBytes';
-import { drawElements, drawFrame, drawOnionFrame, drawShape, drawShown, withTextAuthoring } from './drawShape';
+import { drawElements, drawFrame, drawOnionFrame, drawShape, drawShown, withScreenSampling, withStageSampling, withTextAuthoring } from './drawShape';
 import { fontEnvironment, installFonts } from './fontCache';
 import { withTrueFamilies } from '../core/text/fonts';
 import { resolveTexts } from '../core/text/layout';
@@ -130,7 +130,7 @@ export interface CompareInput {
    * Um DXF (bytes em base64) importado como o Import to Stage (grupo no centro do palco de 550 x 400, fundo branco) e desenhado como o palco: `fonts` são as faces dos textos (como as do flaStage).
    */
   dxfStage?: { dxf: string; name: string; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] } };
-  flaStage?: { fla: string; name: string; /** o nome da tela a escolher antes de desenhar (o palco dela: as mães esmaecidas e a tela no deslocamento dela). */ screen?: string; asExport?: boolean; size?: readonly [number, number]; frame?: number; zoom?: number; crop?: readonly [number, number, number, number]; dotPhase?: readonly [number, number]; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] };
+  flaStage?: { fla: string; name: string; /** o PNG de referência é o palco do original (e não o Export Image): os bitmaps sem suavização saem pela regra do palco; `origin` = o canto do palco na área de desenho do original. */ sampling?: { readonly origin: readonly [number, number] }; /** o nome da tela a escolher antes de desenhar (o palco dela: as mães esmaecidas e a tela no deslocamento dela). */ screen?: string; asExport?: boolean; size?: readonly [number, number]; frame?: number; zoom?: number; crop?: readonly [number, number, number, number]; dotPhase?: readonly [number, number]; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] };
     /** A cena (índice em doc.timelines; ausente = 0). */
     scene?: number;
     /** Desenha a timeline do item da Library cujo caminho (libraryPath) é `name`, deslocada por `offset` px. Pede `size` (o PNG do original); o quadro é `frame ?? 0`. */
@@ -384,13 +384,22 @@ async function flaStageImage(f: NonNullable<CompareInput['flaStage']>): Promise<
       drawElements(ctx, fc.elements, 1 / zoom);
     }
   };
-  if (onStage) faded(onStage.backdrop.below);
-  if (onStage) ctx.translate(onStage.offset[0], onStage.offset[1]);
-  withTextAuthoring(() => drawFrame(ctx, picked ? shown.timelines[0]! : timeline, f.frame ?? (item ? 0 : opened.view.frame), 1 / zoom, doc.library), f.dotPhase, picked !== undefined);
-  if (onStage) {
-    ctx.translate(-onStage.offset[0], -onStage.offset[1]);
-    faded(onStage.backdrop.above);
-  }
+  const paint = (): void => {
+    if (onStage) faded(onStage.backdrop.below);
+    if (onStage) ctx.translate(onStage.offset[0], onStage.offset[1]);
+    // A tela atual segue a conta das telas (as translações da raiz até ela); o fundo esmaecido, desenhado fora da translação dela, fica na do palco comum.
+    withTextAuthoring(
+      () => withScreenSampling(onStage?.sampling ?? null, () => drawFrame(ctx, picked ? shown.timelines[0]! : timeline, f.frame ?? (item ? 0 : opened.view.frame), 1 / zoom, doc.library)),
+      f.dotPhase,
+      picked !== undefined,
+    );
+    if (onStage) {
+      ctx.translate(-onStage.offset[0], -onStage.offset[1]);
+      faded(onStage.backdrop.above);
+    }
+  };
+  if (f.sampling) withStageSampling(paint, f.sampling.origin);
+  else paint();
   const [cx, cy, cw, ch] = f.crop ?? [0, 0, width, height];
   return ctx.getImageData(cx, cy, cw, ch);
 }

@@ -73,10 +73,10 @@ const quantized = (p: Point): Point => {
 /**
  * O arco de elipse de centro `center`, semieixos `major` e `minor` (vetores do desenho), de `from` com varredura `sweep` (rad, com sinal), levado por `m`, em `n` partes iguais de
  * parâmetro, cada uma uma quadrática com o controle no cruzamento das tangentes. A quadrática é invariante por transformação afim, então o desvio é o do círculo unitário,
- * (cos h + sec h)/2 − 1 com h = |sweep|/(2n), vezes o maior valor singular σ de m·[major minor]: `n` é o menor inteiro com σ·desvio ≤ DXF_CURVE_TOLERANCE_PX (e h abaixo de 90°). null =
- * passou de `budget` segmentos. A volta inteira fecha na ponta exata.
+ * (cos h + sec h)/2 − 1 com h = |sweep|/(2n), vezes o maior valor singular σ de m·[major minor]: `n` é o menor inteiro com σ·desvio ≤ `tolerance` (DXF_CURVE_TOLERANCE_PX, ou a fração dele quando
+ * o desenho vai ser ampliado depois, como o Graphic de um bloco; e h abaixo de 90°). null = passou de `budget` segmentos. A volta inteira fecha na ponta exata.
  */
-export function ellipseSegments(m: Matrix, center: Point, major: Point, minor: Point, from: number, sweep: number, budget: number): Segment[] | null {
+export function ellipseSegments(m: Matrix, center: Point, major: Point, minor: Point, from: number, sweep: number, budget: number, tolerance: number = DXF_CURVE_TOLERANCE_PX): Segment[] | null {
   const lin = (v: Point): Point => [m.a * v[0] + m.c * v[1], m.b * v[0] + m.d * v[1]];
   const [ma, mi] = [lin(major), lin(minor)];
   const sigma = largestSingular(ma[0], mi[0], ma[1], mi[1]);
@@ -84,7 +84,7 @@ export function ellipseSegments(m: Matrix, center: Point, major: Point, minor: P
   let n = 1;
   for (; n <= budget; n++) {
     const h = Math.abs(sweep) / (2 * n);
-    if (h < Math.PI / 2 - 1e-3 && sigma * ((Math.cos(h) + 1 / Math.cos(h)) / 2 - 1) <= DXF_CURVE_TOLERANCE_PX) break;
+    if (h < Math.PI / 2 - 1e-3 && sigma * ((Math.cos(h) + 1 / Math.cos(h)) / 2 - 1) <= tolerance) break;
   }
   if (n > budget) return null;
   const onEllipse = (t: number, scale = 1): Point => [center[0] + scale * (major[0] * Math.cos(t) + minor[0] * Math.sin(t)), center[1] + scale * (major[1] * Math.cos(t) + minor[1] * Math.sin(t))];
@@ -336,9 +336,9 @@ function spansOf(curve: DxfBSpline): [number, number][] {
 /**
  * A spline levada por `m` (desenho → px do símbolo) em segmentos na grade de twips: grau 1 são retas (também a racional), grau 2 não racional uma quadrática exata por trecho entre nós
  * (o controle pelo ponto do meio), grau 3 não racional cúbicas pelas mesmas contas do SVG (`cubicSegments`, bisseção até 2^8), e o resto (grau ≥ 4 ou racional) bisseção até
- * DXF_CURVE_MAX_DEPTH com a quadrática de cada parte passando pelas pontas e pelo meio. null = passou de `budget` segmentos.
+ * DXF_CURVE_MAX_DEPTH com a quadrática de cada parte passando pelas pontas e pelo meio. null = passou de `budget` segmentos. `tolerance` é o desvio máximo antes da grade (o padrão, ou a fração dele).
  */
-export function splineSegments(m: Matrix, curve: DxfBSpline, budget: number): Segment[] | null {
+export function splineSegments(m: Matrix, curve: DxfBSpline, budget: number, tolerance: number = DXF_CURVE_TOLERANCE_PX): Segment[] | null {
   const out: Segment[] = [];
   const at = (t: number): Point => applyMatrix(m, splinePoint(curve, t));
   const rational = curve.weights !== null;
@@ -359,7 +359,7 @@ export function splineSegments(m: Matrix, curve: DxfBSpline, budget: number): Se
       for (const s of [1 / 8, 2 / 8, 3 / 8, 5 / 8, 6 / 8, 7 / 8]) {
         const q = at(t0 + (t1 - t0) * s);
         const away = seg ? distanceToSegment(seg, q) : Math.hypot(q[0] - a[0], q[1] - a[1]);
-        if (!(away <= DXF_CURVE_TOLERANCE_PX)) {
+        if (!(away <= tolerance)) {
           fits = false;
           break;
         }
@@ -386,7 +386,7 @@ export function splineSegments(m: Matrix, curve: DxfBSpline, budget: number): Se
       const [q1, q2] = [at(t0 + (t1 - t0) / 3), at(t0 + ((t1 - t0) * 2) / 3)];
       const [ax, ay] = [27 * q1[0] - 8 * p0[0] - p1[0], 27 * q1[1] - 8 * p0[1] - p1[1]];
       const [bx, by] = [27 * q2[0] - p0[0] - 8 * p1[0], 27 * q2[1] - p0[1] - 8 * p1[1]];
-      out.push(...cubicSegments([quantized(p0), [(2 * ax - bx) / 18, (2 * ay - by) / 18], [(2 * bx - ax) / 18, (2 * by - ay) / 18], quantized(p1)]));
+      out.push(...cubicSegments([quantized(p0), [(2 * ax - bx) / 18, (2 * ay - by) / 18], [(2 * bx - ax) / 18, (2 * by - ay) / 18], quantized(p1)], tolerance));
     } else if (!refine(t0, t1, p0, p1, 0)) return null;
     if (out.length > budget) return null;
   }

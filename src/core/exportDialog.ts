@@ -82,7 +82,7 @@ export const FACTORY_EXPORT_PREFS: ExportPrefs = { png: FACTORY_PNG_OPTIONS, jpe
 const INCLUDES: readonly ExportArea[] = ['minimum', 'full'];
 const COLORS: readonly PngColors[] = ['bit8', 'bit24', 'bit24alpha'];
 const FILTERS: readonly PngFilter[] = ['none', 'sub', 'up', 'average', 'paeth', 'adaptive'];
-const FORMATS: readonly ExportFormat[] = ['png', 'jpeg', 'svg'];
+const FORMATS: readonly ExportFormat[] = ['png', 'jpeg', 'svg', 'dxf'];
 const GIF_COLOR_VALUES: readonly GifColors[] = [4, 8, 16, 32, 64, 128, 256, 'standard'];
 const MOVIES: readonly MovieFormat[] = ['swf', 'mp4', 'webm', 'gif'];
 
@@ -172,10 +172,12 @@ export const FILTER_LABELS: Readonly<Record<PngFilter, string>> = { none: 'None'
 // ---- Janela de arquivo ----
 
 /**
- * A lista de tipos da janela de arquivo (escolha do Flush): só os que o Flush grava, com o rótulo e a ordem relativa do original, e o SVG no fim.
- * Os outros tipos do original (SWF, metafiles, BMP, GIF) não aparecem: numa janela nativa um tipo não pode ficar inerte.
+ * A lista de tipos da janela de arquivo (escolha do Flush): só os que o Flush grava, com o rótulo e a ordem relativa do original (o DXF, que o original só tem
+ * nas versões antigas, vem no topo como ele o lista), e o SVG no fim. Os outros tipos do original (SWF, metafiles, BMP, GIF) não aparecem: numa janela nativa
+ * um tipo não pode ficar inerte.
  */
 export const EXPORT_IMAGE_TYPES: readonly { readonly format: ExportFormat; readonly label: string; readonly extensions: readonly string[] }[] = [
+  { format: 'dxf', label: 'AutoCAD DXF (*.dxf)', extensions: ['dxf'] },
   { format: 'jpeg', label: 'JPEG Image (*.jpg)', extensions: ['jpg', 'jpeg'] },
   { format: 'png', label: 'PNG (*.png)', extensions: ['png'] },
   { format: 'svg', label: 'SVG Image (*.svg)', extensions: ['svg'] },
@@ -183,7 +185,7 @@ export const EXPORT_IMAGE_TYPES: readonly { readonly format: ExportFormat; reado
 
 /** Os filtros na ordem da janela: o proposto primeiro (o Electron só seleciona o primeiro; decisão 2), os outros na ordem de EXPORT_IMAGE_TYPES. */
 export function exportDialogFilters(proposed: ExportFormat): { name: string; extensions: string[] }[] {
-  const first = EXPORT_IMAGE_TYPES.find((t) => t.format === proposed) ?? EXPORT_IMAGE_TYPES[1]!;
+  const first = EXPORT_IMAGE_TYPES.find((t) => t.format === proposed) ?? EXPORT_IMAGE_TYPES.find((t) => t.format === 'png')!;
   return [first, ...EXPORT_IMAGE_TYPES.filter((t) => t !== first)].map((t) => ({ name: t.label, extensions: [...t.extensions] }));
 }
 
@@ -203,13 +205,14 @@ export function proposedExportPath(docName: string, dir: string | null, format: 
   return `${dir.replace(/[\\/]+$/, '')}${sep}${name}`;
 }
 
-/** Formato pela extensão digitada (png, jpg, jpeg, svg, sem maiúsculas); outra ou nenhuma → `path` + a extensão do `fallback` (decisão 4). */
+/** Formato pela extensão digitada (png, jpg, jpeg, svg, dxf, sem maiúsculas); outra ou nenhuma → `path` + a extensão do `fallback` (decisão 4). */
 export function resolveExportPath(path: string, fallback: ExportFormat): { path: string; format: ExportFormat } {
   const base = path.slice(Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')) + 1);
   const ext = /\.([^.]+)$/.exec(base)?.[1]?.toLowerCase();
   if (ext === 'png') return { path, format: 'png' };
   if (ext === 'jpg' || ext === 'jpeg') return { path, format: 'jpeg' };
   if (ext === 'svg') return { path, format: 'svg' };
+  if (ext === 'dxf') return { path, format: 'dxf' };
   return { path: `${path}.${extensionOf(fallback)}`, format: fallback };
 }
 

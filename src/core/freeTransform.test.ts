@@ -9,6 +9,8 @@ import {
   envelopeAfterDrag,
   envelopeSelection,
   gestureAt,
+  handleArrow,
+  handleArrowAngle,
   looseEnvelopeView,
   handlePoints,
   resetPivot,
@@ -19,12 +21,15 @@ import {
   transformView,
   zoneAt,
   zoneMatrix,
+  type BoxSide,
+  type Corner,
+  type HandleArrow,
   type TransformModifiers,
   type TransformZone,
 } from './freeTransform';
 import { quantize, type Point } from './geometry';
 import type { FreeTransformMode } from './toolOptions';
-import { floatingAtOffset, lift, marqueeSelect, partsAt, selectionChanged, type LiftedSelection } from './selection';
+import { floatingAtOffset, lift, marqueeSelect, partsAt, selectionChanged, type LiftedSelection, type Quad } from './selection';
 import { mergeShapes, rectangleShape, shapeBounds, type Shape } from './shape';
 
 const RED = { color: '#ff0000' };
@@ -589,5 +594,110 @@ describe('Envelope', () => {
     expect(aligned.transform?.envelope).toBeUndefined();
     expect(aligned.transform?.reshaped).toBe(true);
     expect(aligned.floating).toBe(first.floating);
+  });
+});
+
+describe('seta das alças', () => {
+  const HANDLES: readonly (Corner | BoxSide)[] = ['tl', 't', 'tr', 'r', 'br', 'b', 'bl', 'l'];
+  const DIRECTIONS: readonly number[] = [0, 45, 90, 135];
+  const arrows = (box: Quad): Record<Corner | BoxSide, HandleArrow> =>
+    Object.fromEntries(HANDLES.map((h) => [h, handleArrow(box, h)])) as Record<Corner | BoxSide, HandleArrow>;
+  const rectBox = (x: number, y: number, w: number, h: number): Quad => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+  const UPRIGHT = { tl: 45, t: 90, tr: 135, r: 0, br: 45, b: 90, bl: 135, l: 0 };
+  /** A caixa 200 x 100 em (175,150) girada `deg` graus em torno do centro, como o giro da Free Transform. */
+  const turned = (deg: number): Quad => rectBox(175, 150, 200, 100).map((p) => applyMatrix(rotateAbout([275, 200], deg), p)) as unknown as Quad;
+
+  it('canto na diagonal em qualquer proporção, meio de lado na perpendicular', () => {
+    for (const box of [rectBox(175, 150, 200, 100), rectBox(75, 180, 400, 40), rectBox(255, 20, 40, 400), rectBox(75, 180, 402, 17.35)]) {
+      expect(arrows(box), JSON.stringify(box)).toEqual(UPRIGHT);
+    }
+    expect(arrows(rectBox(0, 0, 4, 4))).toEqual(UPRIGHT);
+    expect(arrows(rectBox(0, 0, 1000, 2))).toEqual(UPRIGHT);
+    // O ângulo exato do canto é o da diagonal de um quadrado, e o do meio de lado é o do eixo.
+    const wide = rectBox(75, 180, 400, 40);
+    expect(handleArrowAngle(wide, 'tl')).toBeCloseTo(45, 9);
+    expect(handleArrowAngle(wide, 'tr')).toBeCloseTo(135, 9);
+    expect(handleArrowAngle(wide, 'r')).toBeCloseTo(0, 9);
+    expect(handleArrowAngle(wide, 't')).toBeCloseTo(90, 9);
+  });
+
+  it('caixa girada gira as setas de 45 em 45°', () => {
+    const at30 = { tl: 90, t: 135, tr: 0, r: 45, br: 90, b: 135, bl: 0, l: 45 };
+    const box = turned(30);
+    expect(box[0][0]).toBeCloseTo(213.4, 1);
+    expect(box[0][1]).toBeCloseTo(106.7, 1);
+    expect(arrows(box)).toEqual(at30);
+    expect(arrows(turned(20))).toEqual(UPRIGHT);
+    expect(arrows(turned(25))).toEqual(at30);
+    expect(arrows(turned(-30))).toEqual({ tl: 0, t: 45, tr: 90, r: 135, br: 0, b: 45, bl: 90, l: 135 });
+    // Deitada a 90°, cada alça fica com a seta que a vizinha tinha.
+    expect(arrows(turned(90))).toEqual({ tl: 135, t: 0, tr: 45, r: 90, br: 135, b: 0, bl: 45, l: 90 });
+    // A seta é uma reta e não tem sentido: a 180° sai igual à caixa sem giro.
+    expect(arrows(turned(180))).toEqual(UPRIGHT);
+  });
+
+  it('caixa espelhada dá a mesma seta no mesmo lugar', () => {
+    const [tl, tr, br, bl] = turned(30);
+    // Espelho na horizontal: a ordem anti-horária [tr, tl, bl, br] põe cada alça no ponto da tela da alça do outro lado.
+    const mirrored: Quad = [tr, tl, bl, br];
+    const sameH: Record<Corner | BoxSide, Corner | BoxSide> = { tl: 'tr', tr: 'tl', br: 'bl', bl: 'br', t: 't', b: 'b', l: 'r', r: 'l' };
+    for (const h of HANDLES) expect(handleArrow(mirrored, h), `alça ${h}`).toBe(handleArrow(turned(30), sameH[h]));
+    // Espelho na vertical: [bl, br, tr, tl].
+    const flipped: Quad = [bl, br, tr, tl];
+    const sameV: Record<Corner | BoxSide, Corner | BoxSide> = { tl: 'bl', bl: 'tl', tr: 'br', br: 'tr', t: 'b', b: 't', l: 'l', r: 'r' };
+    for (const h of HANDLES) expect(handleArrow(flipped, h), `alça ${h}`).toBe(handleArrow(turned(30), sameV[h]));
+  });
+
+  it('caixa inclinada: meio pela perpendicular ao lado, canto pela bissetriz', () => {
+    // Inclinação horizontal de 30°: o meio de cima fica vertical e o dos lados segue o lado inclinado.
+    const horizontal: Quad = [[-228.45, 90], [-68.45, 90], [-91.55, 130], [-251.55, 130]];
+    expect(arrows(horizontal)).toEqual({ tl: 45, t: 90, tr: 135, r: 45, br: 45, b: 90, bl: 135, l: 45 });
+    expect(handleArrowAngle(horizontal, 'r')).toBeCloseTo(30, 1);
+    // Inclinação vertical de 30°: o lado de cima está a 30° e os cantos continuam nas diagonais.
+    const vertical: Quad = [[60, 136.18], [220, 43.82], [220, 83.82], [60, 176.18]];
+    expect(arrows(vertical)).toEqual({ tl: 45, t: 45, tr: 135, r: 0, br: 45, b: 45, bl: 135, l: 0 });
+  });
+
+  it('na fronteira exata a seta fica no eixo', () => {
+    // Inclinação horizontal de 45°: a bissetriz do canto cai em 67,5° e 157,5°, no meio de duas setas.
+    const edge: Quad = [[80, 320], [240, 320], [200, 360], [40, 360]];
+    expect(handleArrowAngle(edge, 'tl')).toBeCloseTo(67.5, 9);
+    expect(handleArrowAngle(edge, 'tr')).toBeCloseTo(157.5, 9);
+    expect(arrows(edge)).toMatchObject({ tl: 90, tr: 0, br: 90, bl: 0 });
+    // Fora da fronteira vale a seta mais perto: o meio da direita acompanha o giro da caixa.
+    expect(handleArrow(turned(22.3), 'r')).toBe(0);
+    expect(handleArrow(turned(22.7), 'r')).toBe(45);
+    expect(handleArrow(turned(67.3), 'r')).toBe(45);
+    expect(handleArrow(turned(67.7), 'r')).toBe(90);
+  });
+
+  it('reta e ponto têm seta definida', () => {
+    const lines: Quad[] = [
+      [[100, 300], [400, 300], [400, 300], [100, 300]],
+      [[480, 50], [480, 50], [480, 350], [480, 350]],
+      [[7, 7], [7, 7], [7, 7], [7, 7]],
+    ];
+    for (const box of lines) {
+      expect(arrows(box), JSON.stringify(box)).toEqual(UPRIGHT);
+      for (const h of HANDLES) expect(Number.isFinite(handleArrowAngle(box, h)), `${h} de ${JSON.stringify(box)}`).toBe(true);
+    }
+  });
+
+  it('no quadrilátero do Distort usa os lados de verdade', () => {
+    // O trapézio largo: a direção do centro até a alça daria 0°, 90°, 0° e 0°.
+    const trapezoid: Quad = [[0, 0], [400, 0], [380, 40], [20, 40]];
+    expect(arrows(trapezoid)).toMatchObject({ tl: 45, t: 90, r: 45, bl: 135 });
+    expect(handleArrowAngle(trapezoid, 'tl')).toBeCloseTo(31.7, 1);
+    expect(handleArrowAngle(trapezoid, 'r')).toBeCloseTo(26.6, 1);
+    expect(handleArrowAngle(trapezoid, 'bl')).toBeCloseTo(121.7, 1);
+    // Triângulo e caixa achatada sobre si mesma: seta definida, sem NaN.
+    const flat: Quad[] = [[[0, 0], [100, 0], [100, 0], [0, 50]], [[0, 0], [100, 0], [0, 0], [100, 0]], [[0, 0], [10, 10], [20, 20], [30, 30]]];
+    for (const box of flat) for (const h of HANDLES) expect(DIRECTIONS, `${h} de ${JSON.stringify(box)}`).toContain(handleArrow(box, h));
+  });
+
+  it('não muta a caixa e devolve sempre uma das quatro direções', () => {
+    const frozen = deepFreeze(turned(37));
+    for (const h of HANDLES) expect(DIRECTIONS).toContain(handleArrow(frozen, h));
+    for (let deg = 0; deg < 360; deg += 7) for (const h of HANDLES) expect(DIRECTIONS, `${deg}° ${h}`).toContain(handleArrow(turned(deg), h));
   });
 });

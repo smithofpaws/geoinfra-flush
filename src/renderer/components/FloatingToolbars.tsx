@@ -13,7 +13,7 @@ import {
   type ToolbarButtonState,
   type ToolbarsState,
 } from '../../core/toolbars';
-import { TOOLBAR_ICONS } from '../icons';
+import { Icon, TOOLBAR_ICONS } from '../icons';
 
 export interface FloatingToolbarsProps {
   state: ToolbarsState;
@@ -70,7 +70,7 @@ export function FloatingToolbars(props: FloatingToolbarsProps) {
               }}
             >
               <span className="floating-toolbar-name">{TITLES[id]}</span>
-              <button className="floating-toolbar-close" title="Close" aria-label={`Close ${TITLES[id]}`} onClick={() => props.onClose(id)}>×</button>
+              <button className="floating-toolbar-close" title="Close" aria-label={`Close ${TITLES[id]}`} onClick={() => props.onClose(id)}>{Icon.close}</button>
             </div>
             <div className="floating-toolbar-buttons">
               {id === 'main'

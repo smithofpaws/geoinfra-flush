@@ -8,7 +8,9 @@ import type { StageMenuItem } from './stageContextMenu';
 import type { ToolId } from './tools';
 
 /** As linhas soltas de painéis que somem (o resto dos painéis fica como está). */
-export type UnavailableRow = 'doc.script' | 'doc.class' | 'doc.air' | 'screen.class' | 'find.stringsInAS' | 'find.actionScript';
+export type UnavailableRow =
+  | 'doc.script' | 'doc.class' | 'doc.air' | 'screen.class' | 'find.stringsInAS' | 'find.actionScript'
+  | 'publish.disabledPlayers' | 'publish.script' | 'publish.profileButtons';
 
 export interface Unavailable {
   readonly tools: ReadonlySet<ToolId>;
@@ -21,7 +23,7 @@ export interface Unavailable {
   readonly rows: ReadonlySet<UnavailableRow>;
 }
 
-/** O que some: 3D, Deco, Bone e Bind; as páginas de ActionScript e importadores; Motion Tween, Motion Path e ActionScript nos menus. */
+/** O que some: 3D, Deco, Bone e Bind; as páginas de ActionScript e importadores; Motion Tween, Motion Path e ActionScript nos menus; no Publish Settings, os players que não gravam, o Script e os botões de perfil. */
 export const UNAVAILABLE: Unavailable = Object.freeze({
   tools: new Set<ToolId>(['rotate3d', 'translate3d', 'deco', 'bone', 'bind']),
   prefCategories: new Set<BasePrefCategory>(['actionscript', 'autoFormat', 'warnings', 'psd', 'ai']),
@@ -40,7 +42,10 @@ export const UNAVAILABLE: Unavailable = Object.freeze({
     'Create Motion Tween', 'Copy Motion', 'Copy Motion as ActionScript 3.0...', 'Paste Motion', 'Paste Motion Special...', 'Actions',
   ]),
   shortcutGroups: new Set<ShortcutGroupId>(['actionsPanel', 'debugMovie', 'scriptEdit']),
-  rows: new Set<UnavailableRow>(['doc.script', 'doc.class', 'doc.air', 'screen.class', 'find.stringsInAS', 'find.actionScript']),
+  rows: new Set<UnavailableRow>([
+    'doc.script', 'doc.class', 'doc.air', 'screen.class', 'find.stringsInAS', 'find.actionScript',
+    'publish.disabledPlayers', 'publish.script', 'publish.profileButtons',
+  ]),
 });
 
 const EMPTY: ReadonlySet<never> = new Set<never>();

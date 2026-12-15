@@ -6,10 +6,10 @@ import type { Box } from '../geometry';
 import { parseColor } from '../color';
 import type { ScriptVersion } from '../publish';
 import type { SwfCsm, SwfEditTextDef, SwfTextDef, SwfTextRecord } from '../swfMovie';
-import { drawModeOf, hasEmbeddedCharacters, isHtmlStatic, type TextField, type TextRun } from './field';
+import { drawModeOf, drawsInFirstFamily, hasEmbeddedCharacters, isHtmlStatic, type TextField, type TextRun } from './field';
 import { faceKey, isFontSymbolRef, resolveFace, type FontEnvironment } from './fonts';
 import { fontSymbolRef, fontSymbolSwfFont } from './fontSymbol';
-import { layoutText, type PlacedGlyph } from './layout';
+import { layoutText, type PlacedGlyph, type TextLayout } from './layout';
 import type { FontFaceInfo, FontFile } from './sfnt';
 
 /** O que um campo pede de uma fonte: a chave, a face (null = dispositivo), o nome e as marcas da DefineFont3, os códigos e se desenha por contornos num DefineEditText. */
@@ -43,45 +43,73 @@ interface FontAttrs {
   readonly color: string;
   readonly letterSpacing: number;
   readonly kerning: boolean;
+  /** A letra saiu de uma fonte de símbolo e a face é a da substituta: o original escreve o <font face> dela mesmo quando igual à do pai. */
+  readonly substitute: boolean;
 }
 
-const attrsOf = (r: TextRun): FontAttrs => ({ face: r.face, size: r.size, color: r.fillColor.slice(0, 7), letterSpacing: r.letterSpacing, kerning: r.autoKern });
+const attrsOf = (r: TextRun, face: string = r.face, substitute = false): FontAttrs => ({ face, size: r.size, color: r.fillColor.slice(0, 7), letterSpacing: r.letterSpacing, kerning: r.autoKern, substitute });
 const fontTag = (a: FontAttrs, parent: FontAttrs | null): string => {
   const parts: string[] = [];
-  if (!parent || a.face !== parent.face) parts.push(`face="${escapeAttr(a.face)}"`);
+  if (!parent || a.face !== parent.face || a.substitute) parts.push(`face="${escapeAttr(a.face)}"`);
   if (!parent || a.size !== parent.size) parts.push(`size="${a.size}"`);
   if (!parent || a.color !== parent.color) parts.push(`color="${a.color}"`);
   if (!parent || a.letterSpacing !== parent.letterSpacing) parts.push(`letterSpacing="${a.letterSpacing.toFixed(6)}"`);
   if (!parent || a.kerning !== parent.kerning) parts.push(`kerning="${a.kerning ? 1 : 0}"`);
   return `<font ${parts.join(' ')}>`;
 };
-const sameAttrs = (a: FontAttrs, b: FontAttrs): boolean => a.face === b.face && a.size === b.size && a.color === b.color && a.letterSpacing === b.letterSpacing && a.kerning === b.kerning;
+const sameAttrs = (a: FontAttrs, b: FontAttrs): boolean => a.face === b.face && a.substitute === b.substitute && a.size === b.size && a.color === b.color && a.letterSpacing === b.letterSpacing && a.kerning === b.kerning;
 const ALIGN = { left: 0, right: 1, center: 2, justify: 3 } as const;
 
 /**
  * O HTML que o original grava no DefineEditText (sempre, com Render as HTML ou não): um <p align> por parágrafo, o primeiro trecho com todos os atributos num
  * <font> e cada trecho seguinte num <font> aninhado só com o que muda; voltar a um conjunto de atributos de antes fecha os <font> de dentro. Negrito, itálico e
  * link envolvem só o texto do trecho (<b>, <i>, <a href target>).
+ *
+ * `layout` (opcional) dá a família de cada letra como o original a escreve: no Static com link e no Dynamic com Render as HTML a do 1º trecho do parágrafo vale
+ * para o parágrafo todo, e a letra que saiu de uma fonte de símbolo (`substitute` do glifo) leva a da substituta; os trechos são cortados onde a família muda.
+ * Sem `layout` cada trecho leva a própria família.
  */
-export function editTextHtml(field: TextField): string {
-  // Os trechos por parágrafo ('\r' separa).
-  const paragraphs: { run: TextRun; text: string }[][] = [[]];
+export function editTextHtml(field: TextField, layout?: TextLayout): string {
+  // Os trechos por parágrafo ('\r' separa), cada pedaço com a posição da 1ª letra em textOf(field).
+  const paragraphs: { run: TextRun; text: string; start: number }[][] = [[]];
+  let base = 0;
   for (const run of field.runs) {
+    let at = 0;
     run.characters.split('\r').forEach((part, i) => {
       if (i > 0) paragraphs.push([]);
-      if (part !== '' || (field.runs.length === 1 && paragraphs.length === 1)) paragraphs[paragraphs.length - 1]!.push({ run, text: part });
+      if (part !== '' || (field.runs.length === 1 && paragraphs.length === 1)) paragraphs[paragraphs.length - 1]!.push({ run, text: part, start: base + at });
+      at += part.length + 1;
     });
+    base += run.characters.length;
   }
   const first = field.runs[0]!;
+  const byIndex = layout ? new Map(layout.glyphs.map((g) => [g.index, g])) : null;
+  const inFirstFamily = drawsInFirstFamily(field);
   return paragraphs
     .map((par) => {
       const align = Object.keys(ALIGN).find((k) => ALIGN[k as keyof typeof ALIGN] === ALIGN[(par[0]?.run ?? first).alignment]) ?? 'left';
-      const parts = par.filter((p) => p.text !== '');
-      if (!parts.length) return `<p align="${align}"></p>`;
+      const nonEmpty = par.filter((p) => p.text !== '');
+      if (!nonEmpty.length) return `<p align="${align}"></p>`;
+      // A família de cada letra: a substituta quando a letra saiu de uma fonte de símbolo, senão a do 1º trecho do parágrafo onde ela manda, senão a do próprio trecho.
+      const family = par[0]!.run.face;
+      const parts = byIndex
+        ? nonEmpty.flatMap((p) => {
+            const pieces: { run: TextRun; text: string; face: string; substitute: boolean }[] = [];
+            for (let k = 0; k < p.text.length; k++) {
+              const glyph = byIndex.get(p.start + k);
+              const substitute = glyph?.substitute !== undefined;
+              const face = glyph?.substitute ?? (inFirstFamily ? family : p.run.face);
+              const last = pieces[pieces.length - 1];
+              if (last && last.face === face && last.substitute === substitute) last.text += p.text[k];
+              else pieces.push({ run: p.run, text: p.text[k]!, face, substitute });
+            }
+            return pieces;
+          })
+        : nonEmpty.map((p) => ({ run: p.run, text: p.text, face: p.run.face, substitute: false }));
       let out = `<p align="${align}">`;
       const stack: FontAttrs[] = [];
-      for (const { run, text } of parts) {
-        const a = attrsOf(run);
+      for (const { run, text, face, substitute } of parts) {
+        const a = attrsOf(run, face, substitute);
         const at = stack.findIndex((s) => sameAttrs(s, a));
         if (at >= 0) while (stack.length - 1 > at) (stack.pop(), (out += '</font>'));
         else {
@@ -218,9 +246,10 @@ export function swfTextOf(e: GroupElement, env: FontEnvironment, script: ScriptV
       if (g.code !== 13) useOf(ref, edit).codes.add(g.code);
     }
   }
-  // Fonte do campo editável: a do primeiro trecho (com glifos só com Character Embedding ou, no Static, pelas letras acima).
+  // Fonte do campo editável: a do primeiro trecho (com glifos só com Character Embedding ou, no Static, pelas letras acima). A 1ª letra que saiu de uma fonte de símbolo
+  // abre o HTML com a face da substituta: é a fonte do campo.
   const firstGlyph = layout.glyphs[0];
-  const baseRef = field.textType === 'static' && firstGlyph ? refOfGlyph(firstGlyph) : fontRef(field, first, resolved(first), { bold: false, italic: false }, fontItems, env);
+  const baseRef = firstGlyph && (field.textType === 'static' || firstGlyph.substitute !== undefined) ? refOfGlyph(firstGlyph) : fontRef(field, first, resolved(first), { bold: false, italic: false }, fontItems, env);
   if (edit) {
     const outlines = field.textType === 'static' ? glyphsWanted : hasEmbeddedCharacters(field);
     const u = useOf(baseRef, outlines);
@@ -254,7 +283,8 @@ export function swfTextOf(e: GroupElement, env: FontEnvironment, script: ScriptV
       ...(field.textType === 'input' && field.maxCharacters > 0 ? { maxLength: field.maxCharacters } : {}),
       layout: { align: ALIGN[first.alignment], leftMargin: twips(first.leftMargin), rightMargin: twips(first.rightMargin), indent: twips(first.indent), leading: twips(first.lineSpacing) },
       variableName: script === 3 ? '' : field.variableName,
-      html: editTextHtml(field),
+      // O HTML leva o texto inteiro: o campo rolável corta as linhas de baixo do layout, e a família de cada letra vem dele.
+      html: editTextHtml(field, field.scrollable && !isStatic ? layoutText({ ...field, scrollable: false }, env) : layout),
       ...optionalCsm(csmOf(field, isStatic ? 2 : 1)),
     };
     return { def, fonts, fontKey: baseRef.key };

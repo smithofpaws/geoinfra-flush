@@ -5,21 +5,23 @@
 // (`// doc-color`). Nada daqui lê token do :root (`uiColor`): a página do HTML Canvas e o Worker não têm `document`.
 import { bitmapQuad } from '../core/bitmap';
 import { bitmapFillPlan, MISSING_BITMAP_FILL_COLOR, type BitmapPatch } from '../core/bitmapFill';
-import { activeBitmap, bitmapImage } from './bitmapStore';
+import { bitmapSamplePlan, fillSamplePlan, sampleBitmap, stageSampleScale, type BitmapSamplePlan, type SampleOutcome, type SampleView, type SampleView2, type ScreenChain } from '../core/bitmapSampling';
+import { activeBitmap, bitmapImage, bitmapShownRgba } from './bitmapStore';
 import { applyColorEffects, colorTransformOf, recolorShape, composeColorTransforms, isIdentityTransform, transformColor, type ColorTransform } from '../core/colorEffect';
 import { childInsideLayer, rasterOf } from '../core/filterRaster';
 import { drawRasterElement } from './filterPaint';
-import type { FrameContent, GroupElement } from '../core/document';
+import type { BitmapItem, BitmapRef, FrameContent, GroupElement } from '../core/document';
 import { isTweenFrame, type TweenFrame } from '../core/shapeTween';
 import { compose, IDENTITY, invert, type Matrix } from '../core/affine';
 import { textQuad } from '../core/text/element';
 import { compositeText, framePixels, textFrame, type DotPhase, type TextRaster } from '../core/text/raster';
 import { rasterBaseOf, textLayoutOf, textRasterOf } from './fontStore';
-import { contentBounds, instanceRegistration, isEmptyInstance, isLoopBlank, placedElement, placedFrame, type PlacedFrame } from '../core/group';
+import { contentBounds, instanceRegistration, isEmptyInstance, isLoopBlank, placedElement, placedFrame, placedLevels, type PlacedFrame } from '../core/group';
 import { pixelMemo } from '../core/drawCache';
 import { canSkipElement, fillGroupBox, outsideView, strokeBatchBox, viewBoxOf, viewBoxOfRect, type PaintBox } from '../core/viewCull';
 import { batchesOf, loopsOf, type DeviceRect } from '../core/stillEdit';
 import { type Box, type Point, type Segment } from '../core/geometry';
+import type { RgbaImage } from '../core/png';
 import { isRoughPattern, shapeBounds, strokeCap, strokeJoin, strokeMiter, strokePaintOf, type BitmapFill, type Fill, type Shape, type Stroke } from '../core/shape';
 import { roughLineWidth, roughPaint, type RoughMarks } from '../core/roughStroke';
 import { boxOfSegments, canvasPaint, fillEllipse, strokeEllipse } from './gradientPaint';
@@ -170,6 +172,17 @@ export function drawFills(ctx: CanvasRenderingContext2D, shape: Shape) {
 }
 
 /**
+ * Os caminhos (do memo) de cada grupo de preenchimento da forma que a vista de ctx não pula, como `drawFills` os pintaria: o destaque da seleção pinta os pontos
+ * sobre eles sem montar de novo o que o desenho acabou de montar.
+ */
+export function visibleFillPaths(ctx: CanvasRenderingContext2D, shape: Shape): Path2D[] {
+  const cull = cullOf(ctx);
+  return fillItemsOf(shape)
+    .filter((item) => !culled(cull, item.box))
+    .map(fillPathOf);
+}
+
+/**
  * A faixa ou o canto de 1 pixel como tela própria. Esticar o pedaço de uma imagem maior deixa a suavização ler os vizinhos de fora dele (o degradê que a borda estendida
  * não tem); uma tela só com a faixa é amostrada pela borda, que se repete. Uma tela por imagem e pedaço.
  */
@@ -194,7 +207,7 @@ function patchCanvas(image: CanvasImageSource, p: BitmapPatch, kx: number, ky: n
  * Um preenchimento de bitmap. O padrão não fica no FillItem (a imagem chega depois da forma: a repintura do onBitmapsDecoded cobre, como no bitmap do palco); o caminho vem do
  * memo de sempre. Ladrilhado = padrão do canvas com a matriz; não repetido = recorte pela região e os pedaços do plano (miolo, faixas e cantos). A suavização é a do item.
  */
-function drawBitmapFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, item: FillItem): void {
+function drawBitmapFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, item: FillItem, shape: Shape): void {
   const bitmap = activeBitmap(fill.mediaId);
   const plan = bitmapFillPlan(fill, bitmap, item.box ?? { minX: 0, minY: 0, maxX: 0, maxY: 0 });
   if (plan.kind === 'none') return;
@@ -204,6 +217,8 @@ function drawBitmapFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, item: F
     ctx.fill(path, 'nonzero');
     return;
   }
+  // Sem suavização o bloco de pixels sai da regra do original (bitmapSampling.ts); com giro, inclinação ou espelho, fica o desenho de baixo.
+  if (!plan.smooth && drawSampledFill(ctx, fill, bitmap, item, shape, path)) return;
   const image = bitmapImage(bitmap, fill.recolor, readsFrequently(ctx));
   if (!image) return;
   // A tela de um bitmap enorme é reduzida num eixo (bitmapCache): a imagem é esticada de volta ao tamanho do item.
@@ -254,7 +269,7 @@ function drawFillsIn(ctx: CanvasRenderingContext2D, shape: Shape, cull: Cull) {
       return;
     }
     if (fill.bitmap) {
-      drawBitmapFill(ctx, fill.bitmap, item);
+      drawBitmapFill(ctx, fill.bitmap, item, shape);
       return;
     }
     // Com gradiente, a caixa dos laços decide o intervalo do Overflow; a elipse (radial deformado) é pintada à parte.
@@ -584,67 +599,74 @@ function drawElementsIn(ctx: CanvasRenderingContext2D, elements: readonly GroupE
   // O quadro mostrado de uma instância sem nada a mostrar (Looping) não desenha nem o circulinho; a marca se perde no efeito de cor, por isso sai antes.
   // O botão invisível aparece mesmo com o quadro mostrado vazio (a marca de Looping não o tira).
   const visible = elements.some(isLoopBlank) ? elements.filter((e) => !isLoopBlank(e) || (hitAreasDraw && e.hitOnly !== undefined)) : elements;
-  for (const element of applyColorEffects(visible)) {
-    // O elemento inteiro fora da vista. Texto, bitmap, instância em raster e instância vazia fecham o desenho com save/restore, então nem são
-    // percorridos; grupo, Drawing Object e instância em vetor são percorridos com tudo pulado (o estado do contexto continua sendo posto).
-    const out = cull === 'all' || (cull !== null && canSkipElement(element, cull.view, cull.pixel, textLayoutOf));
-    if (out && cull !== 'all') stats.skipped++;
-    const inner: Cull = out ? 'all' : cull;
-    // O botão invisível (só o Hit desenha) aparece no palco como o Hit em ciano translúcido, no lugar do circulinho.
-    if (hitAreasDraw && element.hitOnly && isEmptyInstance(element)) {
-      if (!out) drawHitArea(ctx, element, pixel, inner);
-      continue;
-    }
-    // A instância de um símbolo vazio é só um circulinho no registro.
-    if (isEmptyInstance(element)) {
-      if (!out) drawEmptyInstance(ctx, instanceRegistration(element), pixel);
-      continue;
-    }
-    // O bitmap é desenhado pela matriz do elemento (a mídia nunca é refeita).
-    if (element.bitmap) {
-      if (!out) drawBitmapElement(ctx, element);
-      continue;
-    }
-    // O campo de texto é desenhado pelo rasterizador do core (as letras e a caixa), na matriz do elemento.
-    if (element.text) {
-      if (out) continue;
-      // O campo com filtro ligado passa pelo raster dos filtros, como a instância (sem Blending: o texto não tem).
-      const textPlan = rasterOf(element, insideLayer);
-      if (textPlan && textPlan !== 'skip') drawRasterElement(ctx, element, textPlan, pixel, insideLayer);
-      else drawTextElement(ctx, element);
-      continue;
-    }
-    // Filtros e Blending trabalham em pixels: a instância vai para o raster (o ponto único: palco, onion, Library, esmaecido, compare).
-    const plan = rasterOf(element, insideLayer);
-    if (plan === 'skip') continue;
-    if (plan) {
-      if (!out) drawRasterElement(ctx, element, plan, pixel, insideLayer);
-      continue;
-    }
-    const g = placedElement(element);
-    // A Mask de dentro de uma instância corta as mascaradas (o grupo `masking` que o conteúdo da instância traz); fora da vista não desenha nada.
-    if (g.masking) {
-      if (!out) {
-        const insideMask = childInsideLayer(element, insideLayer);
-        paintMaskedGroup(ctx, g, (target) => {
-          drawShapeIn(target, g.shape, pixel, inner);
-          drawElementsIn(target, g.elements.slice(0, -1), pixel, insideMask, inner);
-        });
-      }
-      continue;
-    }
-    drawShapeIn(ctx, g.shape, pixel, inner);
-    drawElementsIn(ctx, g.elements, pixel, childInsideLayer(element, insideLayer), inner);
+  // Num documento de telas o buffer do filtro (ou do Cache as bitmap) anda até o pixel inteiro, e os bitmaps de dentro são amostrados a partir daí: o buffer vem nos níveis do
+  // core (placedLevels), então o desenho não desloca nada. O vetor, o recorte e a sombra ficam onde estavam: o conteúdo vetorial de um Movie Clip com filtro numa tela cai na
+  // posição exata, como sem filtro.
+  for (const element of applyColorEffects(visible)) drawElementIn(ctx, element, pixel, insideLayer, cull);
+}
+
+function drawElementIn(ctx: CanvasRenderingContext2D, element: GroupElement, pixel: number, insideLayer: boolean, cull: Cull) {
+  // O elemento inteiro fora da vista. Texto, bitmap, instância em raster e instância vazia fecham o desenho com save/restore, então nem são
+  // percorridos; grupo, Drawing Object e instância em vetor são percorridos com tudo pulado (o estado do contexto continua sendo posto).
+  const out = cull === 'all' || (cull !== null && canSkipElement(element, cull.view, cull.pixel, textLayoutOf));
+  if (out && cull !== 'all') stats.skipped++;
+  const inner: Cull = out ? 'all' : cull;
+  // O botão invisível (só o Hit desenha) aparece no palco como o Hit em ciano translúcido, no lugar do circulinho.
+  if (hitAreasDraw && element.hitOnly && isEmptyInstance(element)) {
+    if (!out) drawHitArea(ctx, element, pixel, inner);
+    return;
   }
+  // A instância de um símbolo vazio é só um circulinho no registro.
+  if (isEmptyInstance(element)) {
+    if (!out) drawEmptyInstance(ctx, instanceRegistration(element), pixel);
+    return;
+  }
+  // O bitmap é desenhado pela matriz do elemento (a mídia nunca é refeita).
+  if (element.bitmap) {
+    if (!out) drawBitmapElement(ctx, element);
+    return;
+  }
+  // O campo de texto é desenhado pelo rasterizador do core (as letras e a caixa), na matriz do elemento.
+  if (element.text) {
+    if (out) return;
+    // O campo com filtro ligado passa pelo raster dos filtros, como a instância (sem Blending: o texto não tem).
+    const textPlan = rasterOf(element, insideLayer);
+    if (textPlan && textPlan !== 'skip') drawRasterElement(ctx, element, textPlan, pixel, insideLayer);
+    else drawTextElement(ctx, element);
+    return;
+  }
+  // Filtros e Blending trabalham em pixels: a instância vai para o raster (o ponto único: palco, onion, Library, esmaecido, compare).
+  const plan = rasterOf(element, insideLayer);
+  if (plan === 'skip') return;
+  if (plan) {
+    if (!out) drawRasterElement(ctx, element, plan, pixel, insideLayer);
+    return;
+  }
+  const g = placedElement(element);
+  // A Mask de dentro de uma instância corta as mascaradas (o grupo `masking` que o conteúdo da instância traz); fora da vista não desenha nada.
+  if (g.masking) {
+    if (!out) {
+      const insideMask = childInsideLayer(element, insideLayer);
+      paintMaskedGroup(ctx, g, (target) => {
+        drawShapeIn(target, g.shape, pixel, inner);
+        drawElementsIn(target, g.elements.slice(0, -1), pixel, insideMask, inner);
+      });
+    }
+    return;
+  }
+  drawShapeIn(ctx, g.shape, pixel, inner);
+  drawElementsIn(ctx, g.elements, pixel, childInsideLayer(element, insideLayer), inner);
 }
 
 /**
- * Um bitmap no palco: a imagem inteira levada pela matriz do elemento; Allow smoothing desligado (o que a importação deixa) = vizinho mais
- * próximo, ligado = interpolado. Enquanto a mídia decodifica não desenha nada (bitmapCache pede o redesenho).
+ * Um bitmap no palco: a imagem inteira levada pela matriz do elemento; Allow smoothing desligado (o que a importação deixa) = os pixels escolhidos pela regra do original
+ * (bitmapSampling.ts: grade de 1/4 de pixel por nível, passo em 16.16), ligado = interpolado. Giro, inclinação ou espelho na cadeia ficam no vizinho mais próximo do canvas.
+ * Enquanto a mídia decodifica não desenha nada (bitmapCache pede o redesenho).
  */
 export function drawBitmapElement(ctx: CanvasRenderingContext2D, element: GroupElement): void {
   const ref = element.bitmap;
   const item = ref && activeBitmap(ref.mediaId);
+  if (item && ref && !item.smoothing && drawSampledBitmap(ctx, element, item, ref)) return;
   const image = item && ref ? bitmapImage(item, ref.recolor, readsFrequently(ctx)) : null;
   if (!item || !image) return;
   const m = element.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
@@ -654,6 +676,175 @@ export function drawBitmapElement(ctx: CanvasRenderingContext2D, element: GroupE
   // O tamanho do item (a tela de um bitmap enorme é reduzida num eixo, bitmapCache).
   ctx.drawImage(image, 0, 0, item.width, item.height);
   ctx.restore();
+}
+
+// ---- Amostragem do bitmap sem suavização ----
+
+/**
+ * A vista do palco (a escala do original no palco: twip para pixel em 16.16) em vez da exata das exportações; `offset` é o deslocamento inteiro entre a tela e a grade da regra
+ * (o compare põe o canto do palco do original na área de desenho). Sem ela vale a vista da exportação, com a escala exata do contexto.
+ */
+let stageSampling: { readonly offset: readonly [number, number] } | null = null;
+const NO_OFFSET: readonly [number, number] = [0, 0];
+
+/** O desenho do palco: bitmaps sem suavização amostrados pela vista do palco. Devolve o que desfaz; aninha como beginTextAuthoring. */
+export function beginStageSampling(offset: readonly [number, number] = NO_OFFSET): () => void {
+  const before = stageSampling;
+  stageSampling = { offset };
+  return () => {
+    stageSampling = before;
+  };
+}
+export function withStageSampling<T>(draw: () => T, offset?: readonly [number, number]): T {
+  const end = beginStageSampling(offset);
+  try {
+    return draw();
+  } finally {
+    end();
+  }
+}
+
+/**
+ * O documento de telas: a tela atual no palco (e a exportação dela) segue outra conta de posição (bitmapSampling.ts, `SampleView.screens`): as translações das telas da raiz até a
+ * atual, a escala exata da vista e o buffer do filtro no pixel inteiro. null = documento comum, a regra de sempre.
+ */
+let screenSampling: ScreenChain | null = null;
+
+/** O desenho da tela atual de um documento de telas (`null` desliga, para o fundo esmaecido das outras telas). Devolve o que desfaz; aninha como beginStageSampling. */
+export function beginScreenSampling(chain: ScreenChain | null): () => void {
+  const before = screenSampling;
+  screenSampling = chain;
+  return () => {
+    screenSampling = before;
+  };
+}
+export function withScreenSampling<T>(chain: ScreenChain | null, draw: () => T): T {
+  const end = beginScreenSampling(chain);
+  try {
+    return draw();
+  } finally {
+    end();
+  }
+}
+
+/**
+ * O desenho numa tela à parte cujo canto (0, 0) é o pixel (dx, dy) da tela de verdade (o raster dos filtros). A regra do original conta por pixel do dispositivo e o resíduo do
+ * passo em 16.16 depende de onde o pixel cai, então a conta corre nas coordenadas da tela de verdade (com a soma dos deslocamentos de fora, se a instância está dentro de outra
+ * em raster) e não nas da tela à parte, cujo canto muda com a caixa e a margem do filtro. Devolve o que desfaz; aninha como beginStageSampling.
+ */
+let rasterShift: readonly [number, number] = NO_OFFSET;
+export function beginRasterShift(dx: number, dy: number): () => void {
+  const before = rasterShift;
+  rasterShift = [before[0] + dx, before[1] + dy];
+  return () => {
+    rasterShift = before;
+  };
+}
+export function withRasterShift<T>(dx: number, dy: number, draw: () => T): T {
+  const end = beginRasterShift(dx, dy);
+  try {
+    return draw();
+  } finally {
+    end();
+  }
+}
+
+/**
+ * O que muda o desenho dos bitmaps além da transformação: a chave do raster de uma instância com filtro leva isto, para a tela guardada não valer em outra conta. Os buffers
+ * (e os níveis deles) são fixos por elemento, então só as telas e o deslocamento da tela à parte entram.
+ */
+export function samplingKey(): string {
+  const screens = screenSampling ? `|t${screenSampling.x.join(',')};${screenSampling.y.join(',')}` : '';
+  return rasterShift[0] !== 0 || rasterShift[1] !== 0 ? `${screens}|s${rasterShift[0]},${rasterShift[1]}` : screens;
+}
+
+interface SampleSpace {
+  readonly view: SampleView2;
+  /** A tela inteira, nas coordenadas da regra. */
+  readonly visible: DeviceRect;
+  readonly offset: readonly [number, number];
+}
+/** A vista do contexto agora; null com giro, inclinação, espelho ou escala nula (o desenho de antes). */
+function sampleSpace(ctx: CanvasRenderingContext2D): SampleSpace | null {
+  const t = ctx.getTransform();
+  if (t.b !== 0 || t.c !== 0 || !(t.a > 0) || !(t.d > 0)) return null;
+  const base = stageSampling?.offset ?? NO_OFFSET;
+  const offset: readonly [number, number] = rasterShift === NO_OFFSET ? base : [base[0] + rasterShift[0], base[1] + rasterShift[1]];
+  // Num documento de telas a escala é a exata do contexto, sem os 61 ppm da vista do palco comum, e o contexto traz as telas somadas na origem.
+  const axis = (device: number, origin: number, screens: readonly number[] | undefined): SampleView =>
+    screens ? { scale: device, origin, screens } : { scale: stageSampling ? stageSampleScale(device) : device, origin };
+  return {
+    view: { x: axis(t.a, t.e + offset[0], screenSampling?.x), y: axis(t.d, t.f + offset[1], screenSampling?.y) },
+    visible: { x: offset[0], y: offset[1], w: ctx.canvas.width, h: ctx.canvas.height },
+    offset,
+  };
+}
+
+/** Os blocos amostrados por imagem; poucos por imagem (rolar e dar zoom acumulariam telas do tamanho da vista), o mais antigo sai. */
+const sampledBlocks = new WeakMap<RgbaImage, Map<string, ScratchCanvas>>();
+const MAX_BLOCKS_PER_IMAGE = 4;
+function sampledBlock(rgba: RgbaImage, plan: BitmapSamplePlan, frequent: boolean): ScratchCanvas {
+  const key = frequent ? `${plan.key}|m` : plan.key;
+  let per = sampledBlocks.get(rgba);
+  if (!per) sampledBlocks.set(rgba, (per = new Map()));
+  let canvas = per.get(key);
+  if (!canvas) {
+    const block = sampleBitmap(rgba, plan);
+    canvas = newCanvas(block.width, block.height);
+    context2d(canvas, frequent ? { willReadFrequently: true } : undefined).putImageData(new ImageData(new Uint8ClampedArray(block.data), block.width, block.height), 0, 0);
+    per.set(key, canvas);
+    if (per.size > MAX_BLOCKS_PER_IMAGE) per.delete(per.keys().next().value!);
+  }
+  return canvas;
+}
+
+/** O bloco nos pixels do dispositivo, sem a matriz do contexto (o recorte já posto continua valendo). */
+function putSampled(ctx: CanvasRenderingContext2D, rgba: RgbaImage, plan: BitmapSamplePlan, offset: readonly [number, number]): void {
+  const block = sampledBlock(rgba, plan, readsFrequently(ctx));
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(block, plan.x.first - offset[0], plan.y.first - offset[1]);
+}
+
+/** Desenha o bitmap pela regra do original. false = a regra não vale aqui (giro, inclinação, espelho): quem chama usa o desenho de antes. */
+function drawSampledBitmap(ctx: CanvasRenderingContext2D, element: GroupElement, item: BitmapItem, ref: BitmapRef): boolean {
+  const space = sampleSpace(ctx);
+  if (!space) return false;
+  const levels = placedLevels(element) ?? [{ matrix: element.matrix ?? IDENTITY, snap: true }];
+  const outcome: SampleOutcome = bitmapSamplePlan(space.view, levels, [item.width, item.height], space.visible);
+  if (outcome.kind === 'unaligned') return false;
+  if (outcome.kind === 'empty') return true;
+  const rgba = bitmapShownRgba(item, ref.recolor);
+  if (!rgba) return true;
+  ctx.save();
+  putSampled(ctx, rgba, outcome.plan, space.offset);
+  ctx.restore();
+  return true;
+}
+
+/** O preenchimento de bitmap pela regra do original, recortado pelo caminho. false = o desenho de antes (a regra não vale aqui). */
+function drawSampledFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, bitmap: BitmapItem, item: FillItem, shape: Shape, path: Path2D): boolean {
+  const space = sampleSpace(ctx);
+  const box = item.box;
+  if (!space || !box) return false;
+  // A região que o caminho pode pintar, em pixels inteiros do dispositivo (nas coordenadas da regra) e dentro da tela.
+  const t = ctx.getTransform();
+  const [off0, off1] = space.offset;
+  const left = Math.max(Math.floor(t.a * box.minX + t.e) + off0, space.visible.x);
+  const top = Math.max(Math.floor(t.d * box.minY + t.f) + off1, space.visible.y);
+  const right = Math.min(Math.ceil(t.a * box.maxX + t.e) + off0, space.visible.x + space.visible.w);
+  const bottom = Math.min(Math.ceil(t.d * box.maxY + t.f) + off1, space.visible.y + space.visible.h);
+  const region: DeviceRect = { x: left, y: top, w: right - left, h: bottom - top };
+  const outcome = fillSamplePlan(space.view, placedLevels(shape) ?? [], fill.matrix, [bitmap.width, bitmap.height], fill.clipped ? 'clamped' : 'tiled', region);
+  if (outcome.kind === 'unaligned') return false;
+  if (outcome.kind === 'empty') return true;
+  const rgba = bitmapShownRgba(bitmap, fill.recolor);
+  if (!rgba) return true;
+  ctx.save();
+  ctx.clip(path, 'nonzero');
+  putSampled(ctx, rgba, outcome.plan, space.offset);
+  ctx.restore();
+  return true;
 }
 
 /**

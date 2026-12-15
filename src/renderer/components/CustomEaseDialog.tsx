@@ -10,6 +10,7 @@ import {
   moveEasePoint,
   removeEasePoint,
 } from '../../core/ease';
+import { TOOLBAR_ICONS } from '../icons';
 
 type CurveKey = 'all' | EaseProperty;
 
@@ -211,7 +212,7 @@ export function CustomEaseDialog({ duration, initial, onOk, onCancel }: Props) {
               )}
             </svg>
             <div className="custom-ease-footer">
-              <button type="button" className="custom-ease-play" disabled aria-label="Stop">■</button>
+              <button type="button" className="custom-ease-play" disabled aria-label="Stop">{TOOLBAR_ICONS.stop}</button>
               <button type="button" className="custom-ease-play" disabled aria-label="Play">▶</button>
               <span className="custom-ease-readout" data-ease-readout>{readout}</span>
             </div>

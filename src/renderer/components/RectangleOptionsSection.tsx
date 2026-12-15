@@ -16,6 +16,7 @@ import {
   type RectangleOptions,
 } from '../../core/rectangleOptions';
 import { Icon } from '../icons';
+import { RubySlider } from './RubySlider';
 
 const CORNER_ICONS: Record<RectangleCorner, keyof typeof Icon> = {
   topLeft: 'cornerTopLeft',
@@ -100,8 +101,8 @@ export function RectangleOptionsSection(props: { options: RectangleOptions; onCh
         >
           {options.locked ? Icon.cornerLocked : Icon.cornerUnlocked}
         </button>
-        <input
-          type="range"
+        <RubySlider
+          thumb={position !== null}
           className={`prop-slider corner-slider${position === null ? ' thumb-off' : ''}`}
           data-prop="corner-slider"
           min={-RECTANGLE_SLIDER_LIMIT}

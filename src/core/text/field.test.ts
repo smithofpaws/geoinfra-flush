@@ -1,7 +1,7 @@
 // , 3ª corrida: quando o readability e o Custom perdem a cor de subpixel (r-xform, r-xform2, r-vertical).
 import { describe, expect, it } from 'vitest';
 import type { Matrix } from '../affine';
-import { hasSubpixelColor, screenDrawMode, SUBPIXEL_SKEW_LIMIT, type TextRenderingMode } from './field';
+import { drawModeOf, drawsInFirstFamily, hasSubpixelColor, isSingleFormat, screenDrawMode, SUBPIXEL_SKEW_LIMIT, type TextRenderingMode } from './field';
 import { sampleField, sampleRun } from './fixtures';
 
 const m = (over: Partial<Matrix> = {}): Matrix => ({ a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0, ...over });
@@ -41,5 +41,61 @@ describe('screenDrawMode', () => {
     expect(screenDrawMode(field('device'), field('device').runs[0]!, rot)).toEqual({ mode: 'device', gray: false });
     expect(screenDrawMode(field('bitmap'), field('bitmap').runs[0]!, rot)).toEqual({ mode: 'bitmap', gray: false });
     expect(screenDrawMode(field('standard'), field('standard').runs[0]!, rot)).toEqual({ mode: 'animation', gray: false });
+  });
+});
+
+describe('família do parágrafo e formato único', () => {
+  const of = (over: Parameters<typeof sampleField>[0]) => sampleField(over);
+  it('o Static com link e o Dynamic com Render as HTML desenham na família do 1º trecho; o Dynamic sem HTML tem formato único', () => {
+    const link = sampleRun({ url: 'http://a.b' });
+    expect(drawsInFirstFamily(of({ textType: 'static', runs: [link] }))).toBe(true);
+    expect(drawsInFirstFamily(of({ textType: 'static', runs: [sampleRun()] }))).toBe(false);
+    expect(drawsInFirstFamily(of({ textType: 'dynamic', renderAsHTML: true }))).toBe(true);
+    expect(drawsInFirstFamily(of({ textType: 'dynamic', renderAsHTML: false }))).toBe(false);
+    expect(drawsInFirstFamily(of({ textType: 'input', renderAsHTML: true }))).toBe(false);
+    expect(isSingleFormat(of({ textType: 'dynamic', renderAsHTML: false }))).toBe(true);
+    expect(isSingleFormat(of({ textType: 'dynamic', renderAsHTML: true }))).toBe(false);
+    expect(isSingleFormat(of({ textType: 'static' }))).toBe(false);
+    expect(isSingleFormat(of({ textType: 'input' }))).toBe(false);
+  });
+});
+
+describe('drawModeOf', () => {
+  const sym = (fontKind: number) => sampleRun({ face: 'Symbol', postScript: 'SymbolMT', fontKind });
+  const of = (over: Parameters<typeof sampleField>[0], run = sampleRun()) => drawModeOf(sampleField({ runs: [run], ...over }), run);
+
+  it('o tipo de fonte do trecho não decide: família comum com tipo 1 desenha com o anti-alias do campo; _sans, _serif e _typewriter são de dispositivo com qualquer tipo', () => {
+    for (const fontKind of [0x40000000, 1]) {
+      expect(of({ renderingMode: 'advanced' }, sym(fontKind))).toBe('readability');
+      expect(of({ renderingMode: 'standard' }, sym(fontKind))).toBe('animation');
+      expect(of({ renderingMode: 'bitmap' }, sym(fontKind))).toBe('bitmap');
+      expect(of({ renderingMode: 'customThicknessSharpness' }, sym(fontKind))).toBe('custom');
+      expect(of({ renderingMode: 'device' }, sym(fontKind))).toBe('device');
+      for (const name of ['_sans', '_serif', '_typewriter', '_ゴシック', '_等幅']) {
+        expect(of({ renderingMode: 'advanced' }, sampleRun({ face: name, postScript: name, fontKind }))).toBe('device');
+        expect(of({ renderingMode: 'bitmap' }, sampleRun({ face: name, postScript: name, fontKind }))).toBe('device');
+      }
+    }
+    // Os dois valores dão o mesmo desenho em todo trecho que só difere neles.
+    expect(drawModeOf(sampleField({ runs: [sym(1)] }), sym(1))).toBe(drawModeOf(sampleField({ runs: [sym(0x40000000)] }), sym(0x40000000)));
+  });
+
+  it('Dynamic e Input com caracteres embutidos e trecho de tipo 1 desenham com contorno; sem embutidos e com Use device fonts, dispositivo', () => {
+    for (const textType of ['dynamic', 'input'] as const) {
+      const embedded = { textType, embedRanges: [1, 2] };
+      expect(of({ ...embedded }, sym(1))).toBe('readability');
+      expect(of({ ...embedded, embedRanges: [], embeddedCharacters: 'abc' }, sym(1))).toBe('readability');
+      expect(of({ ...embedded, renderingMode: 'bitmap' }, sym(1))).toBe('bitmap');
+      expect(of({ ...embedded, renderingMode: 'device' }, sym(1))).toBe('device');
+      expect(of({ textType }, sym(1))).toBe('device');
+      expect(of({ textType }, sym(0x40000000))).toBe('device');
+      // _sans no Dynamic com embutidos continua de dispositivo, com qualquer tipo.
+      for (const fontKind of [0x40000000, 1]) expect(of({ ...embedded }, sampleRun({ face: '_sans', postScript: '_sans', fontKind }))).toBe('device');
+    }
+  });
+
+  it('o Static com só um trecho de dispositivo desenha esse trecho como dispositivo e os outros pelo anti-alias do campo', () => {
+    const f = sampleField({ runs: [sampleRun({ characters: 'Area = ' }), sym(1), sampleRun({ face: '_sans', postScript: '_sans', fontKind: 0x40000000 })] });
+    expect(f.runs.map((r) => drawModeOf(f, r))).toEqual(['readability', 'readability', 'device']);
   });
 });

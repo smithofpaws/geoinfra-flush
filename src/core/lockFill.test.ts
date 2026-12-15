@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { IDENTITY } from './affine';
+import { barBitmapFill } from './bitmapFill';
 import { createDocument, setLayerShape, type FrameContent, type GroupElement } from './document';
 import { DEFAULT_BRUSH_OPTIONS, brushStroke } from './brush';
 import { DEFAULT_GRADIENT, withMatrix, type Gradient } from './gradient';
@@ -136,5 +137,52 @@ describe('Lock Fill é do programa', () => {
     toggleLockFill(FACTORY_LOCK_FILL);
     expect(serializeDocument(doc)).toBe(before);
     expect(before).not.toContain('lockFill');
+  });
+});
+
+describe('Lock Fill com bitmap', () => {
+  const azulejo = barBitmapFill({ mediaId: 'media-1', width: 120, height: 80 });
+  const faixas = barBitmapFill({ mediaId: 'media-2', width: 48, height: 96 });
+  const jsfl = { a: 20, b: 0, c: 0, d: 20, tx: 45, ty: 40 };
+  const rect = (left: number, top: number, right: number, bottom: number): Shape => rectangleShape({ left, top, right, bottom }, null, { color: '#000000', thickness: 1 });
+  const bitmapAt = (c: FrameContent, p: Point) => fillAt(c.shape, p)!.bitmap!.matrix;
+
+  it('o Lock Fill com bitmap usa a matriz travada dividida por 20', () => {
+    // Ligado com bitmap dá M; desligado ou cor sólida, undefined.
+    const on = { on: true, matrix: jsfl };
+    expect(lockedMatrix(on, azulejo)).toBe(jsfl);
+    expect(lockedMatrix({ on: false, matrix: jsfl }, azulejo)).toBeUndefined();
+    expect(lockedMatrix(on, solid)).toBeUndefined();
+    // Depois de uma pintura sem o Lock Fill a matriz dela vira M (a..d × 20).
+    const painted: Fill = { ...azulejo, bitmap: { ...azulejo.bitmap!, matrix: { a: 1, b: 0, c: 0, d: 1, tx: 45, ty: 40 } } };
+    expect(lockFillAfterPaint(FACTORY_LOCK_FILL, painted).matrix).toEqual(jsfl);
+    expect(lockFillAfterPaint({ on: true, matrix: M }, painted).matrix).toBe(M);
+    // Escolher da lista volta M à identidade, que dá um pixel do bitmap por twip.
+    expect(lockFillAfterBarGradient({ on: true, matrix: jsfl })).toEqual({ on: true, matrix: IDENTITY });
+  });
+
+  it('o balde com bitmap: sem Lock Fill centra e a matriz vira M; com ele a região seguinte recebe a mesma matriz', () => {
+    const shapes = { edges: [...rect(30, 30, 180, 130).edges, ...rect(220, 30, 380, 130).edges] };
+    const first = bucketClick(content(shapes), [100, 60], azulejo, 3, { gap: 'none', pixel: 1 }, FACTORY_LOCK_FILL);
+    expect(first.result.kind === 'painted' && first.result.changed).toBe(true);
+    const c1 = (first.result as { content: FrameContent }).content;
+    expect(bitmapAt(c1, [100, 60])).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 45, ty: 40 });
+    expect(first.lock.matrix).toEqual(jsfl);
+    const second = bucketClick(c1, [300, 60], azulejo, 3, { gap: 'none', pixel: 1 }, { ...first.lock, on: true });
+    const c2 = (second.result as { content: FrameContent }).content;
+    expect(bitmapAt(c2, [300, 60])).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 45, ty: 40 });
+    expect(second.lock.matrix).toEqual(jsfl);
+    // Desligado de novo, o balde volta a centrar (faixas).
+    const third = bucketClick(c2, [300, 60], faixas, 3, { gap: 'none', pixel: 1 }, { ...second.lock, on: false });
+    expect(bitmapAt((third.result as { content: FrameContent }).content, [300, 60])).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 276, ty: 32 });
+  });
+
+  it('a pincelada com bitmap leva a matriz travada e, sem Lock Fill, a da origem vira M', () => {
+    const path: Point[] = [[100, 100], [200, 120]];
+    const edit = brushStroke(content(emptyShape()), null, path, DEFAULT_BRUSH_OPTIONS, azulejo, 1, false)!;
+    expect(edit.fill.bitmap!.matrix).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: -60, ty: -40 });
+    expect(lockFillAfterPaint(FACTORY_LOCK_FILL, edit.fill).matrix).toEqual({ a: 20, b: 0, c: 0, d: 20, tx: -60, ty: -40 });
+    const locked = brushStroke(content(emptyShape()), null, path, DEFAULT_BRUSH_OPTIONS, azulejo, 1, false, jsfl)!;
+    expect(locked.fill.bitmap!.matrix).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 45, ty: 40 });
   });
 });

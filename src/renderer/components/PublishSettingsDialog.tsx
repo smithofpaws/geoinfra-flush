@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   DIMENSIONS_LIST,
   FORMAT_ROWS,
@@ -6,7 +6,7 @@ import {
   HTML_ALIGN_LIST,
   HW_ACCEL_LIST,
   LOCAL_SECURITY_LIST,
-  PLAYER_LIST,
+  PROFILE_BUTTONS,
   QUALITY_LIST,
   SCALE_LIST,
   SCRIPT_LIST,
@@ -17,13 +17,25 @@ import {
   htmlFileNameOf,
   swfFileNameOf,
   parsePublishInteger,
+  publishDialogView,
   publishFileName,
   publishTabs,
   PUBLISH_TAB_LABELS,
   type ListItem,
+  type ProfileButtonId,
   type PublishSettings,
 } from '../../core/publish';
+import { Icon } from '../icons';
 import type { PublishSettingsRequest, SettingsTab } from '../publishActions';
+import { UnavailableContext } from '../unavailableContext';
+
+const PROFILE_ICONS: Readonly<Record<ProfileButtonId, ReactElement>> = {
+  importExport: Icon.profileImportExport,
+  new: Icon.profileNew,
+  duplicate: Icon.profileDuplicate,
+  properties: Icon.profileProperties,
+  delete: Icon.profileDelete,
+};
 
 
 /**
@@ -31,6 +43,8 @@ import type { PublishSettingsRequest, SettingsTab } from '../publishActions';
  * se digita e o que se escolhe; as contas (abas visíveis, faixas, nomes) são do core. Enter = OK, Esc = Cancel; modal dentro da janela, como o Export PNG.
  */
 export function PublishSettingsDialog({ request, suspended = false }: { request: PublishSettingsRequest; suspended?: boolean }) {
+  // O que a caixa "Hide features unavailable" esconde aqui (os players que não gravam, o Script e os botões de perfil) é do core.
+  const view = publishDialogView(useContext(UnavailableContext).rows);
   const [s, setS] = useState<PublishSettings>(request.initial);
   const tabs = publishTabs(s);
   const [tab, setTab] = useState<SettingsTab>(tabs.includes(request.tab) ? request.tab : 'formats');
@@ -159,9 +173,14 @@ export function PublishSettingsDialog({ request, suspended = false }: { request:
           <select className="exp-select" data-field="profile" value="Default" onChange={() => undefined}>
             <option>Default</option>
           </select>
-          {['IE', 'N', 'D', 'I', 'T'].map((b) => (
-            <button key={b} type="button" className="modal-button pub-profile-button" disabled>{b}</button>
-          ))}
+          {view.profileButtons.map((id) => {
+            const { title } = PROFILE_BUTTONS.find((b) => b.id === id)!;
+            return (
+              <button key={id} type="button" className="modal-button pub-profile-button" data-profile-button={id} title={title} aria-label={title} disabled>
+                {PROFILE_ICONS[id]}
+              </button>
+            );
+          })}
         </div>
         <div className="pub-tabs" role="tablist">
           {tabs.map((t) => (
@@ -192,9 +211,13 @@ export function PublishSettingsDialog({ request, suspended = false }: { request:
           {shownTab === 'swf' && (
             <div className="exp-grid pub-grid">
               <span className="exp-label">Player:</span>
-              {list('player', PLAYER_LIST, s.player, (v) => set('player', v))}
-              <span className="exp-label">Script:</span>
-              {list('script', SCRIPT_LIST, s.script, (v) => set('script', v))}
+              {list('player', view.players, s.player, (v) => set('player', v))}
+              {view.script === 'disabled' && (
+                <>
+                  <span className="exp-label">Script:</span>
+                  {list('script', SCRIPT_LIST, s.script, () => undefined, true)}
+                </>
+              )}
               <span className="exp-label">JPEG quality:</span>
               <div className="exp-row">{integer('jpegQuality', 0, 100)}</div>
               <span />

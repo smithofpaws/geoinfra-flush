@@ -16,7 +16,7 @@ import {
   type RulerUnit,
   type Timeline,
 } from './document';
-import { timelineContentBox } from './exportImage';
+import { IMAGE_CONTENT_BOX, timelineContentBox } from './exportImage';
 import { translateGroup } from './group';
 import { isFolder } from './layers';
 import { translateShape } from './shape';
@@ -205,7 +205,7 @@ const roundToTwip = (v: number): number => Math.floor(v * 20 + 0.5 + 1e-7) / 20;
  */
 export function contentsMatch(doc: Doc): ContentsMatch | null {
   let raw: Box | null = null;
-  for (const t of doc.timelines) raw = unionBox(raw, timelineContentBox(t, doc.library ?? [], { skipHidden: true }));
+  for (const t of doc.timelines) raw = unionBox(raw, timelineContentBox(t, doc.library ?? [], { ...IMAGE_CONTENT_BOX, skipHidden: true }));
   if (!raw) return null;
   const box: Box = { minX: roundToTwip(raw.minX), minY: roundToTwip(raw.minY), maxX: roundToTwip(raw.maxX), maxY: roundToTwip(raw.maxY) };
   const [dx, dy] = quantize([-box.minX, -box.minY]);

@@ -138,6 +138,7 @@ import {
 import { adjustFrameSelection, type AdjustMode } from './smoothStraighten';
 import { lassoInput, lassoSelect, startLasso, type LassoGesture } from './lasso';
 import { quantize, type Box, type Point } from './geometry';
+import { NO_BITMAPS } from './bitmapFill';
 import { eyedropper, inkBottle } from './paint';
 import { applyGradientEdit, dragGradientHandle, gradientHandleAt, gradientHandles, gradientPickAt, gradientTargetNow, gradientToolKeepsSelection, type GradientTarget } from './gradientTransform';
 import { FACTORY_LOCK_FILL, bucketClick, lockFillAfterBarGradient, lockFillAfterEyedropper, lockFillAfterPaint, lockedMatrix, toggleLockFill, type LockFillState } from './lockFill';
@@ -1038,7 +1039,7 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
     if (next !== tool && HIDES_SELECTION_TOOLS.has(next) && sel && selectionChanged(sel.lifted)) commit();
     else if (next !== tool && next === 'gradientTransform') {
       // A Gradient Transform mantém uma região, um trecho ou um Drawing Object com gradiente, parado; senão solta.
-      if (!sel || !gradientToolKeepsSelection(content(), sel, tolerance)) commit();
+      if (!sel || !gradientToolKeepsSelection(content(), sel, tolerance, NO_BITMAPS)) commit();
     } else if (next !== tool && !keepsSelectionOnSwitch(tool, next)) commit();
     if (next !== tool && tool === 'pen') endPen();
     if (next !== tool) gradientAt = null;
@@ -1046,13 +1047,13 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
   };
 
   /** O alvo da Gradient Transform à vista agora (a seleção, ou o grupo comum do último clique). */
-  const gradientNow = (): GradientTarget | null => (tool === 'gradientTransform' ? gradientTargetNow(content(), sel, gradientAt, tolerance) : null);
+  const gradientNow = (): GradientTarget | null => (tool === 'gradientTransform' ? gradientTargetNow(content(), sel, gradientAt, tolerance, NO_BITMAPS) : null);
   /** O clique da Gradient Transform: seleciona (ou tira) a pintura sob o ponto; sobre uma alça só aperta (nada muda). */
   const gradientToolClick = (p: Point) => {
     const now = gradientNow();
     if (now && gradientHandleAt(gradientHandles(now), p, gradientPixel)) return;
     commit();
-    const pick = gradientPickAt(content(), p, tolerance);
+    const pick = gradientPickAt(content(), p, tolerance, NO_BITMAPS);
     sel = pick.selection;
     gradientAt = pick.target ? p : null;
   };

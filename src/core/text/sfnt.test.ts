@@ -111,3 +111,76 @@ describe('sfnt: nomes 16 e 17, nomes locais, code pages e singleFaceFont', () =>
   });
 });
 const junk = () => new Uint8Array(100).fill(3);
+
+describe('sfnt: fonte de símbolo (cmap 3,0), classe e medidas do Windows', () => {
+  const read = (b: Uint8Array) => readFontFaces((o, l) => b.subarray(o, o + l), b.length, 'f.ttf')[0]!;
+
+  it('fonte só com a tabela de símbolo (3,0): 0x20 a 0x7E acham o glifo de F000 + código, F020 a F0FF direto, o resto fica sem glifo', () => {
+    const f = parseFontFile(buildTrueType({ symbol: true }), 0, 's.ttf')!;
+    expect(f.symbol).toBe(true);
+    // o glifo 1 está em F041: o "A" (0x41) comum o acha, e o próprio F041 também
+    expect(f.glyphOf(0x41)).toBe(1);
+    expect(f.glyphOf(0x42)).toBe(2);
+    expect(f.glyphOf(0x43)).toBe(3);
+    expect(f.glyphOf(0xf041)).toBe(1);
+    expect(f.glyphOf(0xf043)).toBe(3);
+    // sem glifo na tabela
+    expect(f.glyphOf(0x61)).toBe(0);
+    expect(f.glyphOf(0xf061)).toBe(0);
+    // fora das faixas procuradas: sem glifo
+    expect(f.glyphOf(0x7f)).toBe(0);
+    expect(f.glyphOf(0xc1)).toBe(0);
+    expect(f.glyphOf(0x3b1)).toBe(0);
+    expect(f.glyphOf(0xf141)).toBe(0);
+    // a fonte comum não é de símbolo
+    expect(parseFontFile(buildTrueType(), 0, 'c.ttf')!.symbol).toBe(false);
+  });
+
+  it('fonte com tabela Unicode e de símbolo usa a Unicode e não é de símbolo', () => {
+    const f = parseFontFile(buildTrueType({ symbol: true, unicodeToo: true }), 0, 'u.ttf')!;
+    expect(f.symbol).toBe(false);
+    expect(f.glyphOf(65)).toBe(1);
+    expect(f.glyphOf(66)).toBe(2);
+    expect(f.glyphOf(0xf041)).toBe(0);
+  });
+
+  it('o contorno sobe a diferença entre a margem esquerda da hmtx e o xMin do glifo, como o rasterizador do TrueType', () => {
+    const plain = parseFontFile(buildTrueType(), 0, 'p.ttf')!;
+    const shifted = parseFontFile(buildTrueType({ leftBearing: 84 }), 0, 's.ttf')!;
+    expect(plain.outlineOf(1)).toEqual([['M', 0, 0], ['L', 0, 700], ['L', 500, 700], ['L', 500, 0], ['L', 0, 0]]);
+    expect(shifted.outlineOf(1)).toEqual([['M', 84, 0], ['L', 84, 700], ['L', 584, 700], ['L', 584, 0], ['L', 84, 0]]);
+    // o avanço e os outros glifos não mudam
+    expect(shifted.advanceOf(1)).toBe(600);
+    expect(shifted.outlineOf(2)).toEqual(plain.outlineOf(2));
+  });
+
+  it('medidas do Windows (OS/2 usWinAscent e usWinDescent), classe e estilo de serifa do PANOSE; sem OS/2 os da hhea', () => {
+    const win = parseFontFile(buildTrueType({ win: [900, 250], familyClass: 0x0c03, serifStyle: 5 }), 0, 'w.ttf')!;
+    expect(win.metrics).toMatchObject({ ascender: 800, descender: -200, winAscent: 900, winDescent: 250 });
+    expect(win.info).toMatchObject({ familyClass: 0x0c03, serifStyle: 5 });
+    expect(read(buildTrueType({ familyClass: 0x0c00, serifStyle: 0 }))).toMatchObject({ familyClass: 0x0c00, serifStyle: 0 });
+    // OS/2 com os dois em 0 (ou sem OS/2): a hhea
+    const plain = parseFontFile(buildTrueType(), 0, 'p.ttf')!;
+    expect(plain.metrics).toMatchObject({ winAscent: 800, winDescent: 200 });
+    // OS/2 curto demais para trazer os campos: ausentes e a hhea
+    const bytes = buildTrueType();
+    const short = bytes.slice();
+    const os2At = os2Offset(short);
+    // o diretório diz que a OS/2 tem 30 bytes: sem classe, sem PANOSE, sem usWin*
+    new DataView(short.buffer).setUint32(os2At.record + 12, 30);
+    const cut = readFontFaces((o, l) => short.subarray(o, o + l), short.length, 's.ttf')[0]!;
+    expect('familyClass' in cut).toBe(false);
+    expect('serifStyle' in cut).toBe(false);
+    expect(parseFontFile(short, 0, 's.ttf')!.metrics).toMatchObject({ winAscent: 800, winDescent: 200 });
+  });
+});
+
+/** O registro da tabela OS/2 no diretório de um arquivo montado simples. */
+function os2Offset(bytes: Uint8Array): { record: number } {
+  const n = (bytes[4]! << 8) | bytes[5]!;
+  for (let i = 0; i < n; i++) {
+    const at = 12 + i * 16;
+    if (String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!) === 'OS/2') return { record: at };
+  }
+  throw new Error('sem OS/2');
+}

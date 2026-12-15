@@ -85,8 +85,8 @@ async function run(message: Extract<ToExportWorker, { type: 'start' }>, received
   const doc = job.doc;
   const marks: Record<string, number> = { received };
   installFontPayload(fonts, doc.embeddedFonts);
-  // O SWF decodifica só os bitmaps que o plano pede (swfBitmapEntry) e o SVG não desenha em tela; quem desenha precisa de todos prontos.
-  if (job.kind !== 'swf' && !(job.kind === 'image' && job.request.format === 'svg')) await ensureBitmaps(doc);
+  // O SWF decodifica só os bitmaps que o plano pede (swfBitmapEntry) e o SVG e o DXF não desenham em tela; quem desenha precisa de todos prontos.
+  if (job.kind !== 'swf' && !(job.kind === 'image' && (job.request.format === 'svg' || job.request.format === 'dxf'))) await ensureBitmaps(doc);
   marks.ready = epochNow();
   const hashes: string[] = [];
   const onFrame = hashFrames ? (image: RgbaImage) => void hashes.push(frameHash(image)) : undefined;

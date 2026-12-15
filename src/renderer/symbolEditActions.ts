@@ -24,6 +24,7 @@ import {
   updateSymbolSession,
   type SymbolSession,
 } from '../core/symbolEdit';
+import { symbolTransition, type SymbolEditRoute, type SymbolTransition } from '../core/symbolTransition';
 import type { CheckpointBefore } from './components/StageArea';
 import type { SymbolActions } from './symbolActions';
 import type { SwapDialogState, SymbolNameDialogState } from './components/SymbolDialogs';
@@ -40,6 +41,8 @@ interface Args {
   /** Tocando, os comandos novos param a reprodução antes de agir (stopThenAct). */
   halt: () => void;
   symbols: SymbolActions;
+  /** Começa a transição de entrar ou sair da edição no lugar (o palco copia a vista de agora e desenha o retângulo por cima); chamada antes de `applySession`. */
+  transition: (t: SymbolTransition) => void;
 }
 
 export interface SymbolEditing {
@@ -49,9 +52,10 @@ export interface SymbolEditing {
   inside: boolean;
   editSymbolsCommand: () => void;
   enterIsolated: (symbolId: string) => void;
-  enterInPlace: (layer: number, index: number) => void;
-  /** Sai até sobrarem `depth` itens da barra inteira: primeiro os símbolos, depois os grupos de dentro. */
-  exitTo: (depth: number) => void;
+  /** `route` diz de onde veio a entrada: o duplo clique ou o Edit in Place (os dois animam). */
+  enterInPlace: (layer: number, index: number, route: Extract<SymbolEditRoute, 'doubleClick' | 'editInPlace'>) => void;
+  /** Sai até sobrarem `depth` itens da barra inteira: primeiro os símbolos, depois os grupos de dentro. `route` diz de onde veio a saída (a transição só vale para algumas). */
+  exitTo: (depth: number, route: SymbolEditRoute) => void;
   dropFromLibrary: (symbolId: string, viewPoint: Point) => void;
   /** Soltar no palco um símbolo de outra Library (documento de trás ou externa): leva o símbolo e o que ele usa; nome repetido abre a janela de conflito. */
   dropFromForeignLibrary: (source: Doc, sourceId: number, symbolId: string, viewPoint: Point) => void;
@@ -86,28 +90,37 @@ export function useSymbolEditing(args: Args): SymbolEditing {
     if (next) a.applySession(next);
   };
 
-  const enterInPlace = (layer: number, index: number) => {
+  /** Troca a sessão pela de depois de entrar ou sair; a transição (se o caminho anima) pega o palco de antes e por isso vem antes de `applySession`. */
+  const applyWithTransition = (before: SymbolSession, next: SymbolSession, route: SymbolEditRoute) => {
+    const a = latest.current;
+    const t = symbolTransition(before, next, route);
+    if (t) a.transition(t);
+    a.applySession(next);
+  };
+
+  const enterInPlace = (layer: number, index: number, route: Extract<SymbolEditRoute, 'doubleClick' | 'editInPlace'>) => {
     const a = latest.current;
     a.halt();
     a.endNudge();
     const next = enterSymbolInPlace(a.session, { layer, frame: a.session.state.frame }, index, ++entries.current);
-    if (next) a.applySession(next);
+    if (next) applyWithTransition(a.session, next, route);
   };
 
-  const exitTo = (depth: number) => {
+  const exitTo = (depth: number, route: SymbolEditRoute) => {
     const a = latest.current;
     const s = a.session;
     a.halt();
     a.endNudge();
     const symbolDepth = s.levels.length;
-    if (depth < symbolDepth) a.applySession(exitSymbolLevels(s, depth));
+    // Só a saída de símbolo anima; a de grupo (o resto da barra) troca na hora.
+    if (depth < symbolDepth) applyWithTransition(s, exitSymbolLevels(s, depth), route);
     else if (s.state.scope) a.setState(exitEditing(s.state, depth - symbolDepth));
   };
 
   const editSymbolsCommand = () => {
     const a = latest.current;
     const s = a.session;
-    if (s.levels.length) return exitTo(0);
+    if (s.levels.length) return exitTo(0, 'editDocument');
     const id = editSymbolTarget(viewOf(s.state), s.state.selection, s.state.frame, a.symbols.librarySelected);
     if (id) enterIsolated(id);
   };

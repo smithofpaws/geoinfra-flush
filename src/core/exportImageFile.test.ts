@@ -1,9 +1,10 @@
-// A regra do arquivo da imagem (PNG, JPEG e SVG) sem tela: o desenho entra por parâmetro. Os bytes sem parar são os do exportBytes de antes.
+// A regra do arquivo da imagem (PNG, JPEG, SVG e DXF) sem tela: o desenho entra por parâmetro. Os bytes sem parar são os do exportBytes de antes.
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { blankKeyframe, createDocument, createLayer, type Doc } from './document';
 import { FACTORY_JPEG_OPTIONS, FACTORY_PNG_OPTIONS } from './exportDialog';
 import { exportPlan, exportSource, type ExportPlan, type ExportRequest } from './exportImage';
+import { exportDxf } from './dxf/dxfExport';
 import { exportImageFile, imageStepsTotal, IMAGE_PROGRESS_TITLE, type ImageExportDeps } from './exportImageFile';
 import { encodeJpeg } from './jpeg';
 import { assemblePng, pngParts, type RgbaImage } from './png';
@@ -57,17 +58,19 @@ const png = (over: Partial<typeof FACTORY_PNG_OPTIONS> = {}): ExportRequest => (
 const jpegOptions = { ...FACTORY_JPEG_OPTIONS, include: 'full' as const, quality: 80, progressive: true };
 const jpeg: ExportRequest = { format: 'jpeg', options: jpegOptions };
 const svg: ExportRequest = { format: 'svg' };
+const dxf: ExportRequest = { format: 'dxf' };
 
 describe('exportImageFile', () => {
   it('o título da janela de progresso é o do Export Image, sem a marca', () => {
     expect(IMAGE_PROGRESS_TITLE).toBe('Exporting');
   });
 
-  it('imageStepsTotal: PNG 3, JPEG 2, SVG 1', () => {
+  it('imageStepsTotal: PNG 3, JPEG 2, SVG e DXF 1', () => {
     expect(imageStepsTotal(png())).toBe(3);
     expect(imageStepsTotal(png({ colors: 'bit8', interlaced: true }))).toBe(3);
     expect(imageStepsTotal(jpeg)).toBe(2);
     expect(imageStepsTotal(svg)).toBe(1);
+    expect(imageStepsTotal(dxf)).toBe(1);
   });
 
   it('exportImageFile sem parar dá os bytes de antes: PNG 24 bit, 24 bit com alfa (fundo null), 8 bit, JPEG sobre o fundo, SVG em UTF-8', async () => {
@@ -91,7 +94,7 @@ describe('exportImageFile', () => {
     expect(new TextDecoder().decode(text!)).toContain('<svg');
   });
 
-  it('o progresso: 1, 2 e 3 de 3 (PNG: desenhar, filtrar, comprimir); 1 e 2 de 2 (JPEG); 1 de 1 (SVG)', async () => {
+  it('o progresso: 1, 2 e 3 de 3 (PNG: desenhar, filtrar, comprimir); 1 e 2 de 2 (JPEG); 1 de 1 (SVG e DXF)', async () => {
     const run = async (r: ExportRequest) => {
       const d = depsOf();
       await exportImageFile(source(), r, d.deps);
@@ -100,10 +103,21 @@ describe('exportImageFile', () => {
     expect(await run(png())).toEqual([[1, 3], [2, 3], [3, 3]]);
     expect(await run(jpeg)).toEqual([[1, 2], [2, 2]]);
     expect(await run(svg)).toEqual([[1, 1]]);
+    expect(await run(dxf)).toEqual([[1, 1]]);
+  });
+
+  it('o DXF sai de exportDxf sem desenhar em tela nem comprimir, e o stop antes do passo não gera arquivo', async () => {
+    const s = source();
+    const d = depsOf();
+    const got = await exportImageFile(s, dxf, d.deps);
+    expect(same(got, exportDxf(s, NO_FONTS))).toBe(true);
+    expect(d.calls).toEqual([]);
+    expect(new TextDecoder('latin1').decode(got!)).toContain('POLYLINE');
+    expect(await exportImageFile(s, dxf, depsOf({ gate: () => 'stop' }).deps)).toBeNull();
   });
 
   it('exportImageFile: stop antes do 1º passo não desenha; stop depois do desenho não codifica', async () => {
-    for (const request of [png(), jpeg, svg]) {
+    for (const request of [png(), jpeg, svg, dxf]) {
       const first = depsOf({ gate: () => 'stop' });
       expect(await exportImageFile(source(), request, first.deps)).toBeNull();
       expect(first.calls).toEqual([]);

@@ -68,6 +68,19 @@ describe('embeddedFonts: o que embutir', () => {
     expect(facesToEmbed(doc, env).map((f) => f.postScript)).toEqual(['ArialMT', 'Georgia']);
   });
 
+  it('facesToEmbed: o tipo de fonte do trecho não decide; família instalada com tipo 1 embute, _sans com 0x40000000 não', () => {
+    for (const fontKind of [0x40000000, 1]) {
+      const doc = docWith([
+        sampleField({ runs: [run('Arial', 'ArialMT', { fontKind })] }),
+        sampleField({ runs: [run('_sans', '_sans', { fontKind })] }),
+        sampleField({ runs: [run('_serif', '_serif', { fontKind })] }),
+        sampleField({ runs: [run('Georgia', 'Georgia', { fontKind })] }),
+        sampleField({ runs: [run('Sumiu', 'SumiuMT', { fontKind })] }),
+      ]);
+      expect(facesToEmbed(doc, env).map((f) => f.postScript), `tipo ${fontKind}`).toEqual(['ArialMT', 'Georgia']);
+    }
+  });
+
   it('só os estilos usados', () => {
     const doc = docWith([sampleField({ runs: [run('Arial', 'Arial-BoldMT', { bold: true })] })]);
     expect(facesToEmbed(doc, env).map((f) => f.postScript)).toEqual(['Arial-BoldMT']);

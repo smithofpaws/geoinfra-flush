@@ -19,8 +19,13 @@ import { movieLinkHref } from '../core/testMovieControl';
 import { firstExistingDir, folderStartDirs, parseFolderPref } from '../core/extraOptions';
 import { IMPORT_FILTERS, MEDIA_SOURCE_FILTERS, parseImportDir, serializeImportDir } from '../core/importMedia';
 import { gifFrameMeans, gifStructureDifferences, gifTimelineFrames, overBackground } from '../core/gifCompare';
+import { parseHex } from '../core/color';
 import { decodePng, type RgbaImage } from '../core/png';
 import { measureStageRings, stageBorderProblems, stageCornerSheet, type PixelBox } from '../core/stageBorder';
+import { contrastRatio, iconToneProblems, iconToneSet, iconToneStats, type IconRgb, type IconToneRule, type IconToneSetId } from '../core/uiIcons';
+import { TAB_ROLE_TOKEN, tabStripProblems, tabStripRuns, type TabStripRole } from '../core/tabStrip';
+import { doubleClickSpread, dotProblems, dotStats, type DotRgb, type DotRule } from '../core/selectionDots';
+import { pixelRectOf, textBackdropProblems, textBackdropStats, type BackdropShot, type Rgb, type TextBackdropKind } from '../core/textBackdrop';
 import { testMovieBounds } from '../core/publish';
 import { testMovieMenus, type MagnificationMark, type TestMovieCommand, type TestMovieMenu, type TestMovieMenuItem, type TestMovieState } from '../core/testMovieControl';
 import { PREVIEW_FOLDER, previewHref } from '../core/publishPreview';
@@ -40,6 +45,7 @@ import { launchArgument } from '../core/welcome';
 import { effectiveTheme, interfaceScaleOf, runInterfaceScale, runThemePref, themePrefOf, parsePreferences } from '../core/preferences';
 import { FACTORY_INTERFACE_SCALE, minWindowSizeOf, viewPoint, parseInterfaceScale, testMovieContentSize, titleBarHeightOf, viewRect, zoomFactorOf, type InterfaceScale } from '../core/interfaceScale';
 import { WINDOW_CHROME, parseThemePref, type ThemePref, type UiTheme } from '../core/uiTheme';
+import { edgeGapProblem, type LayoutEdge } from '../core/layoutCompare';
 import { associateNfl } from './association';
 import { readXflFolder } from './xflFolder';
 import { pickSystemColor } from './systemColor';
@@ -124,7 +130,7 @@ let rendererGone = false;
 /** Automação = lote ou e2e sem a ação `startup` (que liga FLUSH_HONOR_ON_LAUNCH): nasce com o Untitled-1, como nas versões anteriores. */
 const automationLaunch = () => (batchMode() || !!process.env.FLUSH_ACTIONS) && !process.env.FLUSH_HONOR_ON_LAUNCH;
 
-/** Lote e e2e partem com a caixa "Hide features unavailable" desmarcada (a interface do original), salvo o roteiro com startup.honorHideUnavailable. */
+/** Lote e e2e partem com as caixas "Hide features unavailable", "Show theme switcher" e "Stroke hinting on by default" desmarcadas (a interface do original), salvo o roteiro com startup.honorHideUnavailable. */
 const originalInterfaceLaunch = () => (batchMode() || e2eMode()) && !process.env.FLUSH_HONOR_HIDE_UNAVAILABLE;
 
 const recentPath = () => join(app.getPath('userData'), 'recent-files.json');
@@ -833,7 +839,7 @@ function registerIpc() {
   ipcMain.handle('file:export-dialog', async (e, defaultPath: string, filters: { name: string; extensions: string[] }[], title?: string, dirs?: unknown) => {
     const candidates = Array.isArray(dirs) ? dirs.filter((d): d is string => typeof d === 'string' && d !== '') : null;
     const path = candidates ? join(firstExistingDir(candidates, existsSync, app.getPath('documents')), basename(defaultPath)) : isAbsolute(defaultPath) ? defaultPath : join(app.getPath('documents'), defaultPath);
-    if (e2eMode()) return nextAnswer('save', dirname(path), basename(path));
+    if (e2eMode()) return nextAnswer('save', dirname(path), basename(path), Array.isArray(filters) ? filters.map((f) => f.name) : undefined);
     const win = BrowserWindow.fromWebContents(e.sender)!;
     const r = await dialog.showSaveDialog(win, { title: title === 'Export Movie' || title === 'Export Color Swatch' || title === 'Export Set as HTML' || title === 'Export HTML Canvas' ? title : 'Export Image', defaultPath: path, filters });
     return r.canceled ? null : (r.filePath ?? null);
@@ -1694,7 +1700,14 @@ type StagePoint = [number, number];
 type Action =
   // `repeat`: depois do aperto, mais `repeat` keydowns de repetição do teclado (tecla segurada), e só então o soltar.
   // `holdMs`: depois do aperto (e dos `repeat`), espera esse tempo com a tecla apertada e só então solta: a seta do raio da Rectangle conta tempo de tecla, não keydown.
-  | { key: string; ctrl?: boolean; shift?: boolean; alt?: boolean; repeat?: number; holdMs?: number; window?: 'test' }
+  // `hold`: a tecla fica apertada (as repetições de `repeat` vão antes), sem o keyUp, até um `{ keyUp }` com a mesma tecla. Control, Shift e Alt segurados assim vão junto, como
+  // modificador, nas teclas e nos movimentos do mouse (`move`, `screenshot` com `cursorAt` e `expectCursorSettles`) seguintes; o keyDown deles já leva o próprio.
+  | { key: string; ctrl?: boolean; shift?: boolean; alt?: boolean; repeat?: number; holdMs?: number; hold?: boolean; window?: 'test' }
+  // Solta a tecla que um `key` com `hold` deixou apertada; sem ela apertada, o roteiro para (throw).
+  | { keyUp: string }
+  // O cursor sob o mouse, onde o roteiro o deixou por último, já é o de depois de o mouse andar. O runner lê sem mexer, anda 1 px para a direita e volta, com os
+  // modificadores segurados, e lê de novo. Leituras diferentes reprovam o roteiro. `cursorIncludes` e `cursorExcludes` conferem a leitura de antes de mexer.
+  | { expectCursorSettles: true; cursorIncludes?: string; cursorExcludes?: string }
   // Espera o primeiro quadro do Test Movie, captura a página dele em `captureTestMovie` (caminho absoluto) e copia para `copyTo`.
   | { captureTestMovie: string; copyTo?: string }
   // A janela do Test Movie tem o título, a área e a posição centrada na principal (±1 px); null = nenhuma janela.
@@ -1742,6 +1755,8 @@ type Action =
   | { expectClipImage: boolean }
   // O primeiro elemento do seletor tem o atributo `name` com o valor `value` (null = o atributo não existe).
   | { expectAttribute: string; name: string; value: string | null }
+  // Distância em px CSS da borda `edge` do primeiro elemento de `expectGap` à borda `toEdge` do primeiro de `to` (to menos from): `px` ±`tolerance` (padrão 0,5) e/ou `min`. Falta de um dos elementos reprova o roteiro.
+  | { expectGap: string; edge: LayoutEdge; to: string; toEdge: LayoutEdge; px?: number; min?: number; tolerance?: number }
   // Guarda o valor numérico do atributo do primeiro elemento do seletor sob o nome `as` e depois o compara com o de agora: `is` 'above' (agora é maior) ou 'same' (igual).
   // A barra de progresso da exportação (data-done) só anda com a exportação andando.
   | { noteAttribute: string; name: string; as: string }
@@ -1793,7 +1808,7 @@ type Action =
   | { exportWorker: boolean }
   | { exportHash: boolean }
   // `window` = o título da última janela de progresso aberta ("Exporting SWF Movie", "Publishing", "Exporting"); `windows` = quantas janelas de progresso abriram até agora (o aviso de
-  // tamanho do Export Image não abre nenhuma); `origin` ('ui' ou 'mcp') e `kind` ('gif', 'mp4', 'webm', 'swf', 'png', 'jpeg' ou 'svg') da última exportação; `queued` = a última só começou
+  // tamanho do Export Image não abre nenhuma); `origin` ('ui' ou 'mcp') e `kind` ('gif', 'mp4', 'webm', 'swf', 'png', 'jpeg', 'svg' ou 'dxf') da última exportação; `queued` = a última só começou
   // (marks.begun) depois de a penúltima terminar (marks.done): a fila de uma exportação de cada vez; `workerSpawned` = a última criou (true) ou não (false) o Worker (marks.spawned): o Yes dado
   // na fila passa pela vez dele sem fontes e sem Worker.
   | { expectExport: { path?: 'worker' | 'main'; complete?: boolean; frames?: number | [number, number]; sameFramesAs?: number; workersAlive?: number; runs?: number; timeout?: number; window?: string; windows?: number; origin?: 'ui' | 'mcp'; kind?: string; queued?: boolean; workerSpawned?: boolean } }
@@ -1838,6 +1853,8 @@ type Action =
   // Clique num elemento da interface (seletor CSS; com `text`, o primeiro que contém esse texto), no centro da caixa dele ou em `at` (fração x, y da caixa).
   // `double`: duplo clique; `right`: botão direito (abre o menu de contexto); `shift`, `ctrl` e `alt`: o modificador apertado.
   | { clickOn: string; text?: string; double?: boolean; right?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; at?: [number, number] }
+  // Põe o mouse (sem apertar) no centro do elemento (com `text`, o primeiro que contém o texto; `at` = fração da caixa) e espera um tick: o estado :hover.
+  | { hoverOn: string; text?: string; at?: [number, number] }
   // Arraste de um elemento a outro (a Timeline: arrastar uma camada, e o olho, o cadeado e o contorno pela coluna): aperta no centro do primeiro elemento
   // que casa com `dragFrom` (com `fromText`), anda em `steps` passos (padrão 5) com o botão apertado até a fração `at` (padrão o centro) do que casa com
   // `to` (com `toText`) e solta. `hold`: não solta (para capturar o indicador); `{ up: true }` solta depois. `fromAt`: a fração (x, y) da caixa de
@@ -1907,7 +1924,8 @@ type Action =
   | { expectUndoMemory: { removed?: number | [number, number]; warnings?: number; withinCeiling?: true; stepMaxFraction?: number } }
   // O canvas do palco (.stage-paint) por toDataURL('image/png'), gravado em `stageCanvas` e copiado para `copyTo`.
   // `stageBox` recorta o canvas na caixa do palco (dataset.stageBox, a mesma do acervo): o PNG fica do tamanho do documento e se compara com o recorte do palco do original.
-  | { stageCanvas: string; copyTo: string; stageBox?: true }
+  // `crop` [x0, y0, x1, y1] (com `stageBox`) recorta ainda a janela do documento em pixels do palco (vale a 100%): o PNG sai do tamanho do recorte, o mesmo dos recortes do original.
+  | { stageCanvas: string; copyTo: string; stageBox?: true; crop?: readonly [number, number, number, number] }
   // Zera os contadores do caminho guardado.
   | { drawCacheReset: true }
   // Confere os contadores da sonda: número = exato, [mínimo, máximo] = faixa; falha o roteiro com os valores lidos.
@@ -1931,8 +1949,8 @@ type Action =
   // A mediana do ms das fases perfBegin/perfEnd cujo nome começa por `phases` menos a das que começam por `than`; falha se passar de `maxMs`.
   | { expectPerfMedian: { phases: string; than: string; maxMs: number } }
   // Confere os contadores (espera dois requestAnimationFrame antes): número = exato, [mínimo, máximo] = faixa; imprime sempre os valores lidos e falha o roteiro com eles.
-  // `editPasses`, `belowBuilds` e `editMisses` também; `lastEditMiss` (texto ou null) e `belowReady` (booleano) são comparados por igualdade.
-  | { expectStagePaint: Partial<Record<'documentDraws' | 'stillBuilds' | 'movePasses' | 'aidPasses' | 'fallbacks' | 'stillImages' | 'editPasses' | 'belowBuilds' | 'editMisses', number | [number, number]>> & { lastEditMiss?: string | null; belowReady?: boolean } }
+  // `editPasses`, `belowBuilds`, `editMisses` e `pairBuilds` (a construção pôs uma imagem parada de cima em par, por haver texto acima do que anda) também; `lastEditMiss` (texto ou null) e `belowReady` (booleano) são comparados por igualdade.
+  | { expectStagePaint: Partial<Record<'documentDraws' | 'stillBuilds' | 'pairBuilds' | 'movePasses' | 'aidPasses' | 'fallbacks' | 'stillImages' | 'editPasses' | 'belowBuilds' | 'editMisses', number | [number, number]>> & { lastEditMiss?: string | null; belowReady?: boolean } }
   // Com um arraste preso (`hold`), move o mouse por cada ponto com o botão apertado (4 passos entre pontos, um tick entre eles, como o `path`) e atualiza o ponto do `up`.
   | { moveHeld: StagePoint[] }
   // Gira a roda do mouse no ponto (com o botão apertado se há arraste preso) e espera dois requestAnimationFrame.
@@ -1955,10 +1973,47 @@ type Action =
   | { holdOn: string; text?: string; ms?: number; releaseOn: string; releaseText?: string }
   // `clip`: recorta a captura pela união das caixas de todos os elementos que casam com os seletores, mais `pad` px (padrão 4), dentro da
   // janela. Sem `clip`, a janela inteira.
-  | { screenshot: string; clip?: string | string[]; pad?: number }
+  // `minSize` [largura, altura] em px CSS: falha o roteiro se o recorte (`clip`) sai menor (o seletor achou só um pedaço).
+  // `cursorAt`: move o mouse a esse ponto do palco e grava um recorte de `cursorSize` × `cursorSize` px CSS (padrão 48) centrado nele, com o desenho do cursor de
+  // agora por cima, no ponto ativo (o capturePage não mostra o cursor do sistema). Só serve a cursor desenhado pelo programa (url("data:…") x y): o de palavra-chave
+  // (default, text…) falha o roteiro. Não se usa com `clip`.
+  // `settle`: ms de espera antes da captura (padrão 150); 0 pega a tela logo depois da ação anterior, para o que dura pouco (uma transição de 312 ms).
+  | { screenshot: string; clip?: string | string[]; pad?: number; minSize?: [number, number]; cursorAt?: StagePoint; cursorSize?: number; settle?: number }
+  // `sampleRing`: acompanha por esse tanto de ms, quadro a quadro, a tela do retângulo pontilhado de entrar e sair da edição no lugar (`.edit-transition`) e imprime, a cada mudança, o instante,
+  // a direção (`data-transition`), o retângulo aceso [esquerda, cima, direita, baixo] em px da tela e quantos pixels acesos. Vai logo depois do gesto que começa a transição: a captura da janela
+  // chega ~250 ms depois, tarde para uma transição de 312 ms. `minRects` reprova o roteiro se viu menos retângulos diferentes que isso.
+  // `screenshot`: grava o palco do 5º retângulo visto (o retrato parado mais o retângulo que inverte, compostos pela própria página, sem a moldura da janela).
+  | { sampleRing: number; minRects?: number; screenshot?: string }
   // Mede a borda do palco na janela: `pasteboard` = anéis 1..3 na cor de --pasteboard e o anel 0 no fundo do documento; `off` = anel 1 em --pasteboard-off-edge e 2..3 em
   // --pasteboard-off. `screenshot` grava a folha dos quatro cantos ampliados. Falha o roteiro com cada diferença (stageBorderProblems) e imprime a contagem dos anéis.
   | { expectStageBorder: 'pasteboard' | 'off'; screenshot?: string }
+  // Mede cada svg que casa com `selector` (visível, caixa maior que zero; num elemento que não é svg, os svg de dentro) na captura da janela em pixels de dispositivo, sem reamostrar:
+  // `maxColors` = máximo de cores dentro da caixa (fundo incluído); `ink` = a tinta cheia e, com `fraction` (padrão 1), todo pixel diferente do fundo é essa fração dela sobre o
+  // fundo (±2); `background` o fundo (padrão: a cor mais comum no anel de 1 px da caixa); `checker` só pixels de x + y par; `min` (padrão 1) o mínimo de ícones achados. `ink` e
+  // `background` são '#rrggbb' ou nome de token ('--icon-ink'), lidos na página. Imprime por ícone o data-layout do ancestral mais próximo, a caixa e as cores; falha o roteiro
+  // com cada problema de iconToneProblems.
+  // `palette` ('#rrggbb' ou token) = todo pixel desenhado é uma dessas cores (±2): o desenho de poucas tintas, como o cursor do slider.
+  // `tones` (um ou mais iconToneSet: 'gray' ou 'hue:<matiz>') soma ao `palette` as cores lisas e aos `ramps` os degradês que o desenho declara; `ramps` = degradês extras, cada um uma
+  // lista de '#rrggbb' ou token da parada clara à escura (o pixel vale a ±3 de um segmento entre duas paradas). Com `fraction`, as cores e os degradês valem apagados por ela.
+  // `contour` ('#rrggbb' ou token) = a tinta do contorno tem de aparecer em `contourMin` (padrão 1) pixels ou mais. `minContrast` = o contraste de pico (o do contorno) contra o fundo
+  // de cada ícone no mínimo esse número, ou o contraste que o token dá contra o mesmo fundo ('--text' = mais forte que o texto ali). `chroma` = quantos pixels têm cor (croma de 40 ou
+  // mais): `min` e `max`. Imprime também o contraste de pico, os pixels de contorno e os de cor de cada ícone.
+  | { expectIconTones: { selector: string | string[]; maxColors?: number; ink?: string; fraction?: number; background?: string; checker?: boolean; palette?: string[]; min?: number; tones?: IconToneSetId | IconToneSetId[]; ramps?: string[][]; contour?: string; contourMin?: number; minContrast?: number | string; chroma?: { min?: number; max?: number } } }
+  // Mede cada faixa de abas que casa com `strip` (visível) na captura da janela: larguras, aba da frente (.active) e do mouse (data-state="hover") lidas do DOM, corridas de
+  // tabStripRuns, cores de TAB_ROLE_TOKEN lidas na página; `labels` confere a tinta do rótulo de cada aba (padrão minContrast 1,8, minInk 10); `min` = faixas esperadas (padrão 1).
+  // Falha com cada frase de tabStripProblems e se a aba do DOM começa fora da coluna do plano. Exige devicePixelRatio 1.
+  | { expectTabStrip: { strip: string; labels?: boolean | { minContrast?: number; minInk?: number }; min?: number } }
+  // Pixels da captura da janela em pontos `at` (px CSS a partir do canto da caixa do primeiro elemento do seletor) contra '#rrggbb' ou token, ±tolerance (padrão 2). Exige devicePixelRatio 1.
+  | { expectPixels: { selector: string; points: { at: [number, number]; color: string; tolerance?: number }[] } }
+  // Os pontos do destaque do preenchimento entre capturas do palco do mesmo zoom (arquivos do stageCanvas com stageBox, na pasta de arquivos do roteiro): `none` sem seleção,
+  // `click` com um clique no preenchimento e, opcional, `dbl` com o duplo clique (a diferença do clique só até 3 px dos traços). Cores '#rrggbb'; `fills` como o palco os pinta sem
+  // seleção; `background` padrão '#ffffff'; `tolerance` padrão 2 (entre as duas capturas; contorno, fundo e miolo contam só pela cor exata); `changed` = [mínimo, máximo] de pixels mudados no clique. Falha o roteiro com cada problema de dotProblems e imprime as contagens.
+  | { expectFillDots: { none: string; click: string; dbl?: string; stroke: string | null; fills: string[]; background?: string; tolerance?: number; changed?: [number, number] } }
+  // O texto sobre o cinza nas capturas da vista (`screenshot` com `clip` ".stage-paint" e `pad` 0, "shot:<nome>"), cada uma com o cinza dela ('#rrggbb' ou token, lido na página na hora da
+  // conferência): a vista não muda entre as capturas e a conferência. Cada caixa: `at` = [left, top, largura, altura] em coordenadas do documento (levadas a pixels pela caixa do palco
+  // pintado e pela escala do zoom; floor em cima, ceil embaixo), `dx` = distância em unidades do documento até o mesmo campo no palco (sem `dx` só se conta o branco), `kind` 'glyphs' (só as
+  // letras sobre o cinza) ou 'opaque' (o fundo do campo é do original). `tolerance` (padrão 3) é o teto do twinError. Falha o roteiro com cada frase de textBackdropProblems e imprime as contagens.
+  | { expectTextBackdrop: { shots: [string, string][]; boxes: { name: string; at: [number, number, number, number]; dx?: number; kind: TextBackdropKind }[]; tolerance?: number } }
   // Troca tokens do :root ao vivo (document.documentElement.style.setProperty) e espera dois requestAnimationFrame. Falha o roteiro se um nome não começa com "--" ou não existe
   // no :root (getPropertyValue vazio antes da troca). Não repinta canvas: o roteiro faz o gesto que o redesenha (o canvas lê o token na hora do desenho, uiColor).
   | { cssVars: Record<string, string> }
@@ -2617,6 +2672,236 @@ async function expectStageBorderAction(wc: Electron.WebContents, a: Extract<Acti
   }
 }
 
+/** A captura da janela em pixels de dispositivo, sem reamostrar (com a Interface scale o devicePixelRatio inclui o zoom, a captura não). Null, com o roteiro falhado, se o tamanho não bate com o da janela. */
+async function captureWindowPixels(wc: Electron.WebContents, who: string): Promise<RgbaImage | null> {
+  const win = BrowserWindow.fromWebContents(wc);
+  const display = (win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()).scaleFactor;
+  const image = decodePng(new Uint8Array((await wc.capturePage()).toPNG({ scaleFactor: display })), (b) => new Uint8Array(inflateSync(b)));
+  if (win) {
+    const content = win.getContentBounds();
+    if (Math.abs(image.width - Math.round(content.width * display)) > 2 || Math.abs(image.height - Math.round(content.height * display)) > 2) {
+      e2eFail(`${who}: a captura tem ${image.width}x${image.height} e a janela ${Math.round(content.width * display)}x${Math.round(content.height * display)} px de dispositivo`);
+      return null;
+    }
+  }
+  return image;
+}
+
+/** A ação expectIconTones (ver Action): mede, na captura da janela, as cores de cada ícone que casa com o seletor. */
+async function expectIconTonesAction(wc: Electron.WebContents, a: Extract<Action, { expectIconTones: unknown }>['expectIconTones']) {
+  await new Promise((r) => setTimeout(r, 300));
+  const selectors = Array.isArray(a.selector) ? a.selector : [a.selector];
+  // Os conjuntos de tons declarados viram nomes de token (lidos na página, como o resto) somados à paleta e aos degradês pedidos.
+  const sets = (a.tones === undefined ? [] : Array.isArray(a.tones) ? a.tones : [a.tones]).map(iconToneSet);
+  const paletteNames = [...(a.palette ?? []), ...sets.flatMap((t) => t.palette)];
+  const rampNames = [...(a.ramps ?? []), ...sets.flatMap((t) => t.ramps)];
+  const contrastToken = typeof a.minContrast === 'string' ? a.minContrast : null;
+  const found = (await wc.executeJavaScript(`(() => {
+    const dpr = window.devicePixelRatio || 1;
+    // Qualquer cor CSS ou token vira #rrggbb pela própria tela.
+    const css = getComputedStyle(document.documentElement);
+    const norm = (value) => { const c = document.createElement('canvas').getContext('2d'); c.fillStyle = '#000000'; c.fillStyle = (value.startsWith('--') ? css.getPropertyValue(value) : value).trim(); return c.fillStyle; };
+    const icons = [];
+    const seen = new Set();
+    for (const selector of ${JSON.stringify(selectors)}) {
+      for (const el of document.querySelectorAll(selector)) {
+        for (const svg of el.tagName.toLowerCase() === 'svg' ? [el] : el.querySelectorAll('svg')) {
+          if (seen.has(svg)) continue;
+          seen.add(svg);
+          const r = svg.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0 || getComputedStyle(svg).visibility === 'hidden') continue;
+          const x = Math.round(r.left * dpr), y = Math.round(r.top * dpr);
+          icons.push({ selector, layout: svg.closest('[data-layout]')?.getAttribute('data-layout') ?? '-', x, y, w: Math.round(r.right * dpr) - x, h: Math.round(r.bottom * dpr) - y });
+        }
+      }
+    }
+    return { dpr, icons, ink: ${JSON.stringify(a.ink ?? null)} === null ? null : norm(${JSON.stringify(a.ink ?? '')}), background: ${JSON.stringify(a.background ?? null)} === null ? null : norm(${JSON.stringify(a.background ?? '')}), palette: ${JSON.stringify(paletteNames)}.map(norm), ramps: ${JSON.stringify(rampNames)}.map((ramp) => ramp.map(norm)), contour: ${JSON.stringify(a.contour ?? null)} === null ? null : norm(${JSON.stringify(a.contour ?? '')}), contrastInk: ${JSON.stringify(contrastToken)} === null ? null : norm(${JSON.stringify(contrastToken ?? '')}) };
+  })()`)) as { dpr: number; icons: { selector: string; layout: string; x: number; y: number; w: number; h: number }[]; ink: string | null; background: string | null; palette: string[]; ramps: string[][]; contour: string | null; contrastInk: string | null };
+  const image = await captureWindowPixels(wc, 'expectIconTones');
+  if (!image) return;
+  if (found.icons.length < (a.min ?? 1)) return e2eFail(`expectIconTones: ${found.icons.length} ícone(s) em ${selectors.join(', ')}, esperado ao menos ${a.min ?? 1}`);
+  const rgb = (hex: string): IconRgb => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+  const rule: IconToneRule = {
+    ...(a.maxColors !== undefined ? { maxColors: a.maxColors } : {}),
+    ...(found.ink ? { ink: rgb(found.ink) } : {}),
+    ...(a.fraction !== undefined ? { fraction: a.fraction } : {}),
+    ...(found.background ? { background: rgb(found.background) } : {}),
+    ...(a.checker ? { checker: true } : {}),
+    ...(found.palette.length ? { palette: found.palette.map(rgb) } : {}),
+    ...(found.ramps.length ? { ramps: found.ramps.map((ramp) => ramp.map(rgb)) } : {}),
+    ...(found.contour ? { contour: rgb(found.contour) } : {}),
+    ...(a.contourMin !== undefined ? { contourMin: a.contourMin } : {}),
+    ...(a.chroma ? { chroma: a.chroma } : {}),
+  };
+  for (const icon of found.icons) {
+    const stats = iconToneStats(image, { x: icon.x, y: icon.y, w: icon.w, h: icon.h }, rule);
+    const name = `${icon.selector} [${icon.layout}] ${icon.x},${icon.y} ${icon.w}x${icon.h}`;
+    // O contraste mínimo é o número, ou o do token contra o fundo achado deste ícone.
+    const minContrast = found.contrastInk ? contrastRatio(rgb(found.contrastInk), rgb(stats.background)) : typeof a.minContrast === 'number' ? a.minContrast : undefined;
+    const iconRule: IconToneRule = minContrast === undefined ? rule : { ...rule, minContrast };
+    for (const problem of iconToneProblems(name, stats, iconRule)) e2eFail(`expectIconTones: ${problem}`);
+    console.log(`expectIconTones ${name}: fundo ${stats.background}, ${stats.drawn} pixel(s) desenhado(s), contraste de pico ${stats.peakContrast.toFixed(2)}:1, ${stats.contourPixels} de contorno, ${stats.chromaPixels} com cor, cores ${JSON.stringify(stats.colors)}`);
+  }
+}
+
+/** A ação expectTabStrip (ver Action): mede, na captura da janela, cada faixa de abas visível que casa com o seletor contra a regra da faixa (tabStripRuns). */
+async function expectTabStripAction(wc: Electron.WebContents, a: Extract<Action, { expectTabStrip: unknown }>['expectTabStrip']) {
+  await new Promise((r) => setTimeout(r, 300));
+  const found = (await wc.executeJavaScript(`(() => {
+    const dpr = window.devicePixelRatio || 1;
+    // Qualquer cor CSS ou token vira #rrggbb pela própria tela.
+    const css = getComputedStyle(document.documentElement);
+    const norm = (value) => { const c = document.createElement('canvas').getContext('2d'); c.fillStyle = '#000000'; c.fillStyle = css.getPropertyValue(value).trim(); return c.fillStyle; };
+    const colors = {};
+    for (const [role, token] of Object.entries(${JSON.stringify(TAB_ROLE_TOKEN)})) colors[role] = norm(token);
+    const strips = [];
+    for (const el of document.querySelectorAll(${JSON.stringify(a.strip)})) {
+      const r = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      if (r.width <= 0 || r.height <= 0 || style.visibility === 'hidden' || r.right <= 0 || r.bottom <= 0 || r.left >= window.innerWidth || r.top >= window.innerHeight) continue;
+      const left = Math.round(r.left), top = Math.round(r.top);
+      // O que fica depois das abas (o botão de menu do painel, o × do quadro do ícone) não é da faixa de abas.
+      const after = [...el.querySelectorAll('.panel-menu, .panel-flyout-close')].map((b) => Math.round(b.getBoundingClientRect().left) - left);
+      const tabs = [...el.querySelectorAll('.panel-tab')].map((t) => {
+        const tr = t.getBoundingClientRect();
+        return { label: t.textContent.trim(), left: Math.round(tr.left) - left, right: Math.round(tr.right) - left, front: t.classList.contains('active'), hover: t.dataset.state === 'hover' };
+      });
+      strips.push({ group: el.closest('[data-group]')?.getAttribute('data-group') ?? '-', x: left, y: top, w: Math.round(r.right) - left, h: Math.round(r.bottom) - top, until: Math.min(Math.round(r.right) - left, ...after), tabs });
+    }
+    return { dpr, colors, strips };
+  })()`)) as {
+    dpr: number;
+    colors: Record<TabStripRole, string>;
+    strips: { group: string; x: number; y: number; w: number; h: number; until: number; tabs: { label: string; left: number; right: number; front: boolean; hover: boolean }[] }[];
+  };
+  if (found.dpr !== 1) return e2eFail(`expectTabStrip: devicePixelRatio ${found.dpr}, a medida pede 1`);
+  const min = a.min ?? 1;
+  if (found.strips.length < min) return e2eFail(`expectTabStrip: ${found.strips.length} faixa(s) em ${a.strip}, esperado ao menos ${min}`);
+  const image = await captureWindowPixels(wc, 'expectTabStrip');
+  if (!image) return;
+  const rgb = (hex: string): IconRgb => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+  const colors = Object.fromEntries(Object.entries(found.colors).map(([role, hex]) => [role, rgb(hex)])) as Record<TabStripRole, IconRgb>;
+  const labelRule = a.labels ? (a.labels === true ? {} : a.labels) : null;
+  for (const strip of found.strips) {
+    const name = `faixa ${strip.group} ${strip.x},${strip.y} ${strip.w}x${strip.h}`;
+    const widths = strip.tabs.map((t) => t.right - t.left);
+    const front = strip.tabs.findIndex((t) => t.front);
+    const hoverIndex = strip.tabs.findIndex((t) => t.hover);
+    const runs = tabStripRuns(widths, front, hoverIndex < 0 ? null : hoverIndex, strip.w);
+    // A aba do DOM começa na coluna que o plano dá a ela (o escuro de 1 px entre as abas é a margem; depois da aba da frente a aba seguinte encosta).
+    strip.tabs.forEach((t, i) => {
+      const own = runs.find((r) => r.tab === i);
+      if (own && own.x0 !== t.left) e2eFail(`expectTabStrip: ${name}: a aba ${t.label} começa na coluna ${t.left} e o plano põe a 1ª coluna dela em ${own.x0}`);
+    });
+    const problems = tabStripProblems(image, { x: strip.x, y: strip.y, w: strip.w, h: strip.h }, runs, {
+      colors,
+      until: strip.until,
+      ...(labelRule ? { labels: { names: strip.tabs.map((t) => t.label), minContrast: labelRule.minContrast ?? 1.8, minInk: labelRule.minInk ?? 10 } } : {}),
+    });
+    for (const problem of problems) e2eFail(`expectTabStrip: ${name}: ${problem}`);
+    console.log(`expectTabStrip ${name}: frente ${strip.tabs[front]?.label ?? '-'}, mouse ${strip.tabs[hoverIndex]?.label ?? '-'}, abas ${strip.tabs.map((t) => `${t.label} ${t.left}-${t.right}`).join(', ')}, ${problems.length} problema(s)`);
+  }
+}
+
+/** A ação expectPixels (ver Action): confere a cor de pontos da captura da janela, medidos a partir do canto do elemento. */
+async function expectPixelsAction(wc: Electron.WebContents, a: Extract<Action, { expectPixels: unknown }>['expectPixels']) {
+  await new Promise((r) => setTimeout(r, 300));
+  const found = (await wc.executeJavaScript(`(() => {
+    const dpr = window.devicePixelRatio || 1;
+    const css = getComputedStyle(document.documentElement);
+    const norm = (value) => { const c = document.createElement('canvas').getContext('2d'); c.fillStyle = '#000000'; c.fillStyle = (value.startsWith('--') ? css.getPropertyValue(value) : value).trim(); return c.fillStyle; };
+    const el = document.querySelector(${JSON.stringify(a.selector)});
+    if (!el) return { dpr, box: null, colors: [] };
+    const r = el.getBoundingClientRect();
+    return { dpr, box: { x: Math.round(r.left), y: Math.round(r.top) }, colors: ${JSON.stringify(a.points.map((p) => p.color))}.map(norm) };
+  })()`)) as { dpr: number; box: { x: number; y: number } | null; colors: string[] };
+  if (found.dpr !== 1) return e2eFail(`expectPixels: devicePixelRatio ${found.dpr}, a medida pede 1`);
+  if (!found.box) return e2eFail(`expectPixels: nada em ${a.selector}`);
+  const image = await captureWindowPixels(wc, 'expectPixels');
+  if (!image) return;
+  a.points.forEach((p, i) => {
+    const x = found.box!.x + p.at[0];
+    const y = found.box!.y + p.at[1];
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return e2eFail(`expectPixels: ${a.selector} +${p.at[0]},${p.at[1]} (${x},${y}) cai fora da captura de ${image.width}x${image.height}`);
+    const k = (y * image.width + x) * 4;
+    const want = found.colors[i]!;
+    const tolerance = p.tolerance ?? 2;
+    const channels = [0, 1, 2].map((c) => image.data[k + c]!);
+    const wrong = channels.some((v, c) => Math.abs(v - parseInt(want.slice(1 + 2 * c, 3 + 2 * c), 16)) > tolerance);
+    const got = '#' + channels.map((v) => v.toString(16).padStart(2, '0')).join('');
+    if (wrong) e2eFail(`expectPixels: ${a.selector} +${p.at[0]},${p.at[1]} (${x},${y}): ${got}, esperado ${want} (${p.color}) ±${tolerance}`);
+    console.log(`expectPixels ${a.selector} +${p.at[0]},${p.at[1]}: ${got}${wrong ? ' (fora)' : ''}`);
+  });
+}
+
+/** A ação expectFillDots (ver Action): mede os pontos do destaque do preenchimento nas capturas do palco com a regra do original (contorno, fundo e miolo intactos, duas fases da grade). */
+async function expectFillDotsAction(a: Extract<Action, { expectFillDots: unknown }>) {
+  const spec = a.expectFillDots;
+  const load = async (path: string): Promise<RgbaImage> => decodePng(new Uint8Array(await readFile(path)), (b) => new Uint8Array(inflateSync(b)));
+  const rgb = (hex: string): DotRgb => {
+    const c = parseHex(hex);
+    if (!c) throw new Error(`cor "${hex}" inválida`);
+    return [c.r, c.g, c.b];
+  };
+  try {
+    const rule: DotRule = {
+      stroke: spec.stroke === null ? null : rgb(spec.stroke),
+      fills: spec.fills.map(rgb),
+      background: rgb(spec.background ?? '#ffffff'),
+      tolerance: spec.tolerance ?? 2,
+    };
+    const none = await load(spec.none);
+    const click = await load(spec.click);
+    const stats = dotStats(none, click, rule);
+    const spread = spec.dbl ? doubleClickSpread(none, click, await load(spec.dbl), rule, 3) : undefined;
+    const problems = dotProblems(stats, { ...(spread !== undefined ? { spread } : {}), ...(spec.changed ? { changed: spec.changed } : {}) });
+    for (const p of problems) e2eFail(`expectFillDots (${basename(spec.click)}): ${p}`);
+    console.log(
+      `expectFillDots ${basename(spec.click)}: ${stats.changed} pixels mudados (inteiros ${stats.whole}, parte do preenchimento ${stats.fillShare}, parte do composto ${stats.composedShare}, outros ${stats.other}), contorno mudado ${stats.strokeChanged}, fundo mudado ${stats.backgroundChanged}, miolo fora ${stats.interiorOff}, fora da grade ${stats.offGrid}, fases ${JSON.stringify(stats.phases)}${spread !== undefined ? `, duplo clique longe do traço ${spread}` : ''}`,
+    );
+  } catch (err) {
+    e2eFail(`expectFillDots: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/** A ação expectTextBackdrop (ver Action): mede o texto sobre o cinza nas capturas do palco com a regra do original (só as letras; o fundo branco só onde o original o tem). */
+async function expectTextBackdropAction(wc: Electron.WebContents, a: Extract<Action, { expectTextBackdrop: unknown }>) {
+  const spec = a.expectTextBackdrop;
+  try {
+    const view = (await wc.executeJavaScript(`(() => {
+      const paint = document.querySelector('.stage-paint');
+      const stage = document.querySelector('.stage');
+      if (!paint || !paint.dataset.stageBox || !stage) return null;
+      // Qualquer cor CSS (um token, por exemplo) vira #rrggbb pela própria tela.
+      const norm = (value) => { const c = document.createElement('canvas').getContext('2d'); c.fillStyle = '#000000'; c.fillStyle = value.trim(); return c.fillStyle; };
+      const css = getComputedStyle(document.documentElement);
+      const color = (v) => norm(v.startsWith('--') ? css.getPropertyValue(v) : v);
+      return { box: paint.dataset.stageBox.split(' ').map(Number), width: paint.width, zoom: Number(stage.dataset.scale) * (window.devicePixelRatio || 1), grays: ${JSON.stringify(spec.shots.map((s) => s[1]))}.map(color) };
+    })()`)) as { box: number[]; width: number; zoom: number; grays: string[] } | null;
+    if (!view) return e2eFail('expectTextBackdrop: a .stage-paint não tem o palco pintado');
+    const shots: BackdropShot[] = [];
+    for (const [i, [path]] of spec.shots.entries()) {
+      const c = parseHex(view.grays[i]!);
+      if (!c) throw new Error(`o cinza "${spec.shots[i]![1]}" não virou uma cor`);
+      const image = decodePng(new Uint8Array(await readFile(path)), (b) => new Uint8Array(inflateSync(b)));
+      shots.push({ image, gray: [c.r, c.g, c.b] as Rgb });
+    }
+    const first = shots[0]!.image;
+    if (shots.some((s) => s.image.width !== first.width || s.image.height !== first.height)) throw new Error('as capturas têm tamanhos diferentes');
+    // A captura é a vista inteira em pixels de dispositivo: o canto (0, 0) do documento cai onde o palco foi pintado e cada unidade vale o zoom em pixels.
+    const k = first.width / view.width;
+    const origin: readonly [number, number] = [view.box[0]! * k, view.box[1]! * k];
+    const scale = view.zoom * k;
+    for (const box of spec.boxes) {
+      const stats = textBackdropStats(shots, pixelRectOf(box.at, origin, scale), box.dx === undefined ? null : Math.round(box.dx * scale));
+      for (const p of textBackdropProblems(stats, box.kind, spec.tolerance)) e2eFail(`expectTextBackdrop (${box.name}): ${p}`);
+      console.log(`expectTextBackdrop ${box.name}: ${JSON.stringify(stats)}`);
+    }
+  } catch (err) {
+    e2eFail(`expectTextBackdrop: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** Reproduz teclas, cliques e arrastes com eventos de entrada reais, para testar a interface. */
 /** O Exit esperado pelo roteiro (`expectExit`); null = nenhum. */
 let exitExpectation: { layoutSaved?: boolean; update?: 'restart' | 'later' | 'none' } | null = null;
@@ -2756,11 +3041,15 @@ async function expectBrowserPreviewAction(action: BrowserPreviewAction) {
   }
 }
 
+/** O último ponto do mouse (px CSS, antes do zoom da página) que o `sendView` mandou a cada página: o `expectCursorSettles` lê o cursor onde o roteiro deixou o mouse. */
+const lastMousePoint = new WeakMap<WebContents, { x: number; y: number }>();
+
 /**
  * Manda o evento de entrada para a página. Os roteiros dão pontos em px CSS (como `getBoundingClientRect`); o `sendInputEvent` quer px da vista, que valem
  * o ponto × o fator do zoom da página (a Interface scale). Com zoom 1 (o e2e parte de 100%) nada muda.
  */
 function sendView(c: WebContents, e: Parameters<WebContents['sendInputEvent']>[0]): void {
+  if (e.type === 'mouseMove' || e.type === 'mouseDown' || e.type === 'mouseUp') lastMousePoint.set(c, { x: e.x, y: e.y });
   const f = c.getZoomFactor();
   if (f !== 1 && 'x' in e && typeof e.x === 'number' && typeof e.y === 'number') {
     const p = viewPoint({ x: e.x, y: e.y }, f);
@@ -2826,6 +3115,11 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
   ];
   /** O arraste com o botão preso (`hold`): onde está o mouse e com quais modificadores. */
   let held: { at: { x: number; y: number }; modifiers: Modifier[] } | null = null;
+  /** As teclas que um `key` com `hold` deixou apertadas e o `keyUp` ainda não soltou, cada uma com o modificador que vale (Control, Shift e Alt) ou null. */
+  const heldKeys = new Map<string, Modifier | null>();
+  const modifierOfKey = (key: string): Modifier | null => new Map<string, Modifier>([['control', 'control'], ['shift', 'shift'], ['alt', 'alt']]).get(key.toLowerCase()) ?? null;
+  /** Os modificadores das teclas seguradas: vão junto nas teclas e nos movimentos do mouse que o roteiro manda enquanto elas estão apertadas. */
+  const heldModifiers = (): Modifier[] => [...new Set([...heldKeys.values()].filter((m): m is Modifier => m !== null))];
   // As fases medidas pelo roteiro (perfBegin/perfEnd), na ordem, para o perfReport.
   const perfPhases: PerfPhase[] = [];
   // As variáveis de edição do documento de estresse gerado ({midLayer}, {bucketPoint}, {editStroke}) só se conhecem depois de gerá-lo: trocam-se nas ações seguintes.
@@ -2873,7 +3167,8 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
         }
       }
     } else if ('stageCanvas' in action) {
-      const cropped = `(() => { const p = document.querySelector('.stage-paint'); const [x, y, w, h] = (p.dataset.stageBox || '0 0 0 0').split(' ').map((v) => Math.round(Number(v))); const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(p, x, y, w, h, 0, 0, w, h); return c.toDataURL('image/png'); })()`;
+      const cropJson = JSON.stringify(action.crop ?? null);
+      const cropped = `(() => { const p = document.querySelector('.stage-paint'); const [x, y, w, h] = (p.dataset.stageBox || '0 0 0 0').split(' ').map((v) => Math.round(Number(v))); const r = ${cropJson}; const [x0, y0, x1, y1] = r || [0, 0, w, h]; const c = document.createElement('canvas'); c.width = x1 - x0; c.height = y1 - y0; c.getContext('2d').drawImage(p, x + x0, y + y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0); return c.toDataURL('image/png'); })()`;
       const url = (await drawCacheProbeAction(wc, action.stageBox ? cropped : `document.querySelector('.stage-paint').toDataURL('image/png')`, 'stageCanvas')) as string | null;
       if (!url) e2eFail('stageCanvas: o canvas .stage-paint não existe');
       else {
@@ -3101,6 +3396,16 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       console.log(`cssVars: ${Object.keys(action.cssVars).length - refused.length} token(s) trocado(s) no :root`);
     } else if ('expectStageBorder' in action) {
       await expectStageBorderAction(wc, action);
+    } else if ('expectIconTones' in action) {
+      await expectIconTonesAction(wc, action.expectIconTones);
+    } else if ('expectTabStrip' in action) {
+      await expectTabStripAction(wc, action.expectTabStrip);
+    } else if ('expectPixels' in action) {
+      await expectPixelsAction(wc, action.expectPixels);
+    } else if ('expectFillDots' in action) {
+      await expectFillDotsAction(action);
+    } else if ('expectTextBackdrop' in action) {
+      await expectTextBackdropAction(wc, action);
     } else if ('compareGif' in action) {
       await compareGifAction(action);
     } else if ('compareVideo' in action) {
@@ -3461,11 +3766,94 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       if (action.current !== undefined && found.current !== action.current) e2eFail(`expectTabs: a da frente é ${JSON.stringify(found.current)}, esperado ${JSON.stringify(action.current)}`);
     } else if ('closeWindow' in action) {
       win.close();
+    } else if ('sampleRing' in action) {
+      const sampled = (await wc.executeJavaScript(`new Promise((resolve) => {
+        const ring = document.querySelector('.edit-transition');
+        const rows = [];
+        let shot = null;
+        const compose = () => {
+          const pb = document.querySelector('.pasteboard');
+          const hold = document.querySelector('.edit-transition-hold');
+          const pr = pb.getBoundingClientRect();
+          const out = document.createElement('canvas');
+          out.width = ring.width;
+          out.height = ring.height;
+          const c = out.getContext('2d');
+          c.fillStyle = getComputedStyle(pb).backgroundColor;
+          c.fillRect(0, 0, out.width, out.height);
+          if (hold.width > 1) { const hr = hold.getBoundingClientRect(); c.drawImage(hold, hr.left - pr.left, hr.top - pr.top, hr.width, hr.height); }
+          c.globalCompositeOperation = 'difference';
+          c.drawImage(ring, 0, 0);
+          return out.toDataURL('image/png');
+        };
+        const t0 = performance.now();
+        let seen = '';
+        const tick = () => {
+          const t = Math.round(performance.now() - t0);
+          const dir = ring ? ring.dataset.transition : 'none';
+          let rect = null;
+          let lit = 0;
+          if (ring && dir !== 'none') {
+            const w = ring.width;
+            const h = ring.height;
+            const d = ring.getContext('2d').getImageData(0, 0, w, h).data;
+            let l = w, tp = h, r = -1, b = -1;
+            for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 0) { lit++; if (x < l) l = x; if (x > r) r = x; if (y < tp) tp = y; if (y > b) b = y; }
+            if (lit > 0) rect = [l, tp, r, b];
+          }
+          const key = dir + JSON.stringify(rect);
+          if (key !== seen) { seen = key; rows.push({ t, dir, rect, lit }); if (rect && rows.filter((r) => r.rect).length === 5) shot = compose(); }
+          if (t < ${action.sampleRing}) requestAnimationFrame(tick); else resolve({ rows, shot });
+        };
+        tick();
+      })`)) as { rows: { t: number; dir: string; rect: [number, number, number, number] | null; lit: number }[]; shot: string | null };
+      const rows = sampled.rows;
+      if (action.screenshot !== undefined) {
+        if (!sampled.shot) e2eFail('sampleRing: menos de 5 retângulos, sem palco para gravar');
+        else {
+          await mkdir(dirname(action.screenshot), { recursive: true });
+          await writeAtomic(action.screenshot, Buffer.from(sampled.shot.slice(sampled.shot.indexOf(',') + 1), 'base64'));
+        }
+      }
+      console.log(`sampleRing: ${rows.length} mudanças\n${rows.map((r) => `  ${String(r.t).padStart(4)} ms ${r.dir} ${r.rect ? JSON.stringify(r.rect) : '-'} ${r.lit} px`).join('\n')}`);
+      const rects = rows.filter((r) => r.rect !== null).length;
+      if (action.minRects !== undefined && rects < action.minRects) e2eFail(`sampleRing: ${rects} retângulos diferentes, esperado ao menos ${action.minRects}`);
     } else if ('wait' in action) {
       await new Promise((r) => setTimeout(r, action.wait));
+    } else if ('screenshot' in action && action.cursorAt !== undefined) {
+      if (action.clip !== undefined) throw new Error('screenshot: cursorAt não se usa com clip');
+      const at = (await stageToClient())(action.cursorAt);
+      sendView(wc, { type: 'mouseMove', ...at, modifiers: heldModifiers() });
+      await tick();
+      await tick();
+      const cursor = String(await wc.executeJavaScript(`getComputedStyle(document.elementFromPoint(${at.x}, ${at.y})).cursor`));
+      const drawn = /url\("(.+?)"\)\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(cursor);
+      if (!drawn) return void e2eFail(`screenshot ${action.screenshot}: o cursor em ${action.cursorAt} é "${cursor}", e só o desenhado pelo programa (url) entra na captura`);
+      const [, url, hotX, hotY] = drawn;
+      const size = action.cursorSize ?? 48;
+      // O desenho entra na página como <img> fixo, sem pegar o mouse, com o canto de cima à esquerda em (ponto - ponto ativo).
+      await wc.executeJavaScript(`(async () => {
+        const img = document.createElement('img');
+        img.id = 'e2e-cursor-shot';
+        img.style.cssText = 'position: fixed; left: ${at.x - Number(hotX)}px; top: ${at.y - Number(hotY)}px; pointer-events: none; z-index: 2147483647';
+        img.src = ${JSON.stringify(url)};
+        document.body.appendChild(img);
+        await img.decode();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      })()`);
+      try {
+        const image = await wc.capturePage(viewRect({ x: Math.max(0, at.x - size / 2), y: Math.max(0, at.y - size / 2), width: size, height: size }, wc.getZoomFactor()));
+        await mkdir(dirname(action.screenshot), { recursive: true });
+        await writeAtomic(action.screenshot, image.toPNG());
+      } finally {
+        await wc.executeJavaScript(`document.getElementById('e2e-cursor-shot')?.remove()`);
+      }
     } else if ('screenshot' in action) {
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, action.settle ?? 150));
       const clip = action.clip === undefined ? null : await clipRect(Array.isArray(action.clip) ? action.clip : [action.clip], action.pad ?? 4);
+      if (action.minSize && clip && (clip.width < action.minSize[0] || clip.height < action.minSize[1])) {
+        e2eFail(`screenshot ${action.screenshot}: o recorte tem ${Math.round(clip.width)}x${Math.round(clip.height)} px, esperado ao menos ${action.minSize[0]}x${action.minSize[1]}`);
+      }
       // O recorte vem em px CSS; o capturePage(rect) é em px da vista.
       const image = await (clip ? wc.capturePage(viewRect({ x: clip.x, y: clip.y, width: clip.width, height: clip.height }, wc.getZoomFactor())) : wc.capturePage());
       await mkdir(dirname(action.screenshot), { recursive: true });
@@ -3498,7 +3886,9 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       const wc = inMovie && testMovie ? testMovie.contents : win.webContents;
       const typed = action.key.length === 1 && !action.ctrl;
       // O Ruffle só aceita o teclado com a página em foco (sem isso o caret aparece e o texto não entra) e a maiúscula vem do Shift: o keydown real leva a tecla sem `char`.
-      const modifiers = modifiersOf(!action.shift && inMovie && typed && /^[A-Z]$/.test(action.key) ? { ...action, shift: true } : action);
+      // Com `hold` o keyDown de Control, Shift ou Alt leva o modificador dele, como o do teclado de verdade; as teclas já seguradas também vão junto.
+      const own = action.hold ? modifierOfKey(action.key) : null;
+      const modifiers: Modifier[] = [...new Set<Modifier>([...modifiersOf(!action.shift && inMovie && typed && /^[A-Z]$/.test(action.key) ? { ...action, shift: true } : action), ...heldModifiers(), ...(own ? [own] : [])])];
       if (inMovie) wc.focus();
       sendView(wc, { type: 'keyDown', keyCode: action.key, modifiers });
       if (typed) sendView(wc, { type: 'char', keyCode: action.key, modifiers });
@@ -3509,9 +3899,30 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
         if (typed) sendView(wc, { type: 'char', keyCode: action.key, modifiers: again });
       }
       if (action.holdMs) await new Promise((r) => setTimeout(r, action.holdMs));
-      sendView(wc, { type: 'keyUp', keyCode: action.key, modifiers });
+      if (action.hold) heldKeys.set(action.key, own);
+      else sendView(wc, { type: 'keyUp', keyCode: action.key, modifiers });
       // O Ruffle trata o teclado a cada quadro: um respiro entre as teclas digitadas no filme.
       if (inMovie && typed) await new Promise((r) => setTimeout(r, 60));
+    } else if ('keyUp' in action) {
+      if (!heldKeys.has(action.keyUp)) throw new Error(`keyUp: a tecla ${action.keyUp} não está apertada (um key com hold a aperta antes)`);
+      heldKeys.delete(action.keyUp);
+      // O keyUp de Control, Shift ou Alt já sai sem o modificador dele; ficam os das outras teclas seguradas.
+      sendView(wc, { type: 'keyUp', keyCode: action.keyUp, modifiers: heldModifiers() });
+    } else if ('expectCursorSettles' in action) {
+      const at = lastMousePoint.get(wc);
+      if (!at) throw new Error('expectCursorSettles: o mouse ainda não foi movido (move, click...)');
+      const modifiers = heldModifiers();
+      const read = async () => String(await wc.executeJavaScript(`getComputedStyle(document.elementFromPoint(${at.x}, ${at.y})).cursor`));
+      await tick();
+      const before = await read();
+      sendView(wc, { type: 'mouseMove', x: at.x + 1, y: at.y, modifiers });
+      await tick();
+      sendView(wc, { type: 'mouseMove', x: at.x, y: at.y, modifiers });
+      await tick();
+      const after = await read();
+      if (before !== after) e2eFail(`expectCursorSettles: o cursor só se acertou com o movimento: ${before} → ${after}`);
+      if (action.cursorIncludes !== undefined && !before.includes(action.cursorIncludes)) e2eFail(`expectCursorSettles: o cursor é ${before}, esperado com ${action.cursorIncludes}`);
+      if (action.cursorExcludes !== undefined && before.includes(action.cursorExcludes)) e2eFail(`expectCursorSettles: o cursor é ${before}, esperado sem ${action.cursorExcludes}`);
     } else if ('expectBrowserOpen' in action) {
       const want = action.expectBrowserOpen;
       const limit = Date.now() + (action.timeout ?? (want === null ? 1500 : 10000));
@@ -3554,6 +3965,12 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
         sendView(wc, { type: 'mouseUp', ...p, button, clickCount: n, modifiers });
         await tick();
       }
+    } else if ('hoverOn' in action) {
+      const p = await pointIn(action.hoverOn, action.text, action.at);
+      if (!p) throw new Error(`hoverOn: nada em ${action.hoverOn} ${action.text ?? ''}`);
+      sendView(wc, { type: 'mouseMove', ...p });
+      await tick();
+      await tick();
     } else if ('clickOn' in action) {
       const p = await pointIn(action.clickOn, action.text, action.at);
       if (!p) throw new Error(`clickOn: nada em ${action.clickOn} ${action.text ?? ''}`);
@@ -3608,6 +4025,17 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       const got = await wc.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(action.expectAttribute)}); return el ? { value: el.getAttribute(${JSON.stringify(action.name)}) } : null; })()`);
       if (!got) throw new Error(`expectAttribute: nada em ${action.expectAttribute}`);
       if (got.value !== action.value) e2eFail(`atributo ${action.name} em ${action.expectAttribute}: ${JSON.stringify(got.value)}, esperado ${JSON.stringify(action.value)}`);
+    } else if ('expectGap' in action) {
+      const box = (selector: string) =>
+        wc.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`) as Promise<PixelBox | null>;
+      const from = await box(action.expectGap);
+      const to = await box(action.to);
+      if (!from) e2eFail(`expectGap: nada em ${action.expectGap}`);
+      else if (!to) e2eFail(`expectGap: nada em ${action.to}`);
+      else {
+        const problem = edgeGapProblem(from, action.edge, to, action.toEdge, { px: action.px, min: action.min, tolerance: action.tolerance });
+        if (problem !== null) e2eFail(`expectGap: ${action.expectGap} (${action.edge}) até ${action.to} (${action.toEdge}): ${problem}`);
+      }
     } else if ('noteAttribute' in action || 'expectAttributeVs' in action) {
       const selector = 'noteAttribute' in action ? action.noteAttribute : action.expectAttributeVs;
       const raw = await wc.executeJavaScript(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); return el ? el.getAttribute(${JSON.stringify(action.name)}) : null; })()`);
@@ -3648,7 +4076,7 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       held = null;
     } else if ('move' in action) {
       const p = (await stageToClient())(action.move);
-      sendView(wc, { type: 'mouseMove', ...p });
+      sendView(wc, { type: 'mouseMove', ...p, modifiers: heldModifiers() });
     } else if ('path' in action) {
       const toClient = await stageToClient();
       const pts = action.path.map(toClient);
@@ -3683,6 +4111,15 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       sendView(wc, { type: 'mouseUp', ...to, button, clickCount: 1, modifiers });
     }
     await tick();
+  }
+  // Tecla segurada que o roteiro não soltou: solta e reprova, para nenhum estado escondido passar ao roteiro seguinte.
+  if (heldKeys.size > 0) {
+    const left = [...heldKeys.keys()];
+    for (const key of left) {
+      heldKeys.delete(key);
+      sendView(wc, { type: 'keyUp', keyCode: key, modifiers: heldModifiers() });
+    }
+    e2eFail(`o roteiro terminou com tecla segurada (falta o keyUp): ${left.join(', ')}`);
   }
   if (exitExpectation) {
     // O gesto de fechar já foi feito: dá até 3 s para a janela principal fechar (finishExpectedExit sai do programa).

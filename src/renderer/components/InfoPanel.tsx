@@ -12,10 +12,6 @@ function Spot({ id, x, y, w, h, className, children }: { id: string; x: number; 
   return <span className={`lp-spot info-box${className ? ` ${className}` : ''}`} style={{ left: x, top: y, width: w, height: h } as CSSProperties} data-layout={id}>{children}</span>;
 }
 
-const svg = (d: string) => (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
-);
-
 /**
  * Um dos quatro campos: mostra o texto da memória do painel ("---" desabilitado sem seleção). Enter aplica e devolve o foco ao documento, Tab aplica e vai ao
  * campo seguinte (W → H → X → Y → W), Esc devolve o texto de antes, e perder o foco aplica. Texto que não é número ou valor fora da faixa volta ao texto
@@ -95,7 +91,7 @@ export function InfoPanel({ actions }: { actions: InfoPanelActions }) {
   const pivot = actions.mode === 'pivot';
   return (
     <div className="info-panel" data-layout="info.panel" data-info-panel={has ? 'active' : 'none'} data-info-mode={actions.mode}>
-      <Spot id="info.sizeIcon" x={9} y={13} w={17} h={17}>{svg('M2.5 2.5H13.5V13.5H2.5ZM2.5 6H13.5')}</Spot>
+      <Spot id="info.sizeIcon" x={9} y={13} w={17} h={17}>{Icon.infoSize}</Spot>
       <Spot id="info.W.label" x={29} y={7} w={14} h={13} className="text">W:</Spot>
       <Field id="info.W" field="w" x={45} y={3} actions={actions} shown={texts.w} />
       <Spot id="info.H.label" x={30} y={28} w={12} h={13} className="text">H:</Spot>
@@ -119,14 +115,14 @@ export function InfoPanel({ actions }: { actions: InfoPanelActions }) {
       <Spot id="info.Y.label" x={146} y={28} w={12} h={13} className="text">Y:</Spot>
       <Field id="info.Y" field="y" x={159} y={24} actions={actions} shown={texts.y} />
       <div className="lp-sep thick" style={{ top: 49, width: 209 }} data-layout="info.separator" />
-      <Spot id="info.eyedropper" x={6} y={73} w={17} h={18}>{svg('M3 13L8 8M9 3L13 7M8 4L12 8L7 12L4 9Z')}</Spot>
+      <Spot id="info.eyedropper" x={6} y={73} w={17} h={18}>{Icon.infoEyedropper}</Spot>
       {(['R', 'G', 'B', 'A'] as const).map((c, i) => (
         <span key={c}>
           <Spot id={`info.${c}.label`} x={30} y={55 + 13 * i} w={12} h={13} className="text">{c}:</Spot>
           <Spot id={`info.${c}`} x={47} y={55 + 13 * i} w={45} h={13} className="text value">{pointer[c.toLowerCase() as 'r' | 'g' | 'b' | 'a']}</Spot>
         </span>
       ))}
-      <Spot id="info.cursorIcon" x={126} y={68} w={17} h={18}>{svg('M8 2V14M2 8H14')}</Spot>
+      <Spot id="info.cursorIcon" x={126} y={68} w={17} h={18}>{Icon.infoCursor}</Spot>
       <Spot id="info.cursorX.label" x={146} y={65} w={12} h={13} className="text">X:</Spot>
       <Spot id="info.cursorX" x={164} y={65} w={45} h={13} className="text value">{pointer.x}</Spot>
       <Spot id="info.cursorY.label" x={146} y={78} w={12} h={13} className="text">Y:</Spot>

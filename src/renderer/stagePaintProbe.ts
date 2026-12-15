@@ -7,6 +7,8 @@ export interface StagePaintStats {
   readonly documentDraws: number;
   /** Construções das imagens paradas. */
   readonly stillBuilds: number;
+  /** Construções em que alguma imagem parada de cima ficou em par (branco e preto), porque há texto acima do que anda. */
+  readonly pairBuilds: number;
   /** Quadros de mover (cópia, o que anda, composição). */
   readonly movePasses: number;
   /** Quadros só de auxílios (cópia do shot e auxílios). */
@@ -35,8 +37,8 @@ declare global {
   }
 }
 
-type Counter = 'documentDraws' | 'stillBuilds' | 'movePasses' | 'aidPasses' | 'editPasses' | 'belowBuilds' | 'editMisses';
-const counts: Record<Counter | 'fallbacks', number> = { documentDraws: 0, stillBuilds: 0, movePasses: 0, aidPasses: 0, fallbacks: 0, editPasses: 0, belowBuilds: 0, editMisses: 0 };
+type Counter = 'documentDraws' | 'stillBuilds' | 'pairBuilds' | 'movePasses' | 'aidPasses' | 'editPasses' | 'belowBuilds' | 'editMisses';
+const counts: Record<Counter | 'fallbacks', number> = { documentDraws: 0, stillBuilds: 0, pairBuilds: 0, movePasses: 0, aidPasses: 0, fallbacks: 0, editPasses: 0, belowBuilds: 0, editMisses: 0 };
 let lastEditMiss: StagePaintStats['lastEditMiss'] = null;
 let belowReady = false;
 let docPaints: { ms: number; decision: string; t: number }[] = [];

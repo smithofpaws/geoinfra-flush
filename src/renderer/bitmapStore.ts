@@ -21,6 +21,8 @@ const decoded = new WeakMap<BitmapItem, Decoded>();
 const pending = new Map<BitmapItem, Promise<void>>();
 const failed = new WeakSet<BitmapItem>();
 const recolored = new WeakMap<Decoded, Map<string, ScratchCanvas>>();
+/** Os pixels recoloridos (a amostragem do palco lê pixels, não a tela), por imagem e recolor. */
+const recoloredPixels = new WeakMap<Decoded, Map<string, RgbaImage>>();
 /** O que o palco mostra de um item comprimido (por chave do look: qualidade e deblocking). */
 const shown = new WeakMap<BitmapItem, Map<string, Decoded>>();
 const shownPending = new WeakMap<BitmapItem, Map<string, Promise<void>>>();
@@ -221,6 +223,24 @@ export function bitmapStoredPixel(mediaId: string, x: number, y: number): readon
 /** A tela dos pixels de `base` pedida com willReadFrequently (memória comum), a que o desenho de uma tela assim usa; a do palco segue sendo a de `base.canvas`. */
 const readback = new WeakMap<Decoded, ScratchCanvas>();
 
+const recolorKey = (recolor: BitmapRecolor): string => `${recolor.transform ? `${recolor.transform.mult.join(',')};${recolor.transform.add.join(',')}` : ''}|${recolor.faded ? 'f' : ''}`;
+
+/**
+ * Os pixels que o palco desenha do item agora, com o recolor (Color Effect, esmaecido) aplicado; em cache por imagem e recolor, como bitmapImage; null enquanto decodifica (pede o
+ * redesenho). A base é a que o palco mostra (o JPEG de publicação de um Photo), e não os pixels guardados.
+ */
+export function bitmapShownRgba(item: BitmapItem, recolor?: BitmapRecolor): RgbaImage | null {
+  const base = displayed(item);
+  if (!base) return null;
+  if (!recolor || (!recolor.transform && !recolor.faded)) return base.rgba;
+  const key = recolorKey(recolor);
+  let per = recoloredPixels.get(base);
+  if (!per) recoloredPixels.set(base, (per = new Map()));
+  let out = per.get(key);
+  if (!out) per.set(key, (out = recolorPixels(base.rgba, recolor)));
+  return out;
+}
+
 /**
  * A imagem pronta do palco (com o recolor aplicado, em cache por imagem e recolor), ou null enquanto decodifica (pede redesenho quando termina).
  * `frequent` (o destino é uma tela willReadFrequently: as exportações, na janela e no Worker) devolve uma tela da mesma memória comum, nos dois lados: um
@@ -235,7 +255,7 @@ export function bitmapImage(item: BitmapItem, recolor?: BitmapRecolor, frequent 
     if (!own) readback.set(base, (own = canvasOf(base.rgba, true)));
     return own;
   }
-  const key = `${recolor.transform ? `${recolor.transform.mult.join(',')};${recolor.transform.add.join(',')}` : ''}|${recolor.faded ? 'f' : ''}${frequent ? '|m' : ''}`;
+  const key = `${recolorKey(recolor)}${frequent ? '|m' : ''}`;
   let per = recolored.get(base);
   if (!per) recolored.set(base, (per = new Map()));
   let out = per.get(key);

@@ -4,9 +4,10 @@
 import type { Doc } from '../document';
 import { resolveInstances } from '../symbol';
 import type { Box } from '../geometry';
-import { drawModeOf, isHtmlStatic, type TextField, type TextRun } from './field';
-import { cjkFallbackFace, faceKey, isCjk, resolveFace, type FontEnvironment } from './fonts';
+import { drawModeOf, drawsInFirstFamily, type TextField, type TextRun } from './field';
+import { cjkFallbackFace, faceKey, isCjk, resolveFace, resolveInFirstFamily, symbolSubstituteFace, type FontEnvironment } from './fonts';
 import type { FontFile } from './sfnt';
+import { symbolCode } from './symbolCharset';
 import { mapTexts } from './walk';
 
 /** Uma letra posta, em twips nas coordenadas do campo (x da origem, y da linha de base). */
@@ -27,6 +28,8 @@ export interface PlacedGlyph {
   readonly index: number;
   /** O avanço da letra em twips (com o kerning do par e o Letter spacing), para o cursor e o trecho. */
   readonly advance: number;
+  /** A família de quem desenha quando a letra saiu de uma fonte de símbolo (a substituta, ou o CJK achado a partir dela); ausente nos outros casos. */
+  readonly substitute?: string;
 }
 
 /** Uma linha do layout. */
@@ -84,6 +87,7 @@ interface Item {
   readonly syntheticItalic: boolean;
   readonly space: boolean;
   readonly index: number;
+  readonly substitute?: string;
 }
 
 interface Paragraph {
@@ -97,29 +101,57 @@ interface Paragraph {
 
 const em = (font: FontFile, size: number): number => size / font.metrics.unitsPerEm;
 /**
- * O ascent e o descent da linha em twips inteiros: o VDMX no ppem (= tamanho em twips) quando cobre, senão cada lado da hhea arredondado
- * (Arial 24: 435 + 102 = 537; só a soma arredondada daria 536). Uma linha com tamanhos misturados soma o maior de cada lado (r-runs-inherit).
+ * O ascent e o descent da linha em twips inteiros: o VDMX no ppem (= tamanho em twips) quando cobre, senão cada lado do OS/2 do Windows (a hhea quando a fonte
+ * não o traz) arredondado (Arial 24: 435 + 102 = 537; só a soma arredondada daria 536). Uma linha com tamanhos misturados soma o maior de cada lado (r-runs-inherit).
  */
 function lineSides(font: FontFile, size: number): { ascent: number; descent: number } {
   const v = font.vdmxAt(size);
   if (v) return { ascent: v.yMax, descent: -v.yMin };
-  return { ascent: Math.round(font.metrics.ascender * em(font, size)), descent: Math.round(-font.metrics.descender * em(font, size)) };
+  return { ascent: Math.round(font.metrics.winAscent * em(font, size)), descent: Math.round(font.metrics.winDescent * em(font, size)) };
 }
-const ascentTwips = (font: FontFile, size: number): number => font.metrics.ascender * em(font, size);
+const ascentTwips = (font: FontFile, size: number): number => font.metrics.winAscent * em(font, size);
 /** O passo entre as linhas, em pixels, sem arredondar: (ascent + descent) × tamanho + entrelinha. */
-const pitchPx = (font: FontFile, size: number, lineSpacing: number): number => ((font.metrics.ascender - font.metrics.descender) * em(font, size)) / 20 + lineSpacing;
+const pitchPx = (font: FontFile, size: number, lineSpacing: number): number => ((font.metrics.winAscent + font.metrics.winDescent) * em(font, size)) / 20 + lineSpacing;
+
+interface PickedFont {
+  readonly font: FontFile;
+  readonly key: string;
+  readonly sb: boolean;
+  readonly si: boolean;
+}
 
 function buildParagraphs(field: TextField, env: FontEnvironment, editing: boolean): Paragraph[] {
-  const html = isHtmlStatic(field);
+  const html = drawsInFirstFamily(field);
   const password = field.lineType === 'password';
   const paragraphs: Paragraph[] = [];
   let current: Paragraph | null = null;
-  const fileOf = (run: TextRun, familyOf: TextRun | null): { font: FontFile; key: string; sb: boolean; si: boolean } | null => {
-    // Static com link: só o primeiro trecho de cada parágrafo leva a família; os seguintes desenham nela.
-    const source = familyOf ? { ...run, face: familyOf.face, postScript: familyOf.postScript } : run;
-    const face = resolveFace(source, env);
+  // A escolha só muda com o trecho: o que a busca no catálogo devolve fica guardado (por trecho e trecho da família; por fonte de símbolo, negrito e itálico), e a letra só consulta.
+  const fileCache = new Map<TextRun, Map<TextRun | null, PickedFont | null>>();
+  const fileOf = (run: TextRun, familyOf: TextRun | null): PickedFont | null => {
+    let byFamily = fileCache.get(run);
+    if (!byFamily) fileCache.set(run, (byFamily = new Map()));
+    const cached = byFamily.get(familyOf);
+    if (cached !== undefined) return cached;
+    // Static com link e Dynamic com Render as HTML: só o primeiro trecho de cada parágrafo leva a família; os seguintes desenham nela.
+    const face = familyOf ? resolveInFirstFamily(field, run, familyOf, env) : resolveFace(run, env);
     const font = face && env.files.get(faceKey(face.info));
-    return face && font ? { font, key: faceKey(face.info), sb: face.syntheticBold, si: face.syntheticItalic } : null;
+    const picked = face && font ? { font, key: faceKey(face.info), sb: face.syntheticBold, si: face.syntheticItalic } : null;
+    byFamily.set(familyOf, picked);
+    return picked;
+  };
+  const substituteCache = new Map<string, PickedFont | null>();
+  /** A fonte de símbolo só procura parte dos códigos (symbolCode): a letra que ela não procura sai da substituta (a face da família que a classe dela escolhe), com o estilo do trecho. */
+  const substituteOf = (pick: PickedFont, run: TextRun, code: number): PickedFont | null => {
+    if (!pick.font.symbol || symbolCode(code) !== null) return null;
+    const cacheKey = `${pick.key}|${run.bold ? 1 : 0}${run.italic ? 1 : 0}`;
+    let substitute = substituteCache.get(cacheKey);
+    if (substitute === undefined) {
+      const face = symbolSubstituteFace(pick.font.info, run.bold, run.italic, env.catalog);
+      const font = face && env.files.get(faceKey(face.info));
+      substitute = face && font ? { font, key: faceKey(face.info), sb: face.syntheticBold, si: face.syntheticItalic } : null;
+      substituteCache.set(cacheKey, substitute);
+    }
+    return substitute;
   };
   let base = 0;
   field.runs.forEach((run, runIndex) => {
@@ -136,9 +168,18 @@ function buildParagraphs(field: TextField, env: FontEnvironment, editing: boolea
       const picked = fileOf(run, familyOf);
       if (!picked) continue;
       const code = password ? 42 : unit;
-      let { font, key } = picked;
+      // A letra que a fonte de símbolo do próprio trecho não procura vai para a substituta mesmo na família do 1º trecho; senão a fonte da família (ou a própria) e, se ela é de símbolo, a substituta dela.
+      const own = familyOf ? fileOf(run, null) : picked;
+      const ownSubstitute = own ? substituteOf(own, run, code) : null;
+      const familySubstitute = ownSubstitute || !familyOf ? null : substituteOf(picked, run, code);
+      const chosen = ownSubstitute ?? familySubstitute ?? picked;
+      let { font, key } = chosen;
       let glyph = font.glyphOf(code);
-      if (glyph === 0 && familyOf) continue; // a letra que a família do 1º trecho não tem não aparece nem ocupa lugar
+      // No Static com link só as letras usadas são embutidas: a que a família do 1º trecho não tem não aparece nem ocupa lugar (a que vem da substituta do próprio trecho nunca é pulada). O Dynamic é texto de dispositivo: a letra sem glifo desenha o retângulo da fonte, com o avanço dele.
+      if (glyph === 0 && familyOf && !ownSubstitute && field.textType === 'static') continue;
+      // Quem desenha a letra que saiu de uma fonte de símbolo: a substituta, ou o CJK que se acha a partir dela.
+      const leftSymbol = ownSubstitute !== null || familySubstitute !== null || (picked.font.symbol && symbolCode(code) === null);
+      let substitute = ownSubstitute || familySubstitute ? font.info.family : undefined;
       if (glyph === 0 && isCjk(code)) {
         const fb = cjkFallbackFace(env.catalog);
         const fbFont = fb && env.files.get(faceKey(fb));
@@ -146,14 +187,15 @@ function buildParagraphs(field: TextField, env: FontEnvironment, editing: boolea
           font = fbFont;
           key = faceKey(fb);
           glyph = fbFont.glyphOf(code);
+          if (leftSymbol) substitute = fb.family;
         }
       }
       const size = run.characterPosition === 'normal' ? twips(run.size) : Math.round(twips(run.size) * SUB_SUPER_SCALE);
       // Bitmap text: avanço em pixel inteiro e sem kerning (r-*-bmp).
       const bitmap = drawModeOf(field, run) === 'bitmap';
       const raw = font.advanceOf(glyph) * em(font, size);
-      const adv = (bitmap ? Math.round(raw / 20) * 20 : Math.round(raw)) + (picked.sb ? Math.max(1, Math.round(size / 480)) : 0);
-      current.items.push({ run, runIndex, code, font, key, glyph, size, lineSize: twips(run.size), adv: adv + twips(run.letterSpacing), syntheticBold: picked.sb, syntheticItalic: picked.si, space: unit === 32, index: base + k });
+      const adv = (bitmap ? Math.round(raw / 20) * 20 : Math.round(raw)) + (chosen.sb ? Math.max(1, Math.round(size / 480)) : 0);
+      current.items.push({ run, runIndex, code, font, key, glyph, size, lineSize: twips(run.size), adv: adv + twips(run.letterSpacing), syntheticBold: chosen.sb, syntheticItalic: chosen.si, space: unit === 32, index: base + k, ...(substitute === undefined ? {} : { substitute }) });
     }
     base += run.characters.length;
   });
@@ -317,9 +359,9 @@ export function layoutText(field: TextField, env: FontEnvironment, opts: LayoutO
         const lift = it.run.characterPosition === 'superscript' ? Math.round(ascentTwips(it.font, it.lineSize) - ascentTwips(it.font, it.size)) : it.run.characterPosition === 'subscript' ? -Math.round(SUBSCRIPT_DROP * twips(it.run.size)) : 0;
         if (vertical) {
           // Aproximação (não isolada): as letras descem pela coluna de cada parágrafo.
-          glyphs.push({ face: it.key, glyph: it.glyph, code: it.code, x: originX + areaW - (lineCount + 1) * Math.round(pitch * 20) + left, y: originY + (idx + 1) * it.size, size: it.size, color: it.run.fillColor, syntheticBold: it.syntheticBold, syntheticItalic: it.syntheticItalic, rotated: it.run.rotation, run: it.runIndex, index: it.index, advance: it.adv });
+          glyphs.push({ face: it.key, glyph: it.glyph, code: it.code, x: originX + areaW - (lineCount + 1) * Math.round(pitch * 20) + left, y: originY + (idx + 1) * it.size, size: it.size, color: it.run.fillColor, syntheticBold: it.syntheticBold, syntheticItalic: it.syntheticItalic, rotated: it.run.rotation, run: it.runIndex, index: it.index, advance: it.adv, ...(it.substitute === undefined ? {} : { substitute: it.substitute }) });
         } else {
-          glyphs.push({ face: it.key, glyph: it.glyph, code: it.code, x, y: baseline - lift, size: it.size, color: it.run.fillColor, syntheticBold: it.syntheticBold, syntheticItalic: it.syntheticItalic, rotated: false, run: it.runIndex, index: it.index, advance: it.adv });
+          glyphs.push({ face: it.key, glyph: it.glyph, code: it.code, x, y: baseline - lift, size: it.size, color: it.run.fillColor, syntheticBold: it.syntheticBold, syntheticItalic: it.syntheticItalic, rotated: false, run: it.runIndex, index: it.index, advance: it.adv, ...(it.substitute === undefined ? {} : { substitute: it.substitute }) });
           if (it.run.url !== '' && !(underline && underline.run === it.run)) {
             closeUnderline(x);
             underline = { x0: x, run: it.run, font: it.font, size: it.size };

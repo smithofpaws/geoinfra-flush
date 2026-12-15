@@ -1,4 +1,4 @@
-import { HIDE_UNAVAILABLE_LABEL } from './extraOptions';
+import { HIDE_UNAVAILABLE_LABEL, STROKE_HINTING_LABEL, THEME_SWITCHER_LABEL } from './extraOptions';
 import { describe, expect, it } from 'vitest';
 import { FACTORY_THEME } from './uiTheme';
 import {
@@ -175,5 +175,35 @@ describe('Ocultar o que o Flush não tem (categoria Flush)', () => {
     for (const bad of ['no', 0, null, {}, []]) expect(parseExtraPrefs({ options: { hideUnavailable: bad } }).options.hideUnavailable, JSON.stringify(bad)).toBe(true);
     expect(parseExtraPrefs({ options: { hideUnavailable: false } }).options.hideUnavailable).toBe(false);
     expect(HIDE_UNAVAILABLE_LABEL).toBe('Hide features unavailable in Flush');
+  });
+});
+
+describe('Seletor de tema na barra (categoria Flush)', () => {
+  it('themeSwitcher: fábrica true; preferência antiga sem o campo e valor de outro tipo → true; false gravado fica false', () => {
+    expect(FACTORY_EXTRA_PREFS.options.themeSwitcher).toBe(true);
+    expect(parseExtraPrefs({ enabled: true, options: {} }).options.themeSwitcher).toBe(true);
+    expect(parseExtraPrefs(undefined).options.themeSwitcher).toBe(true);
+    for (const bad of ['no', 0, null, {}, []]) expect(parseExtraPrefs({ options: { themeSwitcher: bad } }).options.themeSwitcher, JSON.stringify(bad)).toBe(true);
+    expect(parseExtraPrefs({ options: { themeSwitcher: false } }).options.themeSwitcher).toBe(false);
+    expect(parseExtraPrefs({ options: { themeSwitcher: true } }).options.themeSwitcher).toBe(true);
+  });
+
+  it('rótulo da caixa do seletor de tema', () => {
+    expect(THEME_SWITCHER_LABEL).toBe('Show theme switcher in the application bar');
+  });
+});
+
+describe('Hinting padrão do traço (categoria Flush)', () => {
+  it('strokeHinting: fábrica true; preferência antiga sem o campo e valor de outro tipo → true; false gravado fica false', () => {
+    expect(FACTORY_EXTRA_PREFS.options.strokeHinting).toBe(true);
+    expect(parseExtraPrefs({ enabled: true, options: {} }).options.strokeHinting).toBe(true);
+    expect(parseExtraPrefs(undefined).options.strokeHinting).toBe(true);
+    for (const bad of ['no', 0, null, {}, []]) expect(parseExtraPrefs({ options: { strokeHinting: bad } }).options.strokeHinting, JSON.stringify(bad)).toBe(true);
+    expect(parseExtraPrefs({ options: { strokeHinting: false } }).options.strokeHinting).toBe(false);
+    expect(parseExtraPrefs({ options: { strokeHinting: true } }).options.strokeHinting).toBe(true);
+  });
+
+  it('rótulo da caixa do Hinting padrão', () => {
+    expect(STROKE_HINTING_LABEL).toBe('Stroke hinting on by default');
   });
 });

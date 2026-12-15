@@ -70,7 +70,7 @@ import {
   ctrlDistortZone,
   envelopeAfterDrag,
   gestureAt,
-  handlePoints,
+  handleArrow,
   resetPivot,
   SHOWS_ORIGINAL_WHILE_DRAGGING,
   stepGesture,
@@ -102,8 +102,11 @@ import {
   type PlacedSelection,
   type Quad,
 } from '../../core/selection';
+import { selectedPaintSteps } from '../../core/selectionPaint';
 import { eyedropper, inkBottle, type PickedStyle } from '../../core/paint';
-import { applyGradientEdit, dragGradientHandle, gradientHandleAt, gradientHandles, gradientHoverAt, gradientPickAt, gradientTargetNow, type GradientHandle, type GradientHover, type GradientTarget } from '../../core/gradientTransform';
+import { applyHandleDrag, bitmapTargetHandles, gradientHandles, gradientHoverAt, gradientPickAt, gradientTargetNow, isBitmapTarget, targetAxes, targetHandleAt, type GradientHandle, type GradientHover, type GradientTarget } from '../../core/gradientTransform';
+import { bitmapSizesOf } from '../../core/bitmapFill';
+import type { BitmapHandle, BitmapTile } from '../../core/bitmapTransform';
 import { bucketClick, type LockFillState } from '../../core/lockFill';
 import { isPenDoubleClick, penClosesAt, penInput, penRepeatsAt, penSecondPressIgnored, penSegmentShape, penView, type PenEdit, type PenInput, type PenPath, type PenPressMark, type PlacedPen } from '../../core/pen';
 import {
@@ -166,8 +169,8 @@ import { playbackStagePress } from '../../core/playback';
 import { onionPlan, type OnionSkin } from '../../core/onion';
 import { currentKeys, placeKeySelection, type MultiFrameView, type StageKey } from '../../core/multiFrame';
 import { paintLayers } from '../maskPaint';
-import { frameReadsBackdrop, pieceMoves, RUNS_START, sameBackdrop, samePlan, stepRuns, stillPlan, type RunState, type StillFrame, type StillPiece, type StillPlan } from '../../core/stillPlan';
-import { applyCtxState, captureCtxState, compositeCanvas, copyCanvas, peekStillCanvas, releaseStillCanvases, stillCanvas, type CtxState, type StillRole } from '../stillCanvas';
+import { drawsText, frameReadsBackdrop, pieceMoves, RUNS_START, sameBackdrop, samePlan, stepRuns, stillPlan, textAbove, type RunState, type StillFrame, type StillPiece, type StillPlan } from '../../core/stillPlan';
+import { applyCtxState, captureCtxState, closePair, compositeCanvas, compositePair, copyCanvas, openPair, peekStillCanvas, releaseStillCanvases, stillCanvas, teeContext, type CtxState, type StillRole } from '../stillCanvas';
 import { countEditMiss, countFallback, countStagePaint, noteDocPaint, setBelowReady, setStillImages, stageLayersOn, useDevicePixelRatio, useStagePaintTick } from '../stagePaintProbe';
 import { belowStill, deviceRegion, editFrameReady, editRegion, singleLayerEdit, stillSplit, type EditFrameSide } from '../../core/stillEdit';
 import { useDrawCacheTick } from '../drawCacheProbe';
@@ -175,7 +178,7 @@ import { frameCacheKey, frameCacheable, frameViewKey, objectId, type EditKeyInpu
 import { countFrameCache, frameCacheOn, framePrefetchOn, useFrameCacheTick, useFrameRedrawTick } from '../frameCacheProbe';
 import { dropBelow, frameCache, peekBelow, storeBelow, storeFrame, type BelowRecord, type FrameImage } from '../frameCacheStore';
 import { PrefetchAbort, clearPrefetchSource, inputPending, patchPrefetchGate, setPrefetchSource, type PrefetchPainter } from '../framePrefetch';
-import { beginStageCull, beginTextAuthoring, drawShown, drawBitmapHighlight, drawTextHighlight, drawTextEditing, drawRegistrationCross, drawInstanceHighlight, drawAlignGuides, drawBrushPreview, drawElements, drawEraserTrail, drawFills, drawFreehandPreview, drawGhost, drawGradientHandles, drawElementsOutline, drawGroupHighlight, drawHintMarkers, drawLassoPath, drawMarquee, drawOnionFrame, drawOutline, drawOutlineSelection, drawPenPath, drawPreview, drawReshapePreview, drawSelectionHighlight, drawShape, drawSnapRing, drawStrokes, drawSubselection, drawTransformBox, drawEnvelope, drawTweenFrame, drawTweenOutline } from '../drawShape';
+import { beginScreenSampling, beginStageCull, beginStageSampling, beginTextAuthoring, withScreenSampling, drawShown, drawBitmapHighlight, drawTextHighlight, drawTextEditing, drawRegistrationCross, drawInstanceHighlight, drawAlignGuides, drawBrushPreview, drawElements, drawEraserTrail, drawFills, drawFreehandPreview, drawGhost, drawBitmapHandles, drawGradientHandles, drawElementsOutline, drawGroupHighlight, drawHintMarkers, drawLassoPath, drawMarquee, drawOnionFrame, drawOutline, drawOutlineSelection, drawPenPath, drawPreview, drawReshapePreview, drawSelectedShape, drawShape, drawSnapRing, drawStrokes, drawSubselection, drawTransformBox, drawEnvelope, drawTweenFrame, drawTweenOutline } from '../drawShape';
 import { guideLayerOf } from '../../core/guidePath';
 import { isTweenFrame, shownFrameAt } from '../../core/shapeTween';
 import { interpolatedElementAt } from '../../core/classicTween';
@@ -184,6 +187,8 @@ import { stageShownDoc, type ButtonPress } from '../../core/looping';
 import { HINT_HIT_RADIUS, hintAt, hintDropPoint, hintMarkers, type HintMarker, type HintSite, type HintVisibilityEvent } from '../../core/shapeHints';
 import { stageContextMode, stageContextPick, stageMenuTarget, textEditMenuTarget, type StageMenuTarget } from '../../core/stageContextMenu';
 import { CURSOR_EYEDROPPER, cursorFromSvg } from '../cursors';
+import { useEditTransition } from '../editTransition';
+import type { SymbolEditRoute, SymbolTransition } from '../../core/symbolTransition';
 import { Icon } from '../icons';
 import { uiColor } from '../uiColor';
 import { UiThemeContext } from '../themeActions';
@@ -197,7 +202,7 @@ const GHOST_ALPHA = 0.25;
 /**
  * O que o desenho do palco guarda de um quadro para o seguinte. `build` = as imagens paradas do gesto de mover em curso: o plano e o quadro de
  * onde saíram, onde cada pedaço que anda entra (quantas imagens paradas já foram compostas antes dele), o estado do contexto no começo de cada corrida
- * que anda e no fim do documento (os auxílios herdam o estado que o documento deixou).
+ * que anda e no fim do documento (os auxílios herdam o estado que o documento deixou). `pairs`: as imagens paradas de cima são pares (multiplicador e preto), por haver texto.
  */
 interface StillBuild {
   readonly plan: StillPlan;
@@ -207,6 +212,7 @@ interface StillBuild {
   readonly stateAt: ReadonlyMap<number, CtxState>;
   readonly endState: CtxState;
   readonly endStatic: boolean;
+  readonly pairs: boolean;
 }
 interface PaintMemo {
   readonly key: readonly unknown[];
@@ -334,6 +340,8 @@ export interface StageApi {
   measure: () => { space: ViewSpace; frame: ViewFrame } | null;
   /** Põe a rolagem que mostra o quadro, no próximo layout (depois de o zoom novo ter entrado no DOM). */
   setFrame: (frame: ViewFrame) => void;
+  /** A transição de entrar ou sair da edição no lugar: o retrato do palco de agora e o retângulo pontilhado por cima (useEditTransition.begin); chamada antes de a vista trocar. */
+  beginTransition: (t: SymbolTransition) => void;
 }
 
 /** Um item do menu do botão Edit Symbols da barra. */
@@ -415,8 +423,8 @@ interface Props {
   /** Duplo clique da Selection num grupo da camada `layer` (índice nos elementos do nível atual). */
   /** `frame` = o keyFrameId do keyframe do grupo quando não é o do quadro atual (Edit Multiple Frames). */
   onEnterGroup: (layer: number, index: number, frame?: number) => void;
-  /** Sai até sobrarem `depth` níveis (0 = cena): barra, seta de voltar, duplo clique fora. */
-  onExitTo: (depth: number) => void;
+  /** Sai até sobrarem `depth` níveis (0 = cena); `route` diz de onde veio: o item da barra, a seta de voltar ou o duplo clique fora. */
+  onExitTo: (depth: number, route: Extract<SymbolEditRoute, 'emptyDoubleClick' | 'back' | 'editBar'>) => void;
   /** As preferências do programa que o palco segue (Shift select, Contact-sensitive, as cores de destaque, as caixas da Pen). */
   prefs: Preferences;
   /** A barra de abas (os documentos abertos, o da frente e a aba do filme do Test Movie). */
@@ -539,6 +547,9 @@ interface EnvelopePreview {
   ring: Snapped | null;
 }
 
+/** O último ponto do mouse na janela (px CSS de cliente), os botões e o Alt e o Ctrl de então. */
+type PointerNow = { clientX: number; clientY: number; buttons: number; alt: boolean; ctrl: boolean };
+
 /** O que o mover precisa do aperto para grudar: os alvos sem a seleção, o ponto da seleção que gruda e a caixa dela (moveSnapSource). */
 interface MoveSetup {
   others: SnapTargets;
@@ -548,7 +559,7 @@ interface MoveSetup {
 
 type Drag =
   // Gradient Transform: uma alça apertada. Tudo recalculado a partir do conteúdo, da seleção e do alvo do aperto; `recorded`: o passo "Fill Transform" já foi gravado.
-  | { mode: 'gradient'; layer: number; handle: GradientHandle; start: Point; target: GradientTarget; content: FrameContent; sel: FrameSelection | null; recorded: boolean }
+  | { mode: 'gradient'; layer: number; handle: GradientHandle | BitmapHandle; start: Point; target: GradientTarget; content: FrameContent; sel: FrameSelection | null; recorded: boolean }
   // Line, Rectangle e Oval: `start` já é o ponto grudado; `snap` null = ímã desligado. `ring`: o círculo de snap, só depois do 1º movimento.
   // Rectangle: `alt` = a partir do centro; `radiusDelta` = o que as setas somaram aos raios no arraste (o Properties só o recebe ao soltar).
   | { mode: 'draw'; start: Point; end: Point; shift: boolean; alt: boolean; radiusDelta: number; snap: DrawSnap | null; ring: Snapped | null }
@@ -598,8 +609,8 @@ const DRAG_THRESHOLD_PX = 2;
 // e o frasco de tinta. (x, y) é a ponta ativa.
 const svgCursor = (extra: string) =>
   cursorFromSvg(`<path d='M1 1 L1 15 L4.5 11.5 L7 17 L9 16 L6.5 10.5 L11 10.5 Z' fill='black' stroke='white'/>${extra}`, 1, 1);
-// Os cursores da Gradient Transform (desenhos próprios): a alça sob o mouse; a da largura gira com o eixo.
-const gradientCursor = (hover: GradientHover, axis: Point): string => {
+// Os cursores da Gradient Transform (desenhos próprios): a alça sob o mouse; as de largura, altura e inclinação giram com os eixos (`axis` é o u; `axisV` o v do bitmap).
+const gradientCursor = (hover: GradientHover, axis: Point, axisV: Point = [-axis[1], axis[0]]): string => {
   const ink = "fill='none' stroke='black' stroke-width='1.4'";
   const halo = "fill='none' stroke='white' stroke-width='3'";
   const both = (d: string) => `<path d='${d}' ${halo}/><path d='${d}' ${ink}/>`;
@@ -609,6 +620,18 @@ const gradientCursor = (hover: GradientHover, axis: Point): string => {
     case 'width': {
       const deg = (Math.atan2(axis[1], axis[0]) * 180) / Math.PI;
       return cursorFromSvg(`<g transform='rotate(${deg.toFixed(1)} 12 12)'>${both('M3 12 L21 12 M6 9 L3 12 L6 15 M18 9 L21 12 L18 15 M12 8 L12 16')}</g>`, 12, 12);
+    }
+    case 'height': {
+      // A seta da altura anda no eixo v do ladrilho: o desenho da largura girado até ele.
+      const deg = (Math.atan2(axisV[1], axisV[0]) * 180) / Math.PI;
+      return cursorFromSvg(`<g transform='rotate(${deg.toFixed(1)} 12 12)'>${both('M3 12 L21 12 M6 9 L3 12 L6 15 M18 9 L21 12 L18 15 M12 8 L12 16')}</g>`, 12, 12);
+    }
+    case 'skewH':
+    case 'skewV': {
+      // As duas setas inclinadas correm ao longo da borda (u na de cima, v na da direita) e cada ponta se afasta da outra.
+      const dir = hover === 'skewH' ? axis : axisV;
+      const deg = (Math.atan2(dir[1], dir[0]) * 180) / Math.PI;
+      return cursorFromSvg(`<g transform='rotate(${deg.toFixed(1)} 12 12)'>${both('M3 9 L21 9 M6 6 L3 9 L6 12 M18 15 L21 15 M3 15 L21 15 M18 12 L21 15 L18 18')}</g>`, 12, 12);
     }
     case 'rotate':
       return cursorFromSvg(both('M6 14 A7 7 0 1 1 18 14 M15 15 L18 14 L19 11'), 12, 12);
@@ -694,8 +717,7 @@ const CURSOR_TEXT_CREATE = cursorFromSvg(
 );
 const CURSOR_PIVOT = svgCursor(`<circle cx='17' cy='18' r='3.5' fill='white' stroke='black'/>`);
 const angleDegrees = (from: Point, to: Point) => (Math.atan2(to[1] - from[1], to[0] - from[0]) * 180) / Math.PI;
-const midpoint = (p: Point, q: Point): Point => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
-/** Cursor da zona sob o mouse; as setas seguem a direção da caixa (que pode estar girada ou inclinada). */
+/** Cursor da zona sob o mouse. A seta de escala tem quatro direções e vem do core (`handleArrow`); a de inclinar segue o lado da caixa. */
 function zoneCursor(zone: TransformZone, view: TransformView): string {
   if (zone.kind === 'move') return CURSOR_MOVE;
   // No Distort (e com o Ctrl) as oito alças mostram a seta vazada (desenho próprio, o da Subselection).
@@ -704,12 +726,12 @@ function zoneCursor(zone: TransformZone, view: TransformView): string {
   if (zone.kind === 'envelope') return CURSOR_SUB;
   if (zone.kind === 'pivot') return CURSOR_PIVOT;
   if (zone.kind === 'rotate') return cursorFromSvg(ROTATE_ARROW, 12, 12);
-  const [tl, tr, br, bl] = view.box;
   if (zone.kind === 'skew') {
+    const [tl, tr, , bl] = view.box;
     const along = zone.side === 't' || zone.side === 'b' ? angleDegrees(tl, tr) : angleDegrees(tl, bl);
     return rotatedCursor(SKEW_BOTH, along);
   }
-  return rotatedCursor(ARROW_BOTH, Math.round(angleDegrees(midpoint(tl, br), handlePoints(view)[zone.handle]) / 45) * 45);
+  return rotatedCursor(ARROW_BOTH, handleArrow(view.box, zone.handle));
 }
 // Lasso: a laçada com a corda; o ponto ativo é a ponta da corda (embaixo à esquerda). Com o Polygon Mode ligado, leva uma marca de polígono.
 const LASSO_LOOP =
@@ -881,7 +903,7 @@ export function StageArea(props: Props) {
   selectionNow.current = selection;
   // O ponto do último clique da Gradient Transform que achou um alvo (escolhe a pintura dentro de um Drawing Object e acha o grupo comum, que não
   // tem seleção). Estado de interface: some ao trocar de ferramenta, de quadro e num clique sem alvo; fora do Desfazer e do arquivo.
-  const [gradientAt, setGradientAt] = useState<{ layer: number; frame: number; at: Point } | null>(null);
+  const [gradientAt, setGradientAt] = useState<{ layer: number; frame: number; at: Point; tile?: BitmapTile } | null>(null);
   useEffect(() => setGradientAt(null), [activeTool, currentFrame]);
   // Lasso: o laço em andamento (o polígono sobrevive a soltar o botão) e o arraste da seleção. Os dois também ficam
   // em refs, que os eventos seguintes leem sem esperar o React redesenhar.
@@ -900,8 +922,35 @@ export function StageArea(props: Props) {
   /** Quanto o Snap to Objects levou o aperto da Pen: o arraste de alças e o soltar andam o mesmo, para um clique sem mover não virar arraste. */
   const penShift = useRef<Point>([0, 0]);
   const [penHover, setPenHover] = useState<{ p: Point; shift: boolean } | null>(null);
-  /** O último ponto do mouse sobre o palco: um Alt apertado ou solto sem mexer o mouse refaz o cursor ali. */
-  const mouseRef = useRef<Point | null>(null);
+  /**
+   * O último ponto do mouse na janela, com os botões e o Alt e o Ctrl de então: trocar de ferramenta, a barra de espaço e o Alt ou o Ctrl apertados ou
+   * soltos sem o mouse andar refazem o cursor ali (`refreshCursor`). Vem da janela, e não do canvas: o mouse pode ter parado sobre o palco vindo
+   * por cima de um menu, que recebeu os movimentos.
+   */
+  const pointerRef = useRef<PointerNow | null>(null);
+  useEffect(() => {
+    const note = (e: globalThis.PointerEvent) => {
+      pointerRef.current = { clientX: e.clientX, clientY: e.clientY, buttons: e.buttons, alt: e.altKey, ctrl: e.ctrlKey };
+    };
+    // O aperto entra porque o clique sem movimento antes (o roteiro e2e, um toque) também deixa o mouse parado num ponto.
+    const noteKey = (e: KeyboardEvent) => {
+      const at = pointerRef.current;
+      if (at) pointerRef.current = { ...at, alt: e.altKey, ctrl: e.ctrlKey };
+    };
+    const options = { capture: true, passive: true };
+    window.addEventListener('pointermove', note, options);
+    window.addEventListener('pointerdown', note, options);
+    window.addEventListener('pointerup', note, options);
+    window.addEventListener('keydown', noteKey, options);
+    window.addEventListener('keyup', noteKey, options);
+    return () => {
+      window.removeEventListener('pointermove', note, options);
+      window.removeEventListener('pointerdown', note, options);
+      window.removeEventListener('pointerup', note, options);
+      window.removeEventListener('keydown', noteKey, options);
+      window.removeEventListener('keyup', noteKey, options);
+    };
+  }, []);
   const lassoOverlayRef = useRef<HTMLCanvasElement>(null);
   const lassoInvertedRef = useRef<HTMLCanvasElement>(null);
   /** Os menus da barra de edição: Edit Scene (a cena) e Edit Symbols (os símbolos, com a marca no editado). */
@@ -922,6 +971,8 @@ export function StageArea(props: Props) {
   const scale = screenScale(zoom, unitScale);
   const width = doc.width * scale;
   const height = doc.height * scale;
+  // A transição de entrar e sair da edição no lugar: o retrato do palco de origem e o retângulo pontilhado por cima; acaba se o zoom, a rolagem, o tamanho da vista ou o centerKey mudam.
+  const transition = useEditTransition({ paint: paintRef, pasteboard: pasteboardRef, stage: canvasRef, scale, viewKey: `${scale}:${scrollTick}:${outer.w}x${outer.h}:${props.centerKey ?? ''}` });
   // Edit > Preferences > Drawing: o Click accuracy dá a tolerância do clique e o alcance da Subselection; o Connect lines e o Click accuracy dão as
   // distâncias do snap (as de fábrica do original com as listas em Normal). A regra de cada lista é de core.
   const clickPx = clickTolerancePx(props.prefs.drawing.clickAccuracy);
@@ -1038,6 +1089,11 @@ export function StageArea(props: Props) {
     const effectStart = performance.now();
     // Este desenho é o do palco: a caixa pontilhada do Dynamic e do Input aparece (só autoria).
     const endTextAuthoring = beginTextAuthoring();
+    // E os bitmaps sem suavização saem pela regra do original no palco (a escala dele, não a do canvas).
+    const endSampling = beginStageSampling();
+    // A tela atual de um documento de telas tem outra conta de posição (as translações das telas, a escala exata e o buffer do filtro no pixel inteiro); a edição no lugar fica na do palco comum.
+    const screenChain = props.screen && !editing ? props.screen.sampling : null;
+    const endScreenSampling = beginScreenSampling(screenChain);
     // Só o desenho do palco pula o que está inteiro fora da tela do contexto.
     const endCull = beginStageCull();
     // A camada mascarada é desenhada numa tela à parte (paintLayers): `ctx` é o contexto em que drawLayer e highlightElement desenham agora.
@@ -1212,6 +1268,12 @@ export function StageArea(props: Props) {
     let composited = 0;
     let moveRec: StillBuild | null = null;
     let planLayers: ReadonlySet<number> = new Set();
+    // Texto no que se desenha depois do que anda (ou no fundo de cima da edição no lugar): o texto mistura canal a canal com o que está embaixo, o que uma imagem transparente
+    // não guarda (sairia uma caixa branca). Cada imagem parada de cima (a partir da 1) é desenhada então em par, sobre branco e sobre preto, e composta pela conta exata.
+    const pairsWanted =
+      decision === 'build' && (textAbove(frameNow.doc, plan!) || (editing !== null && [...editing.backdrop.above, ...editing.outer.above].some((c) => drawsText(c.elements, doc.library ?? []))));
+    /** A construção em curso desenha as imagens paradas em par. */
+    let pairing = false;
     const stillPlanNow = (): StillPlan => plan!;
     /** Troca a imagem em que se desenha: o estado do contexto (que os desenhos seguintes herdam) vai junto. */
     const switchTo = (next: CanvasRenderingContext2D) => {
@@ -1222,6 +1284,12 @@ export function StageArea(props: Props) {
     };
     const pieceKey = (p: StillPiece) => `${p.kind}:${p.layer}:${p.at}:${p.index ?? ''}`;
     const peekImage = (k: number): HTMLCanvasElement => peekStillCanvas(`still${k}` as StillRole)!;
+    const peekBlack = (k: number): HTMLCanvasElement => peekStillCanvas(`black${k}` as StillRole)!;
+    /** Compõe no visível a imagem parada `k` (a partir da 1): a transparente, ou o par (multiplicador e preto) com `pair`. */
+    const composeStill = (k: number, pair: boolean) => {
+      if (pair) compositePair(canvasCtx, peekImage(k), peekBlack(k));
+      else compositeCanvas(canvasCtx, peekImage(k));
+    };
     /** Vai desenhar algo parado: se o último pedaço andou, abre a imagem parada seguinte (passou do máximo: segue direto no visível e a construção cai). */
     const enterStatic = () => {
       if (mode !== 'build' || abandoned || !runs.moving) return;
@@ -1231,19 +1299,32 @@ export function StageArea(props: Props) {
         return;
       }
       runs = next;
-      const c = stillCanvas(`still${runs.images - 1}` as StillRole, cw, ch).getContext('2d')!;
-      openPile(c);
-      switchTo(c);
+      const k = runs.images - 1;
+      const c = stillCanvas(`still${k}` as StillRole, cw, ch).getContext('2d')!;
+      if (pairing) {
+        // O par: a mesma pilha desenhada na imagem sobre branco (c) e na sobre preto, de uma vez.
+        const black = stillCanvas(`black${k}` as StillRole, cw, ch).getContext('2d')!;
+        openPair(c, black);
+        openPile(c);
+        openPile(black);
+        switchTo(teeContext(c, black));
+      } else {
+        openPile(c);
+        switchTo(c);
+      }
+    };
+    /** Fecha a imagem parada `k` que ficou aberta (a construção chegou a um pedaço que anda ou ao fim) e a compõe no visível. */
+    const closeStatic = (k: number) => {
+      switchTo(canvasCtx);
+      if (pairing) closePair(peekImage(k).getContext('2d')!, peekBlack(k));
+      composeStill(k, pairing);
     };
     /** Vai desenhar um pedaço que anda: a imagem parada em aberto entra no visível (a de antes de todos é cópia do que já foi desenhado). */
     const enterMoving = (key: string) => {
       if (mode !== 'build' || abandoned) return;
       if (!runs.moving) {
         if (runs.mRun < 0) copyCanvas(stillCanvas('still0', cw, ch).getContext('2d')!, paint);
-        else {
-          switchTo(canvasCtx);
-          compositeCanvas(canvasCtx, peekImage(runs.images - 1));
-        }
+        else closeStatic(runs.images - 1);
         runs = stepRuns(runs, true);
         stateAt.set(runs.images - 1, captureCtxState(canvasCtx));
       }
@@ -1254,7 +1335,7 @@ export function StageArea(props: Props) {
       if (composited >= need) return;
       while (composited < need) {
         composited++;
-        compositeCanvas(canvasCtx, peekImage(composited));
+        composeStill(composited, moveRec!.pairs);
       }
       const state = moveRec!.stateAt.get(need);
       if (state) applyCtxState(canvasCtx, state);
@@ -1433,14 +1514,19 @@ export function StageArea(props: Props) {
           const base = drag.gesture.base;
           piece('ghost', () => drawGhost(ctx, floatingAtOffset(base), pixel, GHOST_ALPHA));
         }
-        const drawFloating = () => {
-          if (wholeStrokes) {
-            drawFills(ctx, floating);
-            drawStrokes(ctx, sel.lifted.original, pixel);
-          } else drawShape(ctx, floating, pixel);
-          // Com a Subselection a seleção da Selection fica guardada, sem destaque.
-          if (!hideEdges && !PLAIN_SELECTION_TOOLS.has(activeTool)) drawSelectionHighlight(ctx, floating, pixel, wholeStrokes ? { shape: sel.lifted.original, edges: sel.lifted.parts.strokes } : undefined);
-        };
+        // Com a Subselection a seleção da Selection fica guardada, sem destaque.
+        const highlight = !hideEdges && !PLAIN_SELECTION_TOOLS.has(activeTool);
+        // Os pontos do preenchimento entram antes dos traços (como no original), o traço fica por cima, inteiro.
+        const drawFloating = () =>
+          drawSelectedShape(
+            ctx,
+            selectedPaintSteps(
+              wholeStrokes
+                ? { fills: floating, strokes: sel.lifted.original, picked: sel.lifted.parts.strokes, highlight }
+                : { fills: floating, strokes: floating, highlight },
+            ),
+            pixel,
+          );
         // A cópia de um Paste ou Duplicate é um pedaço à parte desenhado por cima de tudo da camada, até dos grupos, até ser solta.
         if (sel.lifted.pasted) afterElements.push(() => piece('pasted', drawFloating));
         else piece('lifted', drawFloating);
@@ -1448,10 +1534,7 @@ export function StageArea(props: Props) {
         // Alt ou Ctrl apertado no arraste: o original continua desenhado e selecionado, e a cópia aparece por cima, também selecionada.
         if (copying?.shape) {
           const copied = copying.shape;
-          piece('copyShape', () => {
-            drawShape(ctx, copied, pixel);
-            if (!hideEdges && !PLAIN_SELECTION_TOOLS.has(activeTool)) drawSelectionHighlight(ctx, copied, pixel);
-          });
+          piece('copyShape', () => drawSelectedShape(ctx, selectedPaintSteps({ fills: copied, strokes: copied, highlight }), pixel));
         }
       } else {
         piece('shape', () => drawShape(ctx, key.shape, pixel));
@@ -1506,9 +1589,13 @@ export function StageArea(props: Props) {
     /** O documento desenhado pelo modo de agora. Os pedaços que andam e os que ficam passam por `gate`. */
     const paintDocument = () => {
       if (gate.statics) {
-        if (!props.pasteboard) {
+        const rootStyle = getComputedStyle(document.documentElement);
+        if (props.pasteboard) {
+          // O cinza em volta do palco é pixel da tela, não o fundo do CSS atrás dela: o texto mistura canal a canal com o que está embaixo, e sobre alfa 0 sairia uma caixa branca.
+          ctx.fillStyle = uiColor('--pasteboard', rootStyle);
+          ctx.fillRect(0, 0, env.canvas.width, env.canvas.height);
+        } else {
           // Pasteboard desligado: cinza em toda a vista e uma linha preta de 1 px em volta do palco.
-          const rootStyle = getComputedStyle(document.documentElement);
           ctx.fillStyle = uiColor('--pasteboard-off', rootStyle);
           ctx.fillRect(0, 0, env.canvas.width, env.canvas.height);
           ctx.fillStyle = uiColor('--pasteboard-off-edge', rootStyle);
@@ -1531,7 +1618,8 @@ export function StageArea(props: Props) {
         }
         drawGrid();
         // As telas em volta da atual (as mães; no formulário, as outras visíveis), esmaecidas, antes do resto da cena.
-        if (screenBackdrop && !editing?.isolated) faded(screenBackdrop.below);
+        // O fundo esmaecido das outras telas é desenhado sem a translação da tela atual: fica na conta do palco comum.
+        if (screenBackdrop && !editing?.isolated) withScreenSampling(null, () => faded(screenBackdrop.below));
         if (editing) faded(editing.outer.below);
         ctx.save();
         ctx.translate(offset[0], offset[1]);
@@ -1604,7 +1692,7 @@ export function StageArea(props: Props) {
       }
       if (screenBackdrop && screenBackdrop.above.length > 0 && !editing?.isolated) {
         ctx.translate(-offset[0], -offset[1]);
-        faded(screenBackdrop.above);
+        withScreenSampling(null, () => faded(screenBackdrop.above));
         ctx.translate(offset[0], offset[1]);
       }
       // A grade por cima dos objetos (Show over objects), embaixo das guias.
@@ -1642,7 +1730,10 @@ export function StageArea(props: Props) {
       // As alças do gradiente do alvo (a seleção ou o grupo clicado), por cima das camadas.
       if (activeTool === 'gradientTransform') {
         const now = gradientNow();
-        if (now) drawGradientHandles(ctx, gradientHandles(now.target), pixel);
+        if (now) {
+          if (isBitmapTarget(now.target)) drawBitmapHandles(ctx, bitmapTargetHandles(now.target), pixel);
+          else drawGradientHandles(ctx, gradientHandles(now.target), pixel);
+        }
       }
       // Caminhos e pontos mostrados (Subselection e grupo da Pen) por cima de tudo, na cor de contorno da camada.
       if (SHOWS_PATHS_TOOLS.has(activeTool) && subselection && subselection.frame === currentFrame) {
@@ -1741,6 +1832,7 @@ export function StageArea(props: Props) {
     } else {
       const run = (m: 'full' | 'build' | 'move') => {
         mode = m;
+        pairing = m === 'build' && pairsWanted;
         cur = canvasCtx;
         ctx = canvasCtx;
         runs = RUNS_START;
@@ -1761,11 +1853,9 @@ export function StageArea(props: Props) {
           if (moveRec!.endStatic) applyCtxState(canvasCtx, moveRec!.endState);
         } else if (m === 'build' && !abandoned && runs.mRun >= 0) {
           // A última corrida parada ainda não entrou no visível.
-          if (!runs.moving) {
-            switchTo(canvasCtx);
-            compositeCanvas(canvasCtx, peekImage(runs.images - 1));
-          }
-          out.record = { plan: plan!, base: frameNow, images: runs.images, order, stateAt, endState: captureCtxState(canvasCtx), endStatic: !runs.moving };
+          if (!runs.moving) closeStatic(runs.images - 1);
+          // `pairs` só vale se alguma imagem parada ficou em par (a partir da 1): só elas existem em par.
+          out.record = { plan: plan!, base: frameNow, images: runs.images, order, stateAt, endState: captureCtxState(canvasCtx), endStatic: !runs.moving, pairs: pairing && runs.images > 1 };
         }
         ctx = canvasCtx;
       };
@@ -1786,8 +1876,10 @@ export function StageArea(props: Props) {
       } else {
         countStagePaint('documentDraws');
         if (decision === 'build') {
-          if (out.record) countStagePaint('stillBuilds');
-          else {
+          if (out.record) {
+            countStagePaint('stillBuilds');
+            if (out.record.pairs) countStagePaint('pairBuilds');
+          } else {
             // Passou do máximo de imagens (ou nada andou): o quadro saiu inteiro e a construção cai.
             if (abandoned) countFallback('images');
             decision = 'full';
@@ -1823,6 +1915,8 @@ export function StageArea(props: Props) {
       cur = tctx;
       ctx = tctx;
       const endText = beginTextAuthoring();
+      const endSampling = beginStageSampling();
+      const endScreenWork = beginScreenSampling(screenChain);
       const endCullWork = beginStageCull();
       try {
         paintDocument();
@@ -1832,6 +1926,8 @@ export function StageArea(props: Props) {
         return state;
       } finally {
         endCullWork();
+        endScreenWork();
+        endSampling();
         endText();
         Object.assign(env, saved);
         cur = canvasCtx;
@@ -1853,6 +1949,8 @@ export function StageArea(props: Props) {
       ctx = tctx;
       let stopped = false;
       const endText = beginTextAuthoring();
+      const endSampling = beginStageSampling();
+      const endScreenWork = beginScreenSampling(screenChain);
       const endCullWork = beginStageCull();
       try {
         try {
@@ -1869,6 +1967,8 @@ export function StageArea(props: Props) {
         return state;
       } finally {
         endCullWork();
+        endScreenWork();
+        endSampling();
         endText();
         Object.assign(env, saved);
         mode = 'full';
@@ -1918,6 +2018,8 @@ export function StageArea(props: Props) {
         }
       : null;
     endCull();
+    endScreenSampling();
+    endSampling();
     endTextAuthoring();
     // A imagem de baixo da camada atual existe (o roteiro espera por isto) e o tempo do desenho com documento novo.
     if (!stillOn) dropBelow(belowSlot);
@@ -1996,6 +2098,10 @@ export function StageArea(props: Props) {
     if (had) props.onDragActiveChange(false);
     if (pasteboardRef.current && activeTool !== 'hand') pasteboardRef.current.style.cursor = '';
   }, [activeTool]);
+  // O que o cursor mostra mudou sem o mouse andar: a ferramenta (tecla, Tools, menu; a barra de espaço chega como a Hand) ou o modo da Free Transform, que
+  // troca as zonas. Depois do efeito acima, que limpa o cursor do cinza, para o cursor certo ser o último escrito.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => refreshCursor(), [activeTool, props.freeTransformMode]);
 
   // Trocar de ferramenta no meio de um arraste da Subselection ou da Convert o descarta.
   useEffect(() => {
@@ -2099,7 +2205,7 @@ export function StageArea(props: Props) {
         const copy = activeTool === 'selection' && !drag.multi && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
         continueMove(drag, drag.offset, copy);
         setDragCursor(canvas, copy ? CURSOR_COPY : CURSOR_MOVE);
-      } else if (!drag && mouseRef.current) updateCursor(canvas, mouseRef.current, e.altKey, e.ctrlKey);
+      } else if (!drag) refreshCursor({ alt: e.altKey, ctrl: e.ctrlKey });
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKey);
@@ -2334,6 +2440,7 @@ export function StageArea(props: Props) {
         pendingFrame.current = frame;
         setFrameTick((t) => t + 1);
       },
+      beginTransition: transition.begin,
     };
   }
 
@@ -2801,12 +2908,12 @@ export function StageArea(props: Props) {
       const content = frameContentAt(doc, selection.layer, currentFrame);
       if (!content) return null;
       const at = gradientAt && gradientAt.layer === selection.layer && gradientAt.frame === currentFrame ? gradientAt.at : null;
-      const target = gradientTargetNow(content, frameSelectionOf(selection), at, tolerance);
+      const target = gradientTargetNow(content, frameSelectionOf(selection), at, tolerance, bitmapSizesOf(doc.media ?? []), at ? gradientAt!.tile : undefined);
       return target && { layer: selection.layer, target };
     }
     if (!gradientAt || gradientAt.frame !== currentFrame) return null;
     const content = frameContentAt(doc, gradientAt.layer, currentFrame);
-    const target = content && gradientTargetNow(content, null, gradientAt.at, tolerance);
+    const target = content && gradientTargetNow(content, null, gradientAt.at, tolerance, bitmapSizesOf(doc.media ?? []), gradientAt.tile);
     return target ? { layer: gradientAt.layer, target } : null;
   };
 
@@ -2814,7 +2921,7 @@ export function StageArea(props: Props) {
   const startGradientDrag = (p: Point) => {
     const now = gradientNow();
     if (now) {
-      const handle = gradientHandleAt(gradientHandles(now.target), p, 1 / scale);
+      const handle = targetHandleAt(now.target, p, 1 / scale);
       const content = handle && frameContentAt(doc, now.layer, currentFrame);
       if (handle && content) {
         setDrag({ mode: 'gradient', layer: now.layer, handle, start: p, target: now.target, content, sel: selection ? frameSelectionOf(selection) : null, recorded: false });
@@ -2824,10 +2931,11 @@ export function StageArea(props: Props) {
     const committed = selection ? props.onCommitSelection() : doc;
     for (const { i } of selectableLayers(committed)) {
       const content = frameContentAt(committed, i, currentFrame)!;
-      const pick = gradientPickAt(content, p, tolerance);
+      const pick = gradientPickAt(content, p, tolerance, bitmapSizesOf(committed.media ?? []));
       if (!pick.hit) continue;
       props.onSelectionChange(pick.selection && placeFrameSelection({ layer: i, frame: currentFrame }, pick.selection));
-      setGradientAt(pick.target ? { layer: i, frame: currentFrame, at: p } : null);
+      // O preenchimento de bitmap guarda o ladrilho do clique: as alças ficam nele até a seleção sair, mesmo depois de a matriz mudar.
+      setGradientAt(pick.target ? { layer: i, frame: currentFrame, at: p, ...(pick.target.tile ? { tile: pick.target.tile } : {}) } : null);
       if (pick.selection || pick.target) props.onSelectLayer(i);
       return;
     }
@@ -2842,7 +2950,7 @@ export function StageArea(props: Props) {
       props.onCheckpoint('gradientTransform.drag');
       setDrag({ ...d, recorded: true });
     }
-    const edit = applyGradientEdit(d.content, d.sel, d.target, dragGradientHandle(d.target, d.handle, p));
+    const edit = applyHandleDrag(d.content, d.sel, d.target, d.handle, p);
     if (edit.content !== d.content) props.onContentChange(d.layer, currentFrame, edit.content);
     if (selection && edit.selection && edit.selection !== d.sel) props.onSelectionChange(placeFrameSelection(selection, edit.selection));
   };
@@ -3417,7 +3525,8 @@ export function StageArea(props: Props) {
       const now = gradientNow();
       const content = now && frameContentAt(doc, now.layer, currentFrame);
       const hover = now && content ? gradientHoverAt(content, now.target, p, 1 / scale, tolerance) : null;
-      canvas.style.cursor = gradientCursor(hover, now ? gradientHandles(now.target).axis : [1, 0]);
+      const axes = now ? targetAxes(now.target) : null;
+      canvas.style.cursor = gradientCursor(hover, axes ? axes.u : [1, 0], axes?.v);
       return;
     }
     if (activeTool === 'freeTransform') {
@@ -3464,6 +3573,39 @@ export function StageArea(props: Props) {
       break;
     }
     canvas.style.cursor = cursor;
+  };
+
+  /**
+   * O cursor do cinza sem botão no ponto de cliente `at`: o que o mover sem botão põe ali. A Hand fica com o estilo da vista (`grab`, pelo React); a Lasso e
+   * a Pen, com o cursor delas, sem andar o gesto; as que agem no cinza como no palco, dentro da vista, com o `updateCursor`; o resto, sem cursor.
+   */
+  const grayHoverCursor = (pb: HTMLElement, at: { clientX: number; clientY: number }, alt: boolean, ctrl: boolean): void => {
+    if (activeTool === 'hand') return;
+    if (activeTool === 'lasso') pb.style.cursor = lassoCursor(toStage(at));
+    else if (activeTool === 'pen') pb.style.cursor = penCursor(toStage(at));
+    else if (grayPress(activeTool, pasteboardInput) === 'stage' && inView(at)) updateCursor(pb, toStage(at), alt, ctrl);
+    else pb.style.cursor = '';
+  };
+
+  /**
+   * Refaz o cursor da vista no último ponto do mouse sem ele andar: o que o mover poria ali agora. Nada com o mouse fora da vista (o elemento sob o ponto não é
+   * o canvas nem o cinza), com um botão apertado ou um gesto em curso (o arraste, o marcador de shape hint, o laço, o aperto da Pen). Sem `mods`, o Alt e o
+   * Ctrl são os do último evento do mouse.
+   */
+  const refreshCursor = (mods?: { alt: boolean; ctrl: boolean }): void => {
+    const at = pointerRef.current;
+    const canvas = canvasRef.current;
+    const pb = pasteboardRef.current;
+    if (!at || !canvas || !pb) return;
+    if (at.buttons !== 0 || drag || hintDragRef.current || lassoRef.current || penRef.current?.path.press) return;
+    const { alt, ctrl } = mods ?? at;
+    const el = document.elementFromPoint(at.clientX, at.clientY);
+    if (el === canvas) {
+      // O ponto do palco de agora: a rolagem e o zoom podem ter mudado depois do último movimento.
+      const p = toStage(at);
+      if (esbActive && simpleButtonAt(doc, currentFrame, p)) canvas.style.cursor = 'pointer';
+      else updateCursor(canvas, p, alt, ctrl);
+    } else if (el === pb) grayHoverCursor(pb, at, alt, ctrl);
   };
 
   /** O aperto no palco, ou no cinza que age como ele: `e.currentTarget` é o canvas ou o `.pasteboard`; a captura vai sempre para o canvas. */
@@ -3633,7 +3775,7 @@ export function StageArea(props: Props) {
       return;
     }
     // Nada achado: dentro da edição, o duplo clique no vazio ou no esmaecido sai (só com a Selection).
-    if (activeTool === 'selection' && editing) props.onExitTo(editing.trail.length - 1);
+    if (activeTool === 'selection' && editing) props.onExitTo(editing.trail.length - 1, 'emptyDoubleClick');
   };
 
   const crumbs = props.screen?.crumbs ?? [];
@@ -3642,26 +3784,26 @@ export function StageArea(props: Props) {
       <DocumentTabs {...props.tabs} />
       {props.editBar !== false && (
       <div className="edit-bar" data-layout="editbar">
-        <button className="icon-button" data-layout="editbar.back" title="Back" disabled={!editing && !(crumbs.length > 1)} onClick={() => (editing ? props.onExitTo(editing.trail.length - 1) : crumbs.length > 1 && props.onPickScreen?.(crumbs[crumbs.length - 2]!.id))}>{Icon.back}</button>
+        <button className="icon-button icon-colored" data-layout="editbar.back" title="Back" disabled={!editing && !(crumbs.length > 1)} onClick={() => (editing ? props.onExitTo(editing.trail.length - 1, 'back') : crumbs.length > 1 && props.onPickScreen?.(crumbs[crumbs.length - 2]!.id))}>{Icon.back}</button>
         {/* Scene 1 e um item por nível (Group, Group...): clicar num deles volta até ele; o último é o nível atual e não faz nada. */}
         {/* num documento de telas a barra mostra o caminho da raiz até a tela atual (com o ícone de tela), no lugar do nome da cena. */}
-        {crumbs.length === 0 && <span className="scene-icon" data-layout="editbar.sceneIcon">{Icon.scene}</span>}
-        {crumbs.length === 0 && <span className={`scene-label${editing ? ' crumb' : ''}`} data-layout="editbar.scene" data-level={0} onClick={() => editing && props.onExitTo(0)}>{props.sceneName ?? scene.name}</span>}
+        {crumbs.length === 0 && <span className="scene-icon icon-colored" data-layout="editbar.sceneIcon">{Icon.scene}</span>}
+        {crumbs.length === 0 && <span className={`scene-label${editing ? ' crumb' : ''}`} data-layout="editbar.scene" data-level={0} onClick={() => editing && props.onExitTo(0, 'editBar')}>{props.sceneName ?? scene.name}</span>}
         {crumbs.map((c, k) => (
-          <span key={c.id} className="scene-label crumb screen-crumb" data-screen={c.id} onClick={() => (k === crumbs.length - 1 ? editing && props.onExitTo(0) : props.onPickScreen?.(c.id))}>
+          <span key={c.id} className="scene-label crumb screen-crumb" data-screen={c.id} onClick={() => (k === crumbs.length - 1 ? editing && props.onExitTo(0, 'editBar') : props.onPickScreen?.(c.id))}>
             {Icon.screen}
             {c.name}
           </span>
         ))}
         {editing?.trail.map(({ kind, label }, k) => (
-          <span key={k} className="scene-label crumb" data-level={k + 1} onClick={() => k + 1 < editing.trail.length && props.onExitTo(k + 1)}>
+          <span key={k} className="scene-label crumb" data-level={k + 1} onClick={() => k + 1 < editing.trail.length && props.onExitTo(k + 1, 'editBar')}>
             {kind === 'drawingObject' ? Icon.drawingObject : kind === 'group' ? Icon.group : SYMBOL_ICONS[kind]}
             {label}
           </span>
         ))}
         <div className="edit-bar-spacer" />
         <div className="edit-bar-menu-anchor">
-          <button className="icon-button edit-bar-menu-button" data-layout="editbar.editScene" title="Edit Scene" onClick={() => setBarMenu(barMenu === 'scene' ? null : 'scene')}>{Icon.editScene}</button>
+          <button className="icon-button icon-colored edit-bar-menu-button" data-layout="editbar.editScene" title="Edit Scene" onClick={() => setBarMenu(barMenu === 'scene' ? null : 'scene')}>{Icon.editScene}</button>
           {barMenu === 'scene' && (
             <div className="edit-bar-menu" role="menu">
               {(props.scenes ?? [{ name: scene.name, checked: !editing }]).map((entry, i) => (
@@ -3683,7 +3825,7 @@ export function StageArea(props: Props) {
           )}
         </div>
         <div className="edit-bar-menu-anchor">
-          <button className="icon-button edit-bar-menu-button" data-layout="editbar.editSymbols" title="Edit Symbols" onClick={() => setBarMenu(barMenu === 'symbols' ? null : 'symbols')}>{Icon.editSymbols}</button>
+          <button className="icon-button icon-colored edit-bar-menu-button" data-layout="editbar.editSymbols" title="Edit Symbols" onClick={() => setBarMenu(barMenu === 'symbols' ? null : 'symbols')}>{Icon.editSymbols}</button>
           {barMenu === 'symbols' && (
             <div className="edit-bar-menu" role="menu">
               {(props.symbolsMenu ?? []).length === 0 && <div className="edit-bar-menu-empty">No symbols</div>}
@@ -3800,6 +3942,11 @@ export function StageArea(props: Props) {
           if (!pressEndsNudge(activeTool)) return;
           props.onStagePress({ shift: e.shiftKey });
         }}
+        // Pasteboard desligado com uma edição de texto aberta: o aperto no cinza não faz nada, e o campo segue recebendo o que se digita (como o original).
+        // Sem isto o aperto tira o foco da caixa escondida e, como nada muda de estado (não há renderização que o devolva), o que vem depois se perde.
+        onMouseDown={(e) => {
+          if (textSession && e.button === 0 && e.target === e.currentTarget && !grayReceivesMouse(pasteboardInput) && inView(e)) e.preventDefault();
+        }}
         // O menu abre ao soltar o botão direito (stageMenuRelease); o do sistema nunca abre sobre a vista.
         onContextMenu={(e) => e.preventDefault()}
         onDoubleClickCapture={(e) => {
@@ -3838,11 +3985,7 @@ export function StageArea(props: Props) {
           if (hintDragRef.current) return hintMoved(e);
           // Sem botão no cinza, o cursor da ferramenta como no palco; com o Pasteboard desligado, a seta padrão. Com botão o evento vem do canvas capturado.
           if (e.buttons === 0 && e.target === e.currentTarget && activeTool !== 'hand' && activeTool !== 'lasso' && activeTool !== 'pen') {
-            if (grayPress(activeTool, pasteboardInput) === 'stage' && inView(e)) {
-              const p = toStage(e);
-              mouseRef.current = p;
-              updateCursor(e.currentTarget, p, e.altKey, e.ctrlKey);
-            } else e.currentTarget.style.cursor = '';
+            grayHoverCursor(e.currentTarget, e, e.altKey, e.ctrlKey);
             return;
           }
           if (activeTool === 'lasso') return lassoMoved(e, toStage(e));
@@ -3884,7 +4027,7 @@ export function StageArea(props: Props) {
           if (e.target !== e.currentTarget) return;
           if (grayPress(activeTool, pasteboardInput) === 'stage' && inView(e)) return stageDoubleClick(e);
           // Sem ele (Pasteboard desligado) a saída da edição segue como era (escolha do Flush).
-          if (activeTool === 'selection' && editing) props.onExitTo(editing.trail.length - 1);
+          if (activeTool === 'selection' && editing) props.onExitTo(editing.trail.length - 1, 'emptyDoubleClick');
         }}
         // O desenho sai numa tela do tamanho da vista: a rolagem o refaz.
         onScroll={() => setScrollTick((t) => t + 1)}
@@ -3901,7 +4044,6 @@ export function StageArea(props: Props) {
           onPointerDown={stagePointerDown}
           onPointerMove={(e) => {
             const p = toStage(e);
-            mouseRef.current = p;
             if (!drag && esbActive) {
               // Com o botão apertado, Down dentro da área e Up fora; sem apertar, Over e a mão sobre a área do Hit.
               const target = simpleButtonAt(doc, currentFrame, p);
@@ -3939,7 +4081,8 @@ export function StageArea(props: Props) {
             }
             else if (drag.mode === 'gradient') {
               continueGradient(drag, p);
-              setDragCursor(e.currentTarget, gradientCursor(drag.handle, gradientHandles(drag.target).axis));
+              const axes = targetAxes(drag.target);
+              setDragCursor(e.currentTarget, gradientCursor(drag.handle, axes.u, axes.v));
             }
             else if (drag.mode === 'transform') continueTransform(drag, e, p);
             else if (drag.mode === 'elementTransform') continueElementTransform(drag, e, p);
@@ -4023,6 +4166,7 @@ export function StageArea(props: Props) {
           onDoubleClick={stageDoubleClick}
         />
         <canvas ref={paintRef} className="stage-paint" />
+        <canvas ref={transition.holdRef} className="edit-transition-hold" width={1} height={1} />
         {textSession && (
           <textarea
             ref={sinkRef}
@@ -4047,6 +4191,7 @@ export function StageArea(props: Props) {
         )}
         <canvas ref={lassoOverlayRef} className="lasso-overlay" />
         <canvas ref={lassoInvertedRef} className="lasso-overlay inverted" />
+        <canvas ref={transition.ringRef} className="edit-transition" data-transition="none" width={1} height={1} />
       </div>
       </div>
       </div>

@@ -8,7 +8,7 @@ import { childInsideLayer, filterPadding, renderRaster, type RasterPlan } from '
 import { groupBounds, placedElement, strokePad } from '../core/group';
 import type { RgbaImage } from '../core/png';
 import { context2d, newCanvas, readsFrequently, type ScratchCanvas } from './canvasFactory';
-import { drawElements, drawShape, drawTextAlpha } from './contentDraw';
+import { drawElements, drawShape, drawTextAlpha, samplingKey, withRasterShift } from './contentDraw';
 
 interface Cached {
   readonly key: string;
@@ -45,8 +45,11 @@ function paintContent(element: GroupElement, t: DOMMatrix, x: number, y: number,
     return canvas;
   }
   const g = placedElement(element);
-  drawShape(octx, g.shape, pixel);
-  drawElements(octx, g.elements, pixel, childInsideLayer(element, insideLayer));
+  // A regra de amostragem dos bitmaps conta por pixel da tela de verdade, não da tela à parte (o canto dela muda com a caixa e a margem dos filtros).
+  withRasterShift(x, y, () => {
+    drawShape(octx, g.shape, pixel);
+    drawElements(octx, g.elements, pixel, childInsideLayer(element, insideLayer));
+  });
   return canvas;
 }
 
@@ -80,7 +83,7 @@ export function drawRasterElement(ctx: CanvasRenderingContext2D, element: GroupE
 
   // O valor do destino entra na chave: a tela guardada é de um valor só, e o palco e a exportação não a dividem.
   const frequent = readsFrequently(ctx);
-  const key = `${t.a},${t.b},${t.c},${t.d},${t.e},${t.f}|${x0},${y0},${w},${h}|${insideLayer ? 1 : 0}|${frequent ? 1 : 0}`;
+  const key = `${t.a},${t.b},${t.c},${t.d},${t.e},${t.f}|${x0},${y0},${w},${h}|${insideLayer ? 1 : 0}|${frequent ? 1 : 0}${samplingKey()}`;
   let hit = cache.get(element);
   if (!hit || hit.key !== key) {
     const raw = paintContent(element, t, x0, y0, w, h, pixel, insideLayer);

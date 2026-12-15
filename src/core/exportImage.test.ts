@@ -1,11 +1,22 @@
 import { describe, expect, it } from 'vitest';
+import { EXPORT_SCREEN_CHAIN } from './bitmapSampling';
 import { createDocument, createLayer, drawOnLayer, type Doc, type Layer, type Timeline } from './document';
-import { exportAreaSizes, exportContentBox, exportFrameOf, exportMaskRoles, exportShownLayer, exportPixels, exportPlan, exportSource, exportTimeline, exportTooLarge, frameContentBox, layerFrameContentBox, symbolExportBox, timelineContentBox } from './exportImage';
+import { dxfFilterMargin } from './dxf/dxfFilterMargin';
+import { defaultFilter } from './filters';
+import type { FrameElement } from './document';
+import { TEXT_TOOL_FACTORY, newTextField } from './text/textTool';
+import type { FontEnvironment } from './text/fonts';
+import { fieldBox } from './text/field';
+import { emptyShape } from './shape';
+import { exportAreaSizes, exportContentBox, exportFrameOf, exportMaskRoles, exportShownLayer, exportPixels, exportPlan, exportSource, exportTimeline, exportTooLarge, frameContentBox, IMAGE_CONTENT_BOX, imageFilterBox, layerFrameContentBox, symbolExportBox, timelineContentBox } from './exportImage';
 import { applyDocumentProperties } from './documentProperties';
 import { exportSvg } from './svgExport';
 import { buildSymbolScene } from './symbolScenario';
 import { ovalShape, rectangleShape } from './shape';
 import { FACTORY_GUIDE_SETTINGS, setGuideSettings, setGuides, setRulers } from './guides';
+import { screensDocument } from './screensScenario';
+
+const NO_FONTS: FontEnvironment = { catalog: [], files: new Map(), mapping: [], defaultFont: '_sans' };
 
 const withRect = (box: [number, number, number, number], stroke: { color: string; thickness: number } | null = null): Doc =>
   drawOnLayer(createDocument(), 0, 0, rectangleShape({ left: box[0], top: box[1], right: box[2], bottom: box[3] }, { color: '#3366cc' }, stroke));
@@ -155,6 +166,118 @@ describe('Document Properties nas exportações', () => {
     expect(timelineContentBox(t, [], { skipHidden: true })).toEqual({ minX: 100, minY: 100, maxX: 200, maxY: 200 });
   });
 
+  it('sem opções o campo e o filtro não contam; o DXF soma a margem do filtro e conta o campo; a imagem estica em pixels inteiros', () => {
+    const scene = buildSymbolScene([['rect', [100, 100, 200, 200], '#3366cc', null], ['all'], ['symbol', 'movieClip', 'Mc', 'top left']]);
+    const base = scene.doc;
+    const t0 = base.timelines[0]!;
+    const layer = t0.layers[0]!;
+    const frame = layer.keyframes[0]!;
+    const instance = frame.elements[0]!;
+    expect(instance.instance).toBeDefined();
+    const sombra = defaultFilter('dropShadow');
+    const withFilter = { ...instance, instance: { ...instance.instance!, filters: [sombra] } };
+    const bitmap: FrameElement = { kind: 'group', shape: emptyShape(), elements: [], matrix: { a: 1, b: 0, c: 0, d: 1, tx: 300, ty: 250 }, bitmap: { mediaId: 'm1', width: 40, height: 30 } };
+    const campo = { ...newTextField(TEXT_TOOL_FACTORY, '#000000', NO_FONTS, [400, 20], [480, 60]), matrix: { a: 1, b: 0, c: 0, d: 1, tx: 5, ty: 7 } } as FrameElement;
+    const timeline = (elements: readonly FrameElement[]): Timeline => ({ ...t0, layers: [{ ...layer, keyframes: [{ ...frame, elements: [...elements] }, ...layer.keyframes.slice(1)] }] });
+    const plain = timelineContentBox(timeline([instance]), base.library ?? [])!;
+    // Sem opção: o filtro, o bitmap fora da origem e o campo de texto não mexem na caixa de sempre.
+    const all = timeline([withFilter, bitmap, campo]);
+    const untouched = timelineContentBox(all, base.library ?? [])!;
+    expect(untouched.minX).toBeLessThanOrEqual(plain.minX);
+    expect([untouched.minX, untouched.minY]).toEqual([plain.minX, plain.minY]);
+    expect(untouched.maxX).toBe(340 > plain.maxX ? 340 : plain.maxX);
+    // O DXF estica a caixa da instância pela margem de cada lado (a sombra cai para a direita e para baixo, então os lados não são iguais).
+    const pad = dxfFilterMargin([sombra])!;
+    expect(pad).toEqual({ left: 2, right: 8, top: 2, bottom: 8 });
+    const stretched = timelineContentBox(timeline([withFilter]), base.library ?? [], { filters: 'dxf' })!;
+    expect(stretched).toEqual({ minX: plain.minX - pad.left, minY: plain.minY - pad.top, maxX: plain.maxX + pad.right, maxY: plain.maxY + pad.bottom });
+    expect(timelineContentBox(timeline([withFilter]), base.library ?? [], {})).toEqual(plain);
+    // A imagem põe a margem sobre a caixa em pixels inteiros, com o canto 2 px para dentro: a sombra dá 110 x 110 a partir do canto da instância.
+    expect(timelineContentBox(timeline([withFilter]), base.library ?? [], { filters: 'image' })).toEqual({ minX: plain.minX, minY: plain.minY, maxX: plain.minX + 110, maxY: plain.minY + 110 });
+    // O bitmap entra pela caixa dele sem a posição: de (0, 0) até o tamanho.
+    expect(timelineContentBox(timeline([bitmap]), [], { bitmapAtOrigin: true })).toEqual({ minX: 0, minY: 0, maxX: 40, maxY: 30 });
+    expect(timelineContentBox(timeline([bitmap]), [])).toEqual({ minX: 300, minY: 250, maxX: 340, maxY: 280 });
+    // O campo de texto só conta com texts, levado pela matriz.
+    const fieldOnly = timeline([campo]);
+    expect(timelineContentBox(fieldOnly, [])).toBeNull();
+    const withText = timelineContentBox(fieldOnly, [], { texts: true })!;
+    const raw = fieldBox(campo.text!);
+    expect(withText).toEqual({ minX: raw.minX + 5, minY: raw.minY + 7, maxX: raw.maxX + 5, maxY: raw.maxY + 7 });
+    // As opções do Minimum Image Area contam o campo.
+    expect(timelineContentBox(fieldOnly, [], IMAGE_CONTENT_BOX)).toEqual(withText);
+  });
+
+  it('imageFilterBox: a margem do filtro sobre a caixa em pixels inteiros, com o canto 2 px para dentro', () => {
+    type B = { minX: number; minY: number; maxX: number; maxY: number };
+    const at = (minX: number, minY: number, maxX: number, maxY: number): B => ({ minX, minY, maxX, maxY });
+    // [caixa sem filtro, margem (esq, topo, dir, base), tamanho, canto do elemento depois]
+    const cases: [B, [number, number, number, number], number[], number[]][] = [
+      [at(150, 150, 352, 198.7), [2, 2, 8, 8], [212, 58], [0, 0]],
+      [at(150.5, 150.35, 352.5, 199.05), [2, 2, 8, 8], [212, 59], [0, 0]],
+      [at(150, 150, 352, 198.7), [9, 9, 2, 2], [213, 59], [7, 7]],
+      [at(150, 150, 352, 198.7), [5, 5, 5, 5], [212, 58], [3, 3]],
+      [at(150, 150, 352, 198.7), [7, 7, 7, 7], [216, 62], [5, 5]],
+      [at(150, 150, 350, 200), [2, 2, 8, 8], [210, 60], [0, 0]],
+      [at(150, 150, 350, 200), [5, 5, 5, 5], [210, 60], [3, 3]],
+    ];
+    for (const [box, [left, top, right, bottom], size, corner] of cases) {
+      const out = imageFilterBox(box, { left, top, right, bottom });
+      expect([out.maxX - out.minX, out.maxY - out.minY]).toEqual(size);
+      expect([box.minX - out.minX, box.minY - out.minY]).toEqual(corner);
+    }
+    // O pixel inteiro é o do twip mais perto: 351.9999999 de ponto flutuante não vira 351.
+    const near = imageFilterBox(at(150, 150, 351.9999999, 198.7), { left: 2, top: 2, right: 8, bottom: 8 });
+    expect(near.maxX - near.minX).toBe(212);
+    // O canto não é arredondado e a caixa de entrada não muda.
+    const input = at(150.5, 150.35, 352.5, 199.05);
+    const frozen = { ...input };
+    const out = imageFilterBox(input, { left: 2, top: 2, right: 8, bottom: 8 });
+    expect([out.minX, out.minY]).toEqual([150.5, 150.35]);
+    expect(input).toEqual(frozen);
+  });
+
+  it('o filtro dentro de um símbolo estica pela regra pedida e o memo do símbolo não mistura as regras', () => {
+    const scene = buildSymbolScene([['rect', [100, 100, 200, 200], '#3366cc', null], ['all'], ['symbol', 'movieClip', 'Mc', 'top left']]);
+    const library = scene.doc.library!;
+    const item = library[0]!;
+    const sombra = defaultFilter('dropShadow');
+    const campo = { ...newTextField(TEXT_TOOL_FACTORY, '#000000', NO_FONTS, [0, 0], [100, 40]), matrix: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } } as FrameElement;
+    const filtered = { ...campo, text: { ...campo.text!, filters: [sombra] } } as FrameElement;
+    const layer = item.timeline.layers[0]!;
+    const inner = { ...item, timeline: { ...item.timeline, layers: [{ ...layer, keyframes: [{ ...layer.keyframes[0]!, shape: emptyShape(), elements: [filtered] }, ...layer.keyframes.slice(1)] }] } };
+    const outerFrame = scene.doc.timelines[0]!.layers[0]!.keyframes[0]!;
+    // A instância na origem: a caixa do símbolo cai onde o símbolo a pôs.
+    const instance = { ...outerFrame.elements[0]!, matrix: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } } as FrameElement;
+    const t0 = scene.doc.timelines[0]!;
+    const t: Timeline = { ...t0, layers: [{ ...t0.layers[0]!, keyframes: [{ ...outerFrame, shape: emptyShape(), elements: [instance] }] }] };
+    const lib = [inner];
+    const raw = fieldBox(campo.text!);
+    const dxf = timelineContentBox(t, lib, { texts: true, filters: 'dxf' })!;
+    const image = timelineContentBox(t, lib, { texts: true, filters: 'image' })!;
+    const none = timelineContentBox(t, lib, { texts: true })!;
+    // A mesma Library e as mesmas opções de texto: cada regra devolve a dela, nas duas ordens.
+    expect([none.minX, none.minY, none.maxX, none.maxY]).toEqual([raw.minX, raw.minY, raw.maxX, raw.maxY]);
+    expect([dxf.minX, dxf.minY, dxf.maxX, dxf.maxY]).toEqual([raw.minX - 2, raw.minY - 2, raw.maxX + 8, raw.maxY + 8]);
+    expect(image).toEqual(imageFilterBox(raw, { left: 2, top: 2, right: 8, bottom: 8 }));
+    expect(timelineContentBox(t, lib, { texts: true, filters: 'dxf' })).toEqual(dxf);
+    expect(image).not.toEqual(dxf);
+  });
+
+  it('exportContentBox: um documento só com um campo de texto dá a caixa do campo, não a polegada', () => {
+    const campo = { ...newTextField(TEXT_TOOL_FACTORY, '#000000', NO_FONTS, [40, 30], [200, 70]), matrix: { a: 1, b: 0, c: 0, d: 1, tx: 10, ty: 20 } } as FrameElement;
+    const doc = createDocument();
+    const t0 = doc.timelines[0]!;
+    const layer = t0.layers[0]!;
+    const withField: Doc = { ...doc, timelines: [{ ...t0, layers: [{ ...layer, keyframes: [{ ...layer.keyframes[0]!, elements: [campo] }, ...layer.keyframes.slice(1)] }] }] };
+    const raw = fieldBox(campo.text!);
+    const source = exportSource(withField, null, 0);
+    expect(exportContentBox(source)).toEqual({ minX: raw.minX + 10, minY: raw.minY + 20, maxX: raw.maxX + 10, maxY: raw.maxY + 20 });
+    const sizes = exportAreaSizes(source).minimum;
+    expect(sizes.w).toBeCloseTo(raw.maxX - raw.minX, 9);
+    expect(sizes.h).toBeCloseTo(raw.maxY - raw.minY, 9);
+    expect([sizes.w, sizes.h]).not.toEqual([72, 72]);
+  });
+
   it('frameContentBox: só o quadro, meio traço, camada escondida e Guide entram, pasta não', () => {
     const scene = buildSymbolScene([['rect', [100, 100, 200, 200], '#3366cc', '#000000', 4], ['layer'], ['rect', [400, 300, 500, 380], '#20a040', null], ['hide', 0], ['layer'], ['rect', [10, 10, 60, 60], '#ff9900', null], ['folder', 1]]);
     const t = scene.doc.timelines[0]!;
@@ -234,7 +357,29 @@ describe('exportSource com scene', () => {
   });
 });
 
+describe('exportSource de um documento de telas', () => {
+  it('a fonte da tela atual de um documento de telas leva a regra das telas; a de um símbolo e a de um documento comum não', () => {
+    const doc = screensDocument(1);
+    expect(exportSource(doc, null, 0).screens).toEqual(EXPORT_SCREEN_CHAIN);
+    // Documento comum: a chave nem existe (o toEqual dos testes de antes não muda).
+    expect('screens' in exportSource(createDocument(), null, 0)).toBe(false);
+    // Um símbolo em edição sai nas coordenadas dele, como num documento comum.
+    const sym = buildSymbolScene([['rect', [10, 10, 60, 60], '#ff0000', null], ['selectall'], ['symbol', 'movieClip', '', 'top left'], ['deselect']]).doc;
+    const withScreens = { ...sym, screens: doc.screens };
+    expect('screens' in exportSource(withScreens, sym.library![0]!.id, 0)).toBe(false);
+    expect(exportSource(withScreens, null, 0).screens).toEqual(EXPORT_SCREEN_CHAIN);
+    // Símbolo que não existe cai na cena: a regra das telas vale.
+    expect(exportSource(withScreens, 'nada', 0).screens).toEqual(EXPORT_SCREEN_CHAIN);
+  });
+});
+
 describe('exportFrameOf: o quadro do Export Image sem desenho', () => {
+  it('exportFrameOf leva a marca da fonte', () => {
+    const doc = screensDocument(1);
+    expect(exportFrameOf(exportSource(doc, null, 0)).screens).toEqual(EXPORT_SCREEN_CHAIN);
+    expect('screens' in exportFrameOf(exportSource(createDocument(), null, 0))).toBe(false);
+  });
+
   it('exportFrameOf: o que cada linha pinta, os papéis e o corte de cada máscara usada; pasta, escondida, Guide e máscara travada não pintam', () => {
     const doc = createDocument();
     const red = { color: '#ff0000' };

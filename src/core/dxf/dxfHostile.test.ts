@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { GroupElement } from '../document';
+import { createDocument, type GroupElement } from '../document';
+import { dxfImportedFile, planImport, type ImportState } from '../importMedia';
 import { fakeFont } from '../text/fixtures';
 import { faceKey, type FontEnvironment } from '../text/fonts';
-import { circle, dxfFile, hatch, insert, line, mtext, pair, polyline, spline, style, text, withPaint } from './dxfFixtures';
+import { attdef, attrib, block, circle, dimension, dimstyle, dxfFile, hatch, insert, leader, line, mtext, pair, polyline, solid, spline, style, text, withPaint } from './dxfFixtures';
 import { dxfGroup, dxfTextNotes } from './dxfPlacement';
-import { DXF_COORD_LIMIT, DXF_CROSSING_LIMIT, DXF_ENTITY_LIMIT, DXF_FILL_SEGMENT_LIMIT, DXF_FONT_NAME_LIMIT, DXF_MAX_BYTES, DXF_SEGMENT_LIMIT, DXF_TEXT_CHARACTER_LIMIT, readDxf, readDxfBytes, type DxfDrawing } from './dxfImport';
+import { DXF_COORD_LIMIT, DXF_CROSSING_LIMIT, DXF_EDGES_PER_WEIGHT, DXF_ENTITY_LIMIT, DXF_EXPANDED_LIMIT, DXF_FILL_SEGMENT_LIMIT, DXF_FONT_NAME_LIMIT, DXF_MAX_BYTES, DXF_SEGMENT_LIMIT, DXF_TEXT_CHARACTER_LIMIT, readDxf, readDxfBytes, type DxfDrawing } from './dxfImport';
 
 const failure = (source: string) => {
   const r = readDxf(source);
@@ -353,4 +354,238 @@ describe('arquivos hostis: texto', () => {
       if (v >= 1e7) expect(lost, `${v}: a nota do que não coube`).toBeGreaterThan(0);
     }
   });
+});
+
+// ---- Blocos: bombas de aninhamento e de MINSERT, ciclos longos, entradas embaralhadas ----
+
+describe('arquivos hostis: blocos', () => {
+  const EXT: [number, number, number, number] = [0, 0, 1000, 1000];
+  const countOf = (d: DxfDrawing, kind: string): number => d.notes.filter((n) => n.kind === kind).reduce((sum, n) => sum + n.count, 0);
+  /** Cada nível tem `width` referências ao anterior (a do nível 0 desenha uma reta). `anonymous` põe `*U` nos nomes. */
+  const bomb = (levels: number, width: number, anonymous: boolean, leaf = line(0, 0, 1, 0)): string[] => {
+    const name = (i: number): string => (anonymous ? `*U${i}` : `L${i}`);
+    const blocks = [block(name(0), [0, 0], leaf, anonymous ? 1 : 0)];
+    for (let i = 1; i <= levels; i++) blocks.push(block(name(i), [0, 0], Array.from({ length: width }, (_, k) => insert(name(i - 1), { x: k })).join(''), anonymous ? 1 : 0));
+    return blocks;
+  };
+
+  it('blocos aninhados com muitos INSERT por nível param no peso expandido, com nota, em menos de 1 s', () => {
+    for (const [levels, width] of [[8, 10], [60, 10], [90, 2], [15, 1000]] as const) {
+      const { read, ms } = timed(dxfFile(insert(`L${levels}`) + line(0, 500, 500, 500), EXT, bomb(levels, width, false)));
+      expect(ms, `${levels} × ${width}`).toBeLessThan(1000);
+      expect(read.ok, `${levels} × ${width}`).toBe(true);
+      if (!read.ok) continue;
+      expect(countOf(read.drawing, 'blockLimit'), `${levels} × ${width}`).toBeGreaterThan(0);
+      // O que veio no arquivo antes e depois entra.
+      expect(read.drawing.shape.edges).toHaveLength(1);
+      // As instâncias postas não passam do peso permitido.
+      const total = [read.drawing, ...read.drawing.graphics].reduce((sum, g) => sum + g.items.length, 0);
+      expect(total).toBeLessThanOrEqual(DXF_EXPANDED_LIMIT + read.drawing.graphics.length);
+    }
+  });
+
+  it('blocos anônimos aninhados que se desenham no lugar param nos orçamentos, sem refazer o trabalho de cada ramo', () => {
+    const cases: [string, string[]][] = [
+      // Folha que não desenha nada: nenhum orçamento de saída gasta, só o de trabalho.
+      ['vazio', bomb(40, 10, true, line(5, 5, 5, 5))],
+      // Folha com um traço: o orçamento de segmentos acaba.
+      ['traço', bomb(12, 10, true)],
+      // Um ramo só, de 90 níveis, com 10 referências por nível ao mesmo bloco de baixo.
+      ['fundo', bomb(90, 10, true, line(5, 5, 5, 5))],
+    ];
+    for (const [label, blocks] of cases) {
+      const top = blocks.length - 1;
+      const { read, ms } = timed(dxfFile(insert(`*U${top}`) + insert(`*U${top}`, { x: 1 }) + line(0, 500, 500, 500), EXT, blocks));
+      expect(ms, label).toBeLessThan(1000);
+      expect(read.ok, label).toBe(true);
+      if (read.ok) expect(countOf(read.drawing, 'blockLimit') + countOf(read.drawing, 'blockDepth'), label).toBeGreaterThan(0);
+    }
+  });
+
+  it('as cotas que desenham blocos anônimos dentro de blocos anônimos também param, em menos de 1 s', () => {
+    const blocks = bomb(40, 10, true, line(5, 5, 5, 5));
+    const entities = Array.from({ length: 500 }, (_, i) => dimension('*U40', { offset: [i, 0] })).join('');
+    const { read, ms } = timed(dxfFile(entities, EXT, blocks));
+    expect(ms).toBeLessThan(1000);
+    expect(read.ok).toBe(true);
+  });
+
+  it('ciclo longo entre blocos não trava', () => {
+    for (const anonymous of [false, true]) {
+      for (const size of [3, 50, 96, 200]) {
+        const name = (i: number): string => (anonymous ? `*U${i % size}` : `C${i % size}`);
+        const blocks = Array.from({ length: size }, (_, i) => block(name(i), [0, 0], line(0, i, 5, i) + insert(name(i + 1)) + insert(name(i + 2)), anonymous ? 1 : 0));
+        const { read, ms } = timed(dxfFile(insert(name(0)), EXT, blocks));
+        expect(ms, `${anonymous ? 'anônimo' : 'nomeado'} ${size}`).toBeLessThan(1000);
+        // O desenho no lugar de um anel de blocos anônimos empilha milhares de traços iguais: o limite de cruzamentos da forma recusa o arquivo, e é a recusa de sempre (na hora).
+        if (!read.ok) {
+          expect(anonymous && ['crossings', 'segments']).toContain(read.failure.kind);
+          continue;
+        }
+        expect(countOf(read.drawing, 'blockCycle') + countOf(read.drawing, 'blockDepth') + countOf(read.drawing, 'blockLimit'), `${size}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('o MINSERT de milhões de células, de bloco nomeado, anônimo, vazio ou com ATTRIB, termina na hora', () => {
+    const grid = { columns: 32767, rows: 32767, columnSpacing: 1, rowSpacing: 1 };
+    const cases: [string, string, string[]][] = [
+      ['nomeado', insert('B', grid), [block('B', [0, 0], line(0, 0, 1, 0))]],
+      ['anônimo', insert('*U1', grid), [block('*U1', [0, 0], line(0, 0, 1, 0), 1)]],
+      ['anônimo vazio', insert('*U1', grid), [block('*U1', [0, 0], line(5, 5, 5, 5), 1)]],
+      ['nomeado vazio', insert('B', grid), [block('B', [0, 0], line(5, 5, 5, 5))]],
+      ['com ATTRIB', insert('B', { ...grid, attribs: [attrib('t', 1, 1, 1)] }), [block('B', [0, 0], line(0, 0, 1, 0))]],
+    ];
+    for (const [label, entities, blocks] of cases) {
+      const { read, ms } = timed(dxfFile(entities + line(0, 500, 500, 500), EXT, blocks));
+      expect(ms, label).toBeLessThan(1000);
+      // O que passa dos orçamentos de texto ou de segmentos depois das células é a recusa de sempre (a entidade solta que não cabe mais); o resto entra até onde cabe, com a nota.
+      if (!read.ok) {
+        expect(['characters', 'segments'], label).toContain(read.failure.kind);
+        continue;
+      }
+      expect(read.drawing.shape.edges.length + read.drawing.items.length, label).toBeGreaterThan(0);
+      if (label !== 'anônimo vazio' && label !== 'nomeado vazio') expect(countOf(read.drawing, 'blockLimit'), label).toBeGreaterThan(0);
+    }
+  });
+
+  it('milhares de MINSERT enormes, de bloco nomeado, anônimo, vazio ou com ATTRIB invisível, não alocam uma grade cada um', () => {
+    const grid = { columns: 32767, rows: 32767, columnSpacing: 1, rowSpacing: 1 };
+    const hidden = { ...grid, attribs: [attrib('t', 1, 1, 1, { flags: 1 })] };
+    const many = (name: string, opts: Parameters<typeof insert>[1]): string => insert(name, opts).repeat(3000);
+    const cases: [string, string, string[]][] = [
+      ['nomeado', many('B', grid), [block('B', [0, 0], line(0, 0, 1, 0))]],
+      ['nomeado vazio', many('B', grid), [block('B', [0, 0], line(5, 5, 5, 5))]],
+      ['nomeado vazio com ATTRIB invisível', many('B', hidden), [block('B', [0, 0], line(5, 5, 5, 5))]],
+      ['anônimo', many('*U1', grid), [block('*U1', [0, 0], line(0, 0, 1, 0), 1)]],
+      ['anônimo vazio', many('*U1', grid), [block('*U1', [0, 0], line(5, 5, 5, 5), 1)]],
+      ['anônimo vazio com ATTRIB invisível', many('*U1', hidden), [block('*U1', [0, 0], line(5, 5, 5, 5), 1)]],
+      // Mil referências dentro de um bloco anônimo desenhado cem vezes: cada uma é uma visita do teto de trabalho.
+      ['dentro de bloco anônimo', insert('*U9').repeat(100), [block('B', [0, 0], line(0, 0, 1, 0)), block('*U9', [0, 0], insert('B', grid).repeat(1000), 1)]],
+    ];
+    for (const [label, entities, blocks] of cases) {
+      const { read, ms } = timed(dxfFile(entities + line(0, 500, 500, 500), EXT, blocks));
+      expect(ms, label).toBeLessThan(2000);
+      // O que passa dos orçamentos de segmentos depois das primeiras células é a recusa de sempre.
+      if (!read.ok) expect(['characters', 'segments'], label).toContain(read.failure.kind);
+      else expect(read.drawing.shape.edges.length + read.drawing.items.length, label).toBeGreaterThan(0);
+    }
+  });
+
+  it('o bloco de milhares de arestas com MINSERT grande não multiplica instâncias × arestas: lê e entra no palco e na Library em poucos segundos', () => {
+    // Uma polilinha em zigue-zague que se cruza muito: a forma do Graphic tem milhares de arestas depois da fusão.
+    const zigzag = Array.from({ length: 2000 }, (_, i): [number, number] => [i % 2 === 0 ? i / 4 : i / 4 + 3, i % 2 === 0 ? 0 : 5 + (i % 7)]);
+    const source = dxfFile(insert('B', { columns: 300, rows: 300, columnSpacing: 3, rowSpacing: 20 }) + line(0, 900, 900, 900), EXT, [block('B', [0, 0], polyline(zigzag))]);
+    const started = Date.now();
+    const read = readDxf(source);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    const { drawing } = read;
+    expect(drawing.graphics[0]!.shape.edges.length).toBeGreaterThan(5000);
+    // O que a leitura põe expandido (cada instância com as arestas do Graphic dela) cabe no teto de peso: é o que o grupo do arquivo percorre e copia.
+    const expandedEdges = drawing.items.reduce((sum, item) => sum + (item.kind === 'instance' ? drawing.graphics[item.graphic]!.shape.edges.length : 0), 0);
+    expect(expandedEdges).toBeLessThanOrEqual(DXF_EXPANDED_LIMIT * DXF_EDGES_PER_WEIGHT);
+    expect(drawing.items.length).toBeGreaterThan(0);
+    expect(drawing.notes.some((n) => n.kind === 'blockLimit')).toBe(true);
+    const NO_FONTS: FontEnvironment = { catalog: [], files: new Map(), mapping: [], defaultFont: '_sans' };
+    const file = dxfImportedFile('a.dxf', 'C:\\a.dxf', 1, read, NO_FONTS).file!;
+    const state: ImportState = { view: createDocument(), selection: null, layer: 0, frame: 0, inScope: false };
+    expect(planImport(state, [file], { target: 'stage', center: [275, 200], sequence: false, now: 100 })?.kind).toBe('step');
+    expect(planImport(state, [file], { target: 'library', center: null, sequence: false, now: 100 })?.kind).toBe('step');
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 30_000);
+
+  it('mil INSERT de um bloco que desenha em muitas pinturas, e blocos de milhares de entidades que somem, não multiplicam o trabalho', () => {
+    // Cada INSERT em uma cor própria de um bloco BYBLOCK com milhares de entidades degeneradas: um Graphic por cor, e cada um percorre o bloco inteiro.
+    const body = withPaint(line(0, 0, 1, 0), { color: 0 }) + line(5, 5, 5, 5).repeat(5000);
+    let inserts = '';
+    for (let i = 0; i < 3000; i++) inserts += insert('B', { x: i % 100, y: Math.floor(i / 100), rgb: 0x010000 + i });
+    const { read, ms } = timed(dxfFile(inserts, EXT, [block('B', [0, 0], body)]));
+    expect(ms).toBeLessThan(2000);
+    expect(read.ok).toBe(true);
+    if (read.ok) expect(countOf(read.drawing, 'blockLimit')).toBeGreaterThan(0);
+  });
+
+  it('o bloco com milhares de DIMENSION e INSERT de blocos que faltam lê em menos de 1 s', () => {
+    const body = Array.from({ length: 4000 }, (_, i) => (i % 2 === 0 ? insert(`FALTA${i}`) : dimension(`*D${i}`))).join('');
+    const { read, ms } = timed(dxfFile(insert('B') + insert('B', { x: 1 }), EXT, [block('B', [0, 0], body + line(0, 0, 5, 0))]));
+    expect(ms).toBeLessThan(1000);
+    expect(read.ok).toBe(true);
+    if (read.ok) expect(countOf(read.drawing, 'insertMissing')).toBeGreaterThan(0);
+  });
+
+  it('o LEADER com milhares de vértices e o DIMSTYLE absurdo não lançam e param no limite de segmentos', () => {
+    const many = Array.from({ length: 4000 }, (_, i): [number, number] => [i % 1000, (i * 7) % 1000]);
+    const started = Date.now();
+    const r = readDxf(dxfFile(leader(many, { spline: true }) + leader(many.slice(0, 20), { dimstyle: 'Grande' }), EXT, [], { dimStyles: [dimstyle('Grande', { arrowSize: 1e30, scale: 1e30 })] }));
+    expect(Date.now() - started).toBeLessThan(2000);
+    if (r.ok) expect(r.drawing.shape.edges.length).toBeGreaterThan(0);
+    else expect(['segments', 'coordinates', 'crossings']).toContain(r.failure.kind);
+    // A seta de tamanho infinito não entra (só o caminho) e nada lança.
+    expect(() => readDxf(dxfFile(leader([[0, 0], [10, 10]]), EXT, [], { dimasz: 1e308, dimscale: 1e308 }))).not.toThrow();
+  });
+
+  it('escala, giro e inserção absurdos nunca lançam: o INSERT entra, dá a nota ou recusa o arquivo por coordenada', () => {
+    const absurd = [1e-300, 1e-12, 1e12, 1e300, -1e300, 4e9, Infinity, NaN];
+    for (const v of absurd) {
+      const entities =
+        insert('B', { scale: v }) +
+        insert('B', { scaleX: v, scaleY: 1 }) +
+        insert('B', { rotation: v }) +
+        insert('B', { x: v, y: 1 }) +
+        insert('*U1', { scale: v }) +
+        dimension('*U1', { offset: [v, v] });
+      const blocks = [block('B', [v, v], line(0, 0, 1, 0)), block('*U1', [0, v], line(0, 0, 1, 0), 1)];
+      expect(() => readDxf(dxfFile(entities, EXT, blocks)), String(v)).not.toThrow();
+    }
+  });
+
+  it('entradas embaralhadas com blocos, MINSERT, ATTRIB, cotas e LEADER nunca lançam e voltam sempre em tempo curto', () => {
+    const base =
+      dxfFile(
+        insert('B', { x: 10, y: 10, columns: 3, rows: 2, columnSpacing: 5, rowSpacing: 5, attribs: [attrib('a', 1, 1, 2), attrib('b', 2, 2, 2, { flags: 1 })] }) +
+          dimension('*D1', { offset: [3, 4] }) +
+          leader([[0, 0], [10, 10], [20, 0]], { dimstyle: 'Meu' }) +
+          insert('*U2', { x: 30, rotation: 45, scale: 2, color: 1 }) +
+          insert('Fora'),
+        EXT,
+        [
+          block('B', [1, 1], withPaint(line(1, 1, 9, 9), { color: 0 }) + insert('Dentro', { x: 2 }) + attdef('t', 0, 0, 1)),
+          block('Dentro', [0, 0], circle(3, 3, 2) + text('x', 1, 1, 2)),
+          block('Fora', [0, 0], insert('Fora') + insert('B')),
+          block('*D1', [0, 0], line(0, 0, 40, 0) + insert('Seta', { x: 40 }), 1),
+          block('Seta', [0, 0], solid([0, 0], [1, 0.2], [1, -0.2])),
+          block('*U2', [0, 0], line(0, 0, 5, 5) + insert('*U2'), 1),
+        ],
+        { dimStyles: [dimstyle('Meu', { arrowSize: 3, scale: 2 })] },
+      );
+    expect(readDxf(base).ok).toBe(true);
+    let state = 12345;
+    const next = (): number => {
+      state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+      return state / 0x100000000;
+    };
+    const tokens = ['0', '1', '-1', '1e30', '1e-30', 'NaN', 'abc', '', '32767', '65536', '*U2', 'B', 'Dentro', 'Fora', 'LINE', 'INSERT', 'ENDBLK', 'BLOCK', 'SEQEND', 'ATTRIB', 'DIMENSION', 'LEADER', '70', '1', '4', '8'];
+    const lines = base.split('\n');
+    const started = Date.now();
+    for (let round = 0; round < 300; round++) {
+      const copy = [...lines];
+      for (let k = 0; k < 1 + Math.floor(next() * 6); k++) {
+        const at = Math.floor(next() * copy.length);
+        const kind = next();
+        if (kind < 0.6) copy[at] = tokens[Math.floor(next() * tokens.length)]!;
+        else if (kind < 0.8) copy.splice(at, 1);
+        else copy.splice(at, 0, tokens[Math.floor(next() * tokens.length)]!);
+      }
+      const source = copy.join('\n');
+      let result: ReturnType<typeof readDxf> | null = null;
+      expect(() => (result = readDxf(source)), `rodada ${round}`).not.toThrow();
+      const r = result as ReturnType<typeof readDxf> | null;
+      if (r && r.ok) {
+        for (const g of r.drawing.graphics) for (const item of g.items) if (item.kind === 'instance') expect(item.graphic).toBeLessThan(r.drawing.graphics.indexOf(g));
+        for (const item of r.drawing.items) if (item.kind === 'instance') expect(item.graphic).toBeLessThan(r.drawing.graphics.length);
+      }
+    }
+    expect(Date.now() - started).toBeLessThan(15_000);
+  }, 30_000);
 });

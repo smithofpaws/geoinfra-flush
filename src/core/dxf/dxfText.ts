@@ -214,9 +214,9 @@ function numberAt(text: string, i: number): { readonly value: number; readonly e
 
 /**
  * Os trechos de um MTEXT (D8 e D9). `codes` = os códigos não lidos vistos (`\S`, `\A`, `\Q`, `\T`, `\W`, `\p`), na ordem da primeira aparição; `columns` = viu `\N`. `colorOf` resolve `\C` com um índice de
- * 1 a 255 (a cor já com a transparência da entidade; null = a cor da entidade). Os `\P` do fim somem; o MTEXT sem nada fica sem trecho.
+ * 1 a 255 (a cor já com a transparência da entidade; null = a cor da entidade); `blockColor`, a cor do `\C0` (BYBLOCK) quando o texto está dentro de um bloco. Os `\P` do fim somem; o MTEXT sem nada fica sem trecho.
  */
-export function mtextRuns(raw: string, base: DxfTextFormat, codepage: string, colorOf: (aci: number) => string | null): { readonly runs: DxfTextRun[]; readonly codes: readonly string[]; readonly columns: boolean } {
+export function mtextRuns(raw: string, base: DxfTextFormat, codepage: string, colorOf: (aci: number) => string | null, blockColor?: string): { readonly runs: DxfTextRun[]; readonly codes: readonly string[]; readonly columns: boolean } {
   const runs = new Runs(base);
   const decoders = new Map<string, TextDecoder | null>();
   const stack: DxfTextFormat[] = [];
@@ -365,7 +365,9 @@ export function mtextRuns(raw: string, base: DxfTextFormat, codepage: string, co
           i = num.end;
           const v = num.value;
           if (!Number.isInteger(v)) continue;
-          if (v === 0 || v === 256) set({ color: base.color });
+          // 0 é BYBLOCK: `blockColor` (a cor que o INSERT passa, dentro de bloco) ou, sem ela, a cor da entidade; 256 é BYLAYER, a da entidade.
+          if (v === 0) set({ color: blockColor ?? base.color });
+          else if (v === 256) set({ color: base.color });
           else if (v >= 1 && v <= 255) set({ color: colorOf(v) ?? base.color });
           continue;
         }

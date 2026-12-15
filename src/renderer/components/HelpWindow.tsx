@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { filterHelp, HELP_NOT_AVAILABLE, type HelpPage, type HelpSection } from '../../core/help';
+import { Icon } from '../icons';
 
 interface Props {
   page: HelpPage;
@@ -75,7 +76,7 @@ export function HelpWindow({ page, query, anchor, nonce, front, onClose, onShowA
     >
       <div className="help-window-title">
         <span>{page.title}</span>
-        <button className="help-close" title="Close" aria-label="Close" data-answer="close" onClick={onClose}>×</button>
+        <button className="help-close" title="Close" aria-label="Close" data-answer="close" onClick={onClose}>{Icon.close}</button>
       </div>
       <div className="help-window-body" ref={body}>
         <p className="help-intro">{page.intro}</p>

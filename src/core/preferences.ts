@@ -553,10 +553,47 @@ const withValidPage = (d: PrefsDialog): PrefsDialog => (prefCategoriesFor(d.draf
 /** A caixa efetiva: a nova só vale com "Enable Flush specific options" marcada (false com ela desmarcada; o valor fica guardado). */
 export const hideUnavailableOf = (p: Pick<Preferences, 'extras'>): boolean => p.extras.enabled && p.extras.options.hideUnavailable;
 
-/** Lote e e2e (LaunchInfo.originalInterface) partem na interface do original: a mesma preferência com a caixa desmarcada; senão o mesmo objeto. */
-export function runHideUnavailable(p: Preferences, originalInterface: boolean): Preferences {
-  if (!originalInterface || !p.extras.options.hideUnavailable) return p;
-  return { ...p, extras: { ...p.extras, options: { ...p.extras.options, hideUnavailable: false } } };
+/** O seletor de tema da barra aparece: a caixa nova marcada e "Enable Flush specific options" marcada (o tema só vale com ela). O valor fica guardado com ela desmarcada. */
+export const themeSwitcherOf = (p: Pick<Preferences, 'extras'>): boolean => p.extras.enabled && p.extras.options.themeSwitcher;
+
+/**
+ * O Hinting padrão do traço novo vale: a caixa "Stroke hinting on by default" marcada e "Enable Flush specific options" marcada (o original nasce
+ * sem Hinting). O valor fica guardado com a do Flush desmarcada.
+ */
+export const strokeHintingOf = (p: Pick<Preferences, 'extras'>): boolean => p.extras.enabled && p.extras.options.strokeHinting;
+
+/**
+ * O Hinting que a barra passa a ter depois de as preferências mudarem. Na partida (a primeira leitura do arquivo, ou o primeiro OK antes dela) é sempre o
+ * efetivo de `next`, porque a barra nasce sem Hinting. Depois, só quando o efetivo muda (a caixa ou "Enable Flush specific options"); null = a barra
+ * fica como está, e o que se escolheu no Properties continua valendo.
+ */
+export function strokeHintingAfterPrefs(prev: Pick<Preferences, 'extras'>, next: Pick<Preferences, 'extras'>, startup: boolean): boolean | null {
+  const now = strokeHintingOf(next);
+  return startup || now !== strokeHintingOf(prev) ? now : null;
+}
+
+/**
+ * Lote e e2e (LaunchInfo.originalInterface) partem na interface do original: "Hide features unavailable", "Show theme switcher" e "Stroke hinting on by
+ * default" desmarcadas no que foi lido (o arquivo não muda). Fora deles, ou com as três já desmarcadas, o mesmo objeto.
+ */
+export function runOriginalInterface(p: Preferences, originalInterface: boolean): Preferences {
+  const o = p.extras.options;
+  if (!originalInterface || (!o.hideUnavailable && !o.themeSwitcher && !o.strokeHinting)) return p;
+  return { ...p, extras: { ...p.extras, options: { ...o, hideUnavailable: false, themeSwitcher: false, strokeHinting: false } } };
+}
+
+/** A caixa "Stroke hinting on by default" (muda só o rascunho). O mesmo objeto se não muda. */
+export function setStrokeHintingDefault(d: PrefsDialog, on: boolean): PrefsDialog {
+  const nf = d.draft.extras;
+  if (nf.options.strokeHinting === on) return d;
+  return { ...d, draft: { ...d.draft, extras: { ...nf, options: { ...nf.options, strokeHinting: on } } } };
+}
+
+/** A caixa "Show theme switcher in the application bar" (muda só o rascunho). O mesmo objeto se não muda. */
+export function setThemeSwitcher(d: PrefsDialog, on: boolean): PrefsDialog {
+  const nf = d.draft.extras;
+  if (nf.options.themeSwitcher === on) return d;
+  return { ...d, draft: { ...d.draft, extras: { ...nf, options: { ...nf.options, themeSwitcher: on } } } };
 }
 
 /** A caixa "Hide features unavailable in Flush" (muda só o rascunho; a página aberta que deixa de existir volta para General). O mesmo objeto se não muda. */
@@ -632,6 +669,12 @@ export function setExtraTheme(d: PrefsDialog, theme: ThemePref): PrefsDialog {
   const nf = d.draft.extras;
   if (nf.options.theme === theme) return d;
   return { ...d, draft: { ...d.draft, extras: { ...nf, options: { ...nf.options, theme } } } };
+}
+
+/** A escolha pelo seletor da barra: muda só `extras.options.theme` (nem a caixa do Flush, nem o resto), fora da janela. O mesmo objeto se igual. */
+export function withThemePref(p: Preferences, theme: ThemePref): Preferences {
+  if (p.extras.options.theme === theme) return p;
+  return { ...p, extras: { ...p.extras, options: { ...p.extras.options, theme } } };
 }
 
 // ---- a escala da interface ----

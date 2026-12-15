@@ -553,10 +553,10 @@ export function brushSweep(path: readonly Point[], tip: BrushTip, smoothing: num
   if (!first) return null;
   if (path.every((p) => apart(p, first) < 0.5 * pixel)) {
     const mark = Math.max(...tipBox(tip)) <= 2 ? null : clickMark(first, tip, fill, pixel);
-    return mark && fitDrawnPaints(mark, { lock });
+    return mark && fitDrawnPaints(mark, { lock, brush: true });
   }
   const swept = sweepShape(path, tip, smoothingFit(smoothing), fill, pixel);
-  return swept && fitDrawnPaints(swept, { lock });
+  return swept && fitDrawnPaints(swept, { lock, brush: true });
 }
 
 // ---------- Os modos ----------

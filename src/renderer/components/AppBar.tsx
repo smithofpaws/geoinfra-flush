@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { BrandLogo, Icon } from '../icons';
 import { recentMenuLabels } from '../../core/recent';
 import type { WorkspaceMenuItem } from '../../core/workspaces';
@@ -8,6 +8,8 @@ import type { DocumentMenuItem } from '../../core/openDocuments';
 import type { PublishPreviewItem, PublishPreviewMenuItem } from '../../core/publishPreview';
 import { TEXT_SIZE_ITEMS, type TextFontMenuItem } from '../../core/text/textMenu';
 import { APP_NAME } from '../../core/packaging';
+import { THEME_SWITCHER_LABELS, themeMenuStep, themeSwitcherMenu, type ThemeMenuKey } from '../../core/themeSwitcher';
+import type { ThemePref } from '../../core/uiTheme';
 
 interface AppBarProps {
   /** A barra de agora (sem documento: a curta ao abrir o programa ou a completa depois de fechar o último, noDocumentMenus); ausente = MENUS. */
@@ -16,6 +18,8 @@ interface AppBarProps {
   noDocument?: boolean;
   /** O botão do workspace e a lista dele (a mesma do Window > Workspace); `onPick` nunca passa pelo onCommand(label). */
   workspace: { label: string; items: readonly WorkspaceMenuItem[]; onPick: (item: WorkspaceMenuItem) => void };
+  /** O seletor de tema à esquerda do workspace (null = oculto: caixa desligada, caixa do Flush desmarcada, preferências ainda não lidas, ou lote/e2e na interface do original). */
+  theme: { readonly pref: ThemePref; readonly onPick: (pref: ThemePref) => void } | null;
   onCommand: (label: string) => void;
   /** Os documentos abertos no fim do menu Window ("<n> <nome>", na ordem de abertura, marca no da frente); nunca passa pelo onCommand(label), como o Workspace. */
   documents: { items: readonly DocumentMenuItem[]; onPick: (id: number) => void };
@@ -48,7 +52,7 @@ interface AppBarProps {
 const MENU_PITCH: Readonly<Record<string, number>> = { File: 34, Edit: 36, View: 43, Insert: 46, Modify: 53, Text: 39, Control: 58, Window: 62 };
 
 /** Barra do aplicativo: marca, menus e seletor de workspace. A área vazia arrasta a janela. */
-export function AppBar({ menus = MENUS, noDocument = false, workspace, onCommand, documents, goTo, publishPreview, textFont, recentFiles, onOpenRecent, onHelpSearch, checkedLabels, disabledLabels, hiddenLabels, labelOverrides, onOpenChange, shortcutText }: AppBarProps) {
+export function AppBar({ menus = MENUS, noDocument = false, workspace, theme, onCommand, documents, goTo, publishPreview, textFont, recentFiles, onOpenRecent, onHelpSearch, checkedLabels, disabledLabels, hiddenLabels, labelOverrides, onOpenChange, shortcutText }: AppBarProps) {
   const [open, setOpen] = useState<number | null>(null);
   /** Rótulo do item com submenu que está aberto (passar o mouse ou clicar abre, sem fechar o menu). */
   const [sub, setSub] = useState<string | null>(null);
@@ -71,6 +75,63 @@ export function AppBar({ menus = MENUS, noDocument = false, workspace, onCommand
       window.removeEventListener('keydown', onKey);
     };
   }, [wsOpen]);
+  const [themeOpen, setThemeOpen] = useState(false);
+  const themeRef = useRef<HTMLDivElement>(null);
+  const themeButtonRef = useRef<HTMLButtonElement>(null);
+  const themeItems = useRef<(HTMLButtonElement | null)[]>([]);
+  const themeMenu = theme ? themeSwitcherMenu(theme.pref) : [];
+  useEffect(() => {
+    if (!themeOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!themeRef.current?.contains(e.target as Node)) setThemeOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [themeOpen]);
+  // O seletor some (caixa desmarcada pela janela de Preferences): a lista não fica aberta para quando ele voltar.
+  useEffect(() => {
+    if (!theme) setThemeOpen(false);
+  }, [theme]);
+  // Ao abrir (mouse ou teclado), o foco vai ao item da escolha de agora.
+  useEffect(() => {
+    if (!themeOpen) return;
+    themeItems.current[themeMenu.findIndex((i) => i.checked)]?.focus();
+    // só ao abrir: escolher outro tema fecha a lista
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [themeOpen]);
+  const closeThemeMenu = (refocus: boolean) => {
+    setThemeOpen(false);
+    if (refocus) themeButtonRef.current?.focus();
+  };
+  /** Teclado do botão e da lista: o que se trata aqui não chega ao ouvinte do App (Enter = Control > Play, espaço = mão, setas = mover a seleção, Esc = soltar a seleção). */
+  const onThemeKey = (e: ReactKeyboardEvent, inMenu: boolean) => {
+    const key = e.key;
+    if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End') {
+      if (!inMenu && (key === 'Home' || key === 'End')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!inMenu && !themeOpen) {
+        setThemeOpen(true);
+        return;
+      }
+      const at = themeItems.current.findIndex((b) => b !== null && b === document.activeElement);
+      themeItems.current[themeMenuStep(at, key as ThemeMenuKey, themeMenu.length)]?.focus();
+    } else if (key === 'Enter' || key === ' ') {
+      // Abre (no botão) ou escolhe (no item) no keydown, sem esperar o clique nativo do button (que vem do keypress e do keyup): o teclado sintético do roteiro não os manda.
+      // O preventDefault evita o clique em dobro; a tecla segurada não repete.
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) (e.target as HTMLElement).closest('button')?.click();
+    } else if (inMenu && key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeThemeMenu(true);
+    } else if (inMenu && key === 'Tab') {
+      e.stopPropagation();
+      setThemeOpen(false);
+    }
+  };
+
   /** A lista de workspaces (marca no atual); escolher fecha o menu. */
   const workspaceEntries = (close: () => void, withShortcuts = false) =>
     workspace.items.map((item, k) =>
@@ -335,18 +396,60 @@ export function AppBar({ menus = MENUS, noDocument = false, workspace, onCommand
         ))}
       </nav>
       <div className="app-sep after-menus" data-layout="appbar.sep1" />
-      <div className="app-bar-drag" />
-      <div className="app-sep" style={{ right: 423 }} data-layout="appbar.sep2" />
-      <div className="workspace-wrap" ref={wsRef}>
-        <button className="workspace-switcher" data-layout="appbar.workspace" aria-haspopup="menu" onClick={() => setWsOpen((v) => !v)}>
-          <span className="workspace-label" data-layout="appbar.workspace.label">{workspace.label}</span>
-          <svg className="workspace-arrow" width="7" height="5" viewBox="0 0 7 5" data-layout="appbar.workspace.arrow"><path d="M0 0h7L3.5 5z" fill="currentColor" /></svg>
-        </button>
-        {wsOpen && (
-          <div className="menu-dropdown workspace-menu" role="menu">
-            {workspaceEntries(() => setWsOpen(false))}
+      <div className="app-bar-drag">
+        <div className="app-bar-switchers">
+          {theme && (
+            <>
+              <div className="app-sep theme-sep" />
+              <div className="theme-wrap" ref={themeRef}>
+                <button
+                  ref={themeButtonRef}
+                  className="bar-switcher theme-switcher"
+                  aria-haspopup="menu"
+                  aria-expanded={themeOpen}
+                  onClick={() => setThemeOpen((v) => !v)}
+                  onKeyDown={(e) => onThemeKey(e, false)}
+                >
+                  <span className="theme-switcher-label">{THEME_SWITCHER_LABELS[theme.pref]}</span>
+                  <span className="bar-switcher-arrow icon-box">{Icon.comboArrow}</span>
+                </button>
+                {themeOpen && (
+                  <div className="menu-dropdown theme-menu" role="menu" onKeyDown={(e) => onThemeKey(e, true)}>
+                    {themeMenu.map((item, k) => (
+                      <button
+                        key={item.pref}
+                        ref={(el) => {
+                          themeItems.current[k] = el;
+                        }}
+                        className={`menu-item${item.checked ? ' checked' : ''}`}
+                        role="menuitemradio"
+                        aria-checked={item.checked}
+                        onClick={() => {
+                          closeThemeMenu(true);
+                          theme.onPick(item.pref);
+                        }}
+                      >
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+          <div className="app-sep" data-layout="appbar.sep2" />
+          <div className="workspace-wrap" ref={wsRef}>
+            <button className="bar-switcher workspace-switcher" data-layout="appbar.workspace" aria-haspopup="menu" onClick={() => setWsOpen((v) => !v)}>
+              <span className="workspace-label" data-layout="appbar.workspace.label">{workspace.label}</span>
+              <span className="bar-switcher-arrow workspace-arrow icon-box" data-layout="appbar.workspace.arrow">{Icon.comboArrow}</span>
+            </button>
+            {wsOpen && (
+              <div className="menu-dropdown workspace-menu" role="menu">
+                {workspaceEntries(() => setWsOpen(false))}
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
       <div className="app-sep" style={{ right: 261 }} data-layout="appbar.sep3" />
       <label className="help-search" data-layout="appbar.search">

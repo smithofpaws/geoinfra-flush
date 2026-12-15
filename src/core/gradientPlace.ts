@@ -4,6 +4,7 @@
 
 import type { Matrix } from './affine';
 import { boxMatrix, circleMatrix, withMatrix, type Gradient } from './gradient';
+import { barBitmapFill, bitmapCenteredAt, lockedBitmapMatrix, type BarBitmap } from './bitmapFill';
 import { gridMatrix } from './fixedMatrix';
 import { halfDownTwips, segmentBounds, type Box, type Point, type Segment } from './geometry';
 import { shapeFaces, directedSeg, type Edge, type EdgeSide, type Fill, type Shape, type Stroke, sideKey } from './shape';
@@ -21,7 +22,7 @@ function boxOfSegs(segs: readonly Segment[]): Box | null {
 }
 
 /** O meio da caixa na grade de twips (meio twip para baixo, como o original: o retângulo 40–199,95 tem centro 119,95). */
-const centerOf = (b: Box): Point => [halfDownTwips((b.minX + b.maxX) * 10) / 20, halfDownTwips((b.minY + b.maxY) * 10) / 20];
+export const boxCenter = (b: Box): Point => [halfDownTwips((b.minX + b.maxX) * 10) / 20, halfDownTwips((b.minY + b.maxY) * 10) / 20];
 
 /** A maior distância de `c` às âncoras e aos controles dos segmentos. */
 function farthest(c: Point, segs: readonly Segment[]): number {
@@ -47,28 +48,36 @@ export function ovalRadialRadius(major: number): number {
 function paintMatrix(g: Gradient, box: Box, segs: readonly Segment[], extra: number, radius?: number) {
   const fat = inflate(box, extra);
   if (g.kind === 'linear') return withMatrix(g, boxMatrix(fat));
-  const c = centerOf(box);
+  const c = boxCenter(box);
   return withMatrix(g, circleMatrix(c, (radius ?? farthest(c, segs)) + extra));
 }
 
 /**
- * A forma recém-desenhada com os gradientes ajustados, uma matriz por gesto (todas as arestas com o mesmo Fill ou Stroke passam
+ * A forma recém-desenhada com os gradientes e bitmaps ajustados, uma matriz por gesto (todas as arestas com o mesmo Fill ou Stroke passam
  * a compartilhar o novo). Preenchimento: caixa exata das arestas com esse preenchimento (linear) ou círculo no meio dela com a
- * maior distância às âncoras e controles (radial; `oval`: ovalRadialRadius). Traço: caixa das arestas com traço mais meia
+ * maior distância às âncoras e controles (radial; `oval`: ovalRadialRadius); bitmap: 1:1 centrado nessa caixa (`lock`: a matriz travada
+ * dividida por 20; `brush`: como veio, a base centrada na origem do palco). Traço: caixa das arestas com traço mais meia
  * espessura (linear) ou maior distância + e/2 (radial; `oval`: f(M) + e/2). `penSegment`: traço sem a espessura, radial = meia
- * diagonal. Sem gradiente, a própria forma.
+ * diagonal. Sem gradiente nem bitmap, a própria forma.
  */
-export function fitDrawnPaints(shape: Shape, rule: { oval?: number; penSegment?: true; /** os preenchimentos com esta matriz, como está (Lock Fill do Brush) */ lock?: Matrix } = {}): Shape {
-  if (!shape.edges.some((e) => e.left?.gradient || e.right?.gradient || e.stroke?.gradient)) return shape;
+export function fitDrawnPaints(
+  shape: Shape,
+  rule: { oval?: number; penSegment?: true; /** os preenchimentos com esta matriz, como está (Lock Fill do Brush) */ lock?: Matrix; /** o bitmap fica como veio (Brush) */ brush?: true } = {},
+): Shape {
+  if (!shape.edges.some((e) => e.left?.gradient || e.right?.gradient || e.stroke?.gradient || e.left?.bitmap || e.right?.bitmap)) return shape;
   const fills = new Map<Fill, Fill>();
   const strokes = new Map<Stroke, Stroke>();
   for (const e of shape.edges) {
-    for (const f of [e.left, e.right]) if (f?.gradient && !fills.has(f)) fills.set(f, f);
+    for (const f of [e.left, e.right]) if ((f?.gradient || f?.bitmap) && !fills.has(f)) fills.set(f, f);
     if (e.stroke?.gradient && !strokes.has(e.stroke)) strokes.set(e.stroke, e.stroke);
   }
   for (const f of fills.keys()) {
     const segs = shape.edges.filter((e) => e.left === f || e.right === f).map((e) => e.seg);
     const box = boxOfSegs(segs)!;
+    if (f.bitmap) {
+      fills.set(f, rule.lock ? { ...f, bitmap: { ...f.bitmap, matrix: lockedBitmapMatrix(rule.lock) } } : rule.brush ? f : bitmapCenteredAt(f, boxCenter(box)));
+      continue;
+    }
     const radius = rule.oval !== undefined ? ovalRadialRadius(rule.oval) : undefined;
     fills.set(f, { ...f, gradient: rule.lock ? withMatrix(f.gradient!, rule.lock) : paintMatrix(f.gradient!, box, segs, 0, radius) });
   }
@@ -178,6 +187,29 @@ export function fittedSideFills(shape: Shape, sides: ReadonlySet<string> | 'all'
 }
 
 /**
+ * Repintar com bitmap: para cada região (shapeFaces) com lados em `sides` ('all' = todas), o bitmap 1:1 centrado na caixa dela (a caixa
+ * exata das arestas, buracos incluídos). Devolve sideKey → Fill (um objeto por região).
+ */
+export function fittedSideBitmapFills(shape: Shape, sides: ReadonlySet<string> | 'all', bar: BarBitmap): Map<string, Fill> {
+  const out = new Map<string, Fill>();
+  const base = barBitmapFill(bar);
+  for (const face of shapeFaces(shape)) {
+    const inFace: EdgeSide[] = face.loops.flat();
+    const mine = inFace.filter((es) => sides === 'all' || sides.has(sideKey(es)));
+    if (!mine.length) continue;
+    const fresh = bitmapCenteredAt(base, boxCenter(boxOfSegs(inFace.map((es) => directedSeg(shape, es)))!));
+    for (const es of mine) out.set(sideKey(es), fresh);
+  }
+  return out;
+}
+
+/** Paint Bucket com bitmap: a base da barra centrada na caixa da região clicada, onde quer que seja o clique. */
+export function fitBucketBitmap(fill: Fill, region: readonly Segment[]): Fill {
+  const box = boxOfSegs(region);
+  return box ? bitmapCenteredAt(fill, boxCenter(box)) : fill;
+}
+
+/**
  * O traço da forma inteira: a caixa da linha do centro de todas as arestas (também as sem traço) com a meia espessura e/2 de
  * cada lado; radial = maior distância do meio dela às âncoras e controles + e/2. e = a maior espessura de traço da forma (o original só foi
  * medido com uma: 384×244, 464×244, 464×344, ss).
@@ -191,6 +223,6 @@ export function wholeShapeStrokeGradient(shape: Shape, g: Gradient): Gradient {
   }
   if (!box) return g;
   if (g.kind === 'linear') return withMatrix(g, boxMatrix(inflate(box, half)));
-  const c = centerOf(box);
+  const c = boxCenter(box);
   return withMatrix(g, circleMatrix(c, farthest(c, shape.edges.map((e) => e.seg)) + half));
 }

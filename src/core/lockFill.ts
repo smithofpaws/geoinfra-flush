@@ -2,6 +2,7 @@
 // Estado do programa: fora do documento, do arquivo e do Desfazer. Código puro.
 
 import { IDENTITY, type Matrix } from './affine';
+import { bitmapLockMatrix } from './bitmapFill';
 import type { FrameContent } from './document';
 import { paintContent, type PaintResult } from './drawingObject';
 import type { Point } from './geometry';
@@ -11,7 +12,7 @@ import { fillAt, type Fill } from './shape';
 
 export interface LockFillState {
   readonly on: boolean;
-  /** M: a matriz com que o balde e o Brush pintam o gradiente com o Lock Fill ligado (palco, grade de gridMatrix). */
+  /** M: a matriz com que o balde e o Brush pintam o gradiente (ou o bitmap, a..d ÷ 20) com o Lock Fill ligado (palco, grade de gridMatrix). */
   readonly matrix: Matrix;
 }
 
@@ -20,17 +21,22 @@ export const FACTORY_LOCK_FILL: LockFillState = { on: false, matrix: IDENTITY };
 
 export const toggleLockFill = (s: LockFillState): LockFillState => ({ ...s, on: !s.on });
 
-/** A matriz que a ferramenta deve usar como está: M com o Lock Fill ligado e preenchimento com gradiente; undefined = ajustar como sempre. */
+/** A matriz que a ferramenta deve usar como está: M com o Lock Fill ligado e preenchimento com gradiente ou bitmap; undefined = ajustar como sempre. */
 export function lockedMatrix(s: LockFillState, fill: Fill | null): Matrix | undefined {
-  return s.on && fill?.gradient ? s.matrix : undefined;
+  return s.on && (fill?.gradient || fill?.bitmap) ? s.matrix : undefined;
 }
 
-/** Depois de uma pintura do balde ou do Brush (`painted` = o preenchimento que ela pôs): desligado e com gradiente, M = a matriz dela; senão nada muda. */
+/**
+ * Depois de uma pintura do balde ou do Brush (`painted` = o preenchimento que ela pôs): desligado e com gradiente, M = a matriz dela; com
+ * bitmap, a matriz dele nas unidades do gradiente (a..d × 20); senão nada muda. O original guarda uma M só para os dois.
+ */
 export function lockFillAfterPaint(s: LockFillState, painted: Fill | null): LockFillState {
-  return !s.on && painted?.gradient ? { ...s, matrix: painted.gradient.matrix } : s;
+  if (s.on) return s;
+  if (painted?.gradient) return { ...s, matrix: painted.gradient.matrix };
+  return painted?.bitmap ? { ...s, matrix: bitmapLockMatrix(painted.bitmap.matrix) } : s;
 }
 
-/** Um gradiente escolhido para a barra de preenchimento (Swatches, Type, amostra do seletor): M = identidade. */
+/** Um gradiente ou bitmap escolhido para a barra de preenchimento (Swatches, Type, célula da lista, amostra do seletor): M = identidade. */
 export const lockFillAfterBarGradient = (s: LockFillState): LockFillState => ({ ...s, matrix: IDENTITY });
 
 /** Eyedropper: preenchimento com gradiente → ligado e M = a matriz da origem; preenchimento sólido → desligado (M fica); traço → nada muda. */
@@ -54,7 +60,7 @@ export function bucketClick(
 ): { result: PaintResult; lock: LockFillState } {
   const matrix = lockedMatrix(lock, fill);
   const result = paintContent(content, p, tolerance, (shape) => paintBucket(shape, p, fill, { ...options, ...(matrix ? { lock: matrix } : {}) }));
-  if (result.kind !== 'painted' || !fill.gradient || lock.on) return { result, lock };
+  if (result.kind !== 'painted' || (!fill.gradient && !fill.bitmap) || lock.on) return { result, lock };
   const index = groupAt(result.content.elements, p, tolerance);
   const shape = index !== null ? bakeElement(result.content.elements[index]!).shape : result.content.shape;
   return { result, lock: lockFillAfterPaint(lock, fillAt(shape, p)) };

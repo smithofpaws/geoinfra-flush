@@ -1,5 +1,5 @@
 // A cor que o original dá a cada índice de cor do arquivo (código 62), 1 a 255: dado medido, não uma regra. Sem 62, BYBLOCK (0), BYLAYER (256) e o que sai da faixa: preto.
-// Além do original, a cor verdadeira (420) manda sobre o índice e a transparência (440) dá o alfa.
+// Além do original, a cor verdadeira (420) manda sobre o índice e a transparência (440) dá o alfa; dentro de um bloco o BYBLOCK (62 = 0, 440 de tipo 1) toma a pintura do INSERT que o chama.
 import type { DxfPaintCodes } from './dxfParse';
 
 /** A cor que o original dá a cada índice 1 a 255 (DXF_ACI_COLORS[i - 1]), "#rrggbb" canônica. */
@@ -48,12 +48,73 @@ export function dxfColor(index: number | null): string {
 
 /** O bit do `440` que diz "transparência por valor"; o byte de baixo é o alfa (255 opaco). */
 const TRANSPARENCY_BY_VALUE = 0x02000000;
+/** Os dois bits de tipo do `440`: 1 = BYBLOCK, 2 = por valor (0 = BYLAYER). */
+const TRANSPARENCY_KIND = 0x03000000;
+const TRANSPARENCY_BYBLOCK = 0x01000000;
 
-/** A cor canônica ("#rrggbb" ou "#rrggbbaa") de uma entidade: o 420 manda sobre o 62 (dxfColor); o 440 com 0x02000000 dá o alfa, e BYBLOCK, BYLAYER ou ausente são opacos. */
-export function dxfPaint(codes: DxfPaintCodes): string {
-  const base = codes.rgb !== undefined ? `#${(codes.rgb & 0xffffff).toString(16).padStart(6, '0')}` : dxfColor(codes.color);
+/** O que um INSERT passa adiante para o BYBLOCK de dentro: a cor 0xRRGGBB e o alfa 0..255. */
+export interface DxfBlockPaint {
+  readonly rgb: number;
+  readonly alpha: number;
+}
+/** O BYBLOCK no nível do arquivo, que não está dentro de bloco nenhum: preto e opaco. */
+export const DXF_TOP_PAINT: DxfBlockPaint = { rgb: 0, alpha: 255 };
+
+/** O índice (62) é BYBLOCK (0) e não há cor verdadeira por cima. */
+export const isByBlockColor = (codes: DxfPaintCodes): boolean => codes.rgb === undefined && codes.color === 0;
+/** A transparência (440) é BYBLOCK. */
+export const isByBlockAlpha = (codes: DxfPaintCodes): boolean => codes.transparency !== undefined && (codes.transparency & TRANSPARENCY_KIND) === TRANSPARENCY_BYBLOCK;
+
+/** A cor 0xRRGGBB: o 420 manda sobre o 62; o 62 em 0 (BYBLOCK) é a cor que o INSERT passa; o resto, pela tabela (BYLAYER e ausente: preto). */
+function rgbOf(codes: DxfPaintCodes, byBlock: DxfBlockPaint | undefined): number {
+  if (codes.rgb !== undefined) return codes.rgb & 0xffffff;
+  if (codes.color === 0 && byBlock) return byBlock.rgb;
+  return parseInt(dxfColor(codes.color).slice(1), 16);
+}
+
+/** O alfa 0..255: o 440 por valor dá o do byte baixo, BYBLOCK o que o INSERT passa; BYLAYER, ausente e o resto são opacos. */
+function alphaOf(codes: DxfPaintCodes, byBlock: DxfBlockPaint | undefined): number {
   const t = codes.transparency;
-  if (t === undefined || (t & TRANSPARENCY_BY_VALUE) === 0) return base;
-  const alpha = t & 0xff;
+  if (t === undefined) return 255;
+  if ((t & TRANSPARENCY_BY_VALUE) !== 0) return t & 0xff;
+  if (byBlock && isByBlockAlpha(codes)) return byBlock.alpha;
+  return 255;
+}
+
+/**
+ * A cor canônica ("#rrggbb" ou "#rrggbbaa") de uma entidade: o 420 manda sobre o 62 (dxfColor); o 440 com 0x02000000 dá o alfa, e BYLAYER ou ausente são opacos. `byBlock` é o que o INSERT de fora
+ * passa para o BYBLOCK (cor 62 = 0 e transparência 0x01000000); sem ele, BYBLOCK é preto e opaco, como no nível do arquivo.
+ */
+export function dxfPaint(codes: DxfPaintCodes, byBlock?: DxfBlockPaint): string {
+  const base = `#${rgbOf(codes, byBlock).toString(16).padStart(6, '0')}`;
+  const alpha = alphaOf(codes, byBlock);
   return alpha === 0xff ? base : `${base}${alpha.toString(16).padStart(2, '0')}`;
+}
+
+/** O que a entidade (um INSERT ou uma cota) passa adiante para o BYBLOCK do bloco que ela chama: a própria pintura dela, com o BYBLOCK dela resolvido pelo que veio de fora. */
+export function dxfBlockPaint(codes: DxfPaintCodes, byBlock: DxfBlockPaint): DxfBlockPaint {
+  return { rgb: rgbOf(codes, byBlock), alpha: alphaOf(codes, byBlock) };
+}
+
+/** Os canais de cada cor da tabela, na ordem dos índices, para a busca da cor mais perto sem refazer o parse. */
+const ACI_CHANNELS: readonly (readonly [number, number, number])[] = DXF_ACI_COLORS.map((c) => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)]);
+
+/**
+ * O índice (1 a 255) da cor da tabela mais perto de `color` ("#rrggbb" ou "#rrggbbaa", o alfa é ignorado) pela soma das diferenças absolutas de R, G e B, como o
+ * original ao gravar; empate fica no menor índice (o vermelho puro é 1, não 10). Cor que não é hexadecimal vira preto (7).
+ */
+export function nearestDxfColor(color: string): number {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:[0-9a-f]{2})?$/i.exec(color);
+  if (!m) return 7;
+  const [r, g, b] = [parseInt(m[1]!, 16), parseInt(m[2]!, 16), parseInt(m[3]!, 16)];
+  let best = 1;
+  let bestDistance = Infinity;
+  ACI_CHANNELS.forEach(([cr, cg, cb], i) => {
+    const d = Math.abs(cr - r) + Math.abs(cg - g) + Math.abs(cb - b);
+    if (d < bestDistance) {
+      bestDistance = d;
+      best = i + 1;
+    }
+  });
+  return best;
 }

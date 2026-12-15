@@ -14,6 +14,7 @@ import {
   planScreenHistoryStep,
   sceneNames,
   screenById,
+  screenChain,
   screenMatrix,
   screenOutlineKey,
   screenOutlineRows,
@@ -51,6 +52,13 @@ describe('modelo das telas', () => {
     const m = screenMatrix(doc, 'screen-4');
     expect([m.tx, m.ty]).toEqual([275 - 50 - 10, 180 - 15]);
     expect(screenMatrix(createDocument('x'))).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 });
+  });
+  it('screenChain lista as translações da raiz até a tela (a atual por padrão) e é vazia sem telas ou com id inexistente', () => {
+    const doc = screensDocument(1);
+    expect(screenChain(doc, 'screen-4')).toEqual({ x: [275, -50, -10], y: [180, -15, 0] });
+    expect(screenChain(switchScreen(doc, 'screen-3'))).toEqual({ x: [275, -50], y: [180, -15] });
+    expect(screenChain(doc, 'nope')).toEqual({ x: [], y: [] });
+    expect(screenChain(createDocument('x'))).toEqual({ x: [], y: [] });
   });
   it('sceneNames usa o nome da cena com telas e o das timelines sem', () => {
     expect(sceneNames(screensDocument(1))).toEqual(['Scene 1']);
@@ -185,6 +193,17 @@ describe('palco da tela', () => {
     };
     // Na raiz: slide1 e slide2 são Slide (de fora), slide2a e slide2b sem tipo (no fundo).
     expect(screenStage(untyped(doc))!.backdrop.below.length).toBeGreaterThan(screenStage(doc)!.backdrop.below.length);
+  });
+  it('o palco de uma tela traz as translações das telas da raiz até ela, por eixo', () => {
+    const doc = screensDocument(1);
+    // presentation (275, 180) > slide2 (-50, -15) > slide2a (-10, 0): a soma é o offset do palco.
+    const stage = screenStage(switchScreen(doc, 'screen-4'))!;
+    expect(stage.sampling).toEqual({ x: [275, -50, -10], y: [180, -15, 0] });
+    expect(stage.sampling.x.reduce((a, b) => a + b, 0)).toBe(stage.offset[0]);
+    expect(stage.sampling.y.reduce((a, b) => a + b, 0)).toBe(stage.offset[1]);
+    // Na raiz só a dela; a miniatura pede a de outra tela.
+    expect(screenStage(doc)!.sampling).toEqual({ x: [275], y: [180] });
+    expect(screenStage(doc, 'screen-3')!.sampling).toEqual({ x: [275, -50], y: [180, -15] });
   });
   it('a miniatura pede o palco de outra tela', () => {
     const doc = screensDocument(1);

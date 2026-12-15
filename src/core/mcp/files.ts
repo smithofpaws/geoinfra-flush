@@ -3,6 +3,7 @@
 // Nada aqui muda o mundo recebido, grava arquivo nem é passo de Desfazer. Puro: a gravação é do main e os bytes, do renderer.
 import type { Doc } from '../document';
 import type { DocumentPropertiesChange } from '../documentProperties';
+import { dxfExportExtents } from '../dxf/dxfExport';
 import {
   EXPORT_ALERTS,
   GIF_COLORS_LIST,
@@ -253,16 +254,23 @@ const IMAGE_OPTIONS = ['include', 'resolution', 'width', 'height', ...PNG_ONLY, 
 export const screensExportText = (id: number): string => `Document ${id} has screens: exporting it is not available yet.`;
 
 function exportImage(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<McpFilePlan> {
-  const path = checkPath(args.path as string, env, ['png', 'jpg', 'jpeg', 'svg'], '.png, .jpg, .jpeg or .svg');
+  const path = checkPath(args.path as string, env, ['png', 'jpg', 'jpeg', 'svg', 'dxf'], '.png, .jpg, .jpeg, .svg or .dxf');
   if (!path.ok) return path;
   const ext = extensionOf(path.value);
-  const format = ext === 'png' ? 'png' : ext === 'svg' ? 'svg' : 'jpeg';
+  const format = ext === 'png' ? 'png' : ext === 'svg' ? 'svg' : ext === 'dxf' ? 'dxf' : 'jpeg';
   const target = resolveTarget(world, args, { frame: true });
   if (!target.ok) return target;
   const { entry, doc } = target.value;
   if (doc.screens) return failOutcome(screensExportText(entry.id));
   const source = exportSource(doc, target.value.symbolId, target.value.frame, target.value.scene);
   const overwrite = args.overwrite === true;
+  if (format === 'dxf') {
+    if (IMAGE_OPTIONS.some((n) => args[n] !== undefined)) return bad('dxf has no options');
+    // O tamanho do arquivo é o da caixa do desenho em twips, em pixels do palco (1 px = 20 twips).
+    const extents = dxfExportExtents(source);
+    const request: ExportRequest = { format: 'dxf' };
+    return okOutcome({ kind: 'image', document: entry.id, path: path.value, overwrite, doc, source, request, width: (extents.maxX - extents.minX) / 20, height: extents.height / 20, options: {} });
+  }
   if (format === 'svg') {
     if (IMAGE_OPTIONS.some((n) => args[n] !== undefined)) return bad('svg has no options');
     const request: ExportRequest = { format: 'svg' };

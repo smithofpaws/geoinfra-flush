@@ -93,7 +93,7 @@ export function ScenePanel(props: ScenePanelProps) {
               }}
               onDoubleClick={() => !props.screens && setEditing({ index: i, text: name })}
             >
-              <span className="scene-row-icon" data-layout={i === 0 ? 'scene.rowIcon' : undefined}>{Icon.scene}</span>
+              <span className="scene-row-icon" data-layout={i === 0 ? 'scene.rowIcon' : undefined}>{Icon.scene14}</span>
               {editing?.index === i ? (
                 <input
                   autoFocus
@@ -116,9 +116,9 @@ export function ScenePanel(props: ScenePanelProps) {
           {gap !== null && <div className="scene-drop" style={{ top: gap * ROW - 1 }} />}
         </div>
         <div className="scene-footer" data-layout="scene.footer">
-          <button data-layout="scene.addScene" title="Add Scene" disabled={symbolEdit || props.screens} onClick={props.onAdd}>{Icon.addScene}</button>
-          <button data-layout="scene.duplicateScene" title="Duplicate Scene" disabled={symbolEdit || props.screens} onClick={props.onDuplicate}>{Icon.duplicateScene}</button>
-          <button data-layout="scene.deleteScene" title="Delete Scene" disabled={symbolEdit || props.screens} onClick={(e) => props.onDelete(e.ctrlKey)}>{Icon.deleteScene}</button>
+          <button data-layout="scene.addScene" title="Add Scene" disabled={symbolEdit || props.screens} onClick={props.onAdd}>{Icon.addScene10}</button>
+          <button data-layout="scene.duplicateScene" title="Duplicate Scene" disabled={symbolEdit || props.screens} onClick={props.onDuplicate}>{Icon.duplicateScene10}</button>
+          <button data-layout="scene.deleteScene" title="Delete Scene" disabled={symbolEdit || props.screens} onClick={(e) => props.onDelete(e.ctrlKey)}>{Icon.deleteScene10}</button>
           <div className="scene-footer-scroll" data-layout="scene.horizontalScrollbar" />
         </div>
       </div>

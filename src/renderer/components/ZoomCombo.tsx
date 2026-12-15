@@ -2,6 +2,7 @@
 // Nenhuma regra mora aqui: o texto mostrado, o que cada item faz e o que o texto digitado vale são de core/view.ts (zoomListText, parseZoomInput).
 import { useEffect, useRef, useState } from 'react';
 import { ZOOM_LIST_ITEMS } from '../../core/view';
+import { Icon } from '../icons';
 
 interface Props {
   /** O que a lista mostra (o nome do item escolhido nela ou a porcentagem). */
@@ -57,7 +58,7 @@ export function ZoomCombo({ text, onChoose, onTyped }: Props) {
         }}
       />
       <button className="zoom-arrow" aria-label="Zoom list" tabIndex={-1} onClick={() => setOpen((v) => !v)}>
-        <svg width="7" height="5" viewBox="0 0 7 5"><path d="M0 0h7L3.5 5z" fill="currentColor" /></svg>
+        {Icon.comboArrow}
       </button>
       {open && (
         <div className="zoom-list" role="listbox">

@@ -17,6 +17,7 @@ import {
 } from '../../core/colorEffect';
 import { opaqueColor } from '../../core/color';
 import { ColorChip } from './SidePanels';
+import { RubySlider } from './RubySlider';
 
 interface FieldGestures {
   /** Um gesto: o App grava o passo (fora de arraste) e aplica. */
@@ -112,8 +113,8 @@ function SliderRow(props: { label: string; field: ColorEffectField; value: numbe
   return (
     <div className="prop-row cfx-row">
       <span className="prop-label">{props.label}</span>
-      <input
-        type="range" className="prop-slider cfx-slider" data-cfx-slider={props.field} min={min} max={max} step={1} value={props.value ?? min}
+      <RubySlider
+        className="prop-slider cfx-slider" data-cfx-slider={props.field} min={min} max={max} step={1} value={props.value ?? min}
         // O arraste atualiza ao vivo e vale um passo só, gravado ao soltar (contra -b-drag).
         onPointerDown={() => props.onDrag('begin')}
         // Solta e larga o foco: com o slider focado os atalhos (Ctrl+Z) não chegariam ao App.

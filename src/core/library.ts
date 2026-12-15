@@ -2,8 +2,9 @@
 // Comportamento como o original. Código puro e imutável: nenhuma função muda o
 // documento que recebe; `null` (ou `{ refused }`) quer dizer "nada muda, sem passo de Desfazer".
 
+import { MISSING_BITMAP_FILL_COLOR } from './bitmapFill';
 import type { Doc, FrameElement, Keyframe, LibraryFolder, MediaItem, SymbolItem, SymbolType, Timeline } from './document';
-import { bitmapFillIds, type Shape } from './shape';
+import { bitmapFillIds, type Fill, type Shape } from './shape';
 import { fontSymbolRef, isFontSymbolRef, rewriteFontSymbolRuns } from './text/fontSymbol';
 import { compareLibraryNames, libraryCountText, libraryOf, resolveInstances, SYMBOL_TYPE_LABELS } from './symbol';
 import { mapScreenTimelines, screenTimelines } from './screenTree';
@@ -348,6 +349,66 @@ function placeSymbol(item: SymbolItem, name: string, target: string | undefined)
   return root;
 }
 
+/** A forma com os preenchimentos de bitmap dos itens de `gone` trocados por sólido vermelho (um Fill novo por Fill de origem); a mesma forma se nenhum usa. */
+function solidifyShape(shape: Shape, gone: ReadonlySet<string>): Shape {
+  if (!shape.edges.some((e) => (e.left?.bitmap && gone.has(e.left.bitmap.mediaId)) || (e.right?.bitmap && gone.has(e.right.bitmap.mediaId)))) return shape;
+  const fills = new Map<Fill, Fill>();
+  const red = (f: Fill | null): Fill | null => {
+    if (!f?.bitmap || !gone.has(f.bitmap.mediaId)) return f;
+    let n = fills.get(f);
+    if (!n) fills.set(f, (n = { color: MISSING_BITMAP_FILL_COLOR }));
+    return n;
+  };
+  return { edges: shape.edges.map((e) => (e.left?.bitmap || e.right?.bitmap ? { ...e, left: red(e.left), right: red(e.right) } : e)) };
+}
+
+/**
+ * Os preenchimentos de bitmap cujo item está em `gone` viram sólido MISSING_BITMAP_FILL_COLOR (o que o original faz na hora ao apagar o
+ * item): o desenho solto e cada grupo ou Drawing Object, em cenas, telas e símbolos, sem descer no conteúdo resolvido de uma
+ * instância. O mesmo documento se nada muda; a geometria e os traços não mudam.
+ */
+export function solidifyMissingBitmapFills(doc: Doc, gone: ReadonlySet<string>): Doc {
+  if (gone.size === 0) return doc;
+  const mapList = (list: readonly FrameElement[]): readonly FrameElement[] => {
+    let changed = false;
+    const out = list.map((e): FrameElement => {
+      if (e.instance || e.bitmap) return e;
+      const shape = solidifyShape(e.shape, gone);
+      const children = mapList(e.elements);
+      if (shape === e.shape && children === e.elements) return e;
+      changed = true;
+      return { ...e, shape, elements: children };
+    });
+    return changed ? out : list;
+  };
+  const mapTimeline = (t: Timeline): Timeline => {
+    let changed = false;
+    const layers = t.layers.map((l) => {
+      let kChanged = false;
+      const keyframes = l.keyframes.map((k): Keyframe => {
+        const shape = solidifyShape(k.shape, gone);
+        const elements = mapList(k.elements);
+        if (shape === k.shape && elements === k.elements) return k;
+        kChanged = true;
+        return { ...k, shape, elements: [...elements] };
+      });
+      if (!kChanged) return l;
+      changed = true;
+      return { ...l, keyframes };
+    });
+    return changed ? { ...t, layers } : t;
+  };
+  const timelines = doc.timelines.map(mapTimeline);
+  const library = doc.library?.map((i) => {
+    const timeline = mapTimeline(i.timeline);
+    return timeline === i.timeline ? i : { ...i, timeline };
+  });
+  const libraryChanged = !!library && library.some((i, k) => i !== doc.library![k]);
+  const withScreens = mapScreenTimelines(doc, mapTimeline);
+  if (!libraryChanged && !timelines.some((t, k) => t !== doc.timelines[k]) && withScreens === doc) return doc;
+  return { ...withScreens, ...(library ? { library } : {}), timelines };
+}
+
 /**
  * Apaga os itens `ids` (pasta leva tudo o que tem dentro, qualquer nível) e as instâncias dos símbolos apagados em todo lugar
  * (resolveInstances, como deleteSymbol). Library ou libraryFolders vazias → sem a chave. `symbols`: os ids de símbolo apagados (para
@@ -365,7 +426,9 @@ export function deleteLibraryItems(doc: Doc, ids: readonly string[]): { doc: Doc
   // O bitmap apagado leva as instâncias dele (resolveInstances tira o elemento de mídia que não existe).
   const media = mediaItemsOf(doc).filter((m) => !goneIds.has(m.id));
   const next: Doc = { ...rest, ...(library.length ? { library } : {}), ...(folders.length ? { libraryFolders: folders } : {}), ...(media.length ? { media } : {}) };
-  return { doc: resolveInstances(next), symbols };
+  // O preenchimento que usava um bitmap apagado vira sólido vermelho na hora, no mesmo passo.
+  const goneBitmaps = new Set(mediaItemsOf(doc).filter((m) => m.kind === 'bitmap' && goneIds.has(m.id)).map((m) => m.id));
+  return { doc: resolveInstances(solidifyMissingBitmapFills(next, goneBitmaps)), symbols };
 }
 
 /** As pastas para a árvore da janela Move to: todas, cada nível por nome crescente, com a profundidade. */

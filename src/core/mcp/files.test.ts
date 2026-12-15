@@ -175,6 +175,17 @@ describe('export_image', () => {
     expect(ok({}).overwrite).toBe(false);
   });
 
+  it('export_image com .dxf: plano sem opções, tamanho da caixa em px; opção de imagem é erro; a extensão aceita aparece no erro', () => {
+    // Documento vazio: a caixa de 1440 x 1440 twips são 72 x 72 px.
+    expect(ok({ path: 'C:\\out\\a.dxf' })).toMatchObject({ request: { format: 'dxf' }, options: {}, width: 72, height: 72 });
+    expect(ok({ path: 'C:\\out\\A.DXF', overwrite: true })).toMatchObject({ request: { format: 'dxf' }, overwrite: true });
+    const err = (args: Record<string, unknown>) => message(runFileTool(world1(), env(), 'export_image', { path: 'C:\\o\\a.dxf', ...args }));
+    expect(err({ include: 'full' })).toBe('Invalid arguments: dxf has no options.');
+    expect(err({ quality: 1 })).toBe('Invalid arguments: dxf has no options.');
+    expect(err({ width: 100 })).toBe('Invalid arguments: dxf has no options.');
+    expect(err({ path: 'C:\\o\\a.dwg' })).toBe('Invalid arguments: path must end with .png, .jpg, .jpeg, .svg or .dxf.');
+  });
+
   it('export_image: width, height e resolution como os campos ligados da janela (typeWidth, typeHeight, typeResolution) com o aviso da Resolution e dos 8000 px', () => {
     const full = ok({ include: 'full', width: 1100 });
     expect([full.width, full.height]).toEqual([1100, 800]);
@@ -204,8 +215,8 @@ describe('export_image', () => {
     expect(err({ path: 'C:\\o\\a.svg', quality: 1 })).toBe('Invalid arguments: svg has no options.');
     expect(err({ path: 'C:\\o\\a.svg', include: 'full' })).toBe('Invalid arguments: svg has no options.');
     expect(err({ path: 'a.png' })).toBe('Invalid arguments: path must be absolute.');
-    expect(err({ path: 'C:\\o\\a.gif' })).toBe('Invalid arguments: path must end with .png, .jpg, .jpeg or .svg.');
-    expect(err({ path: 'C:\\o\\a' })).toBe('Invalid arguments: path must end with .png, .jpg, .jpeg or .svg.');
+    expect(err({ path: 'C:\\o\\a.gif' })).toBe('Invalid arguments: path must end with .png, .jpg, .jpeg, .svg or .dxf.');
+    expect(err({ path: 'C:\\o\\a' })).toBe('Invalid arguments: path must end with .png, .jpg, .jpeg, .svg or .dxf.');
     expect(err({ frame: 5 })).toBe('Frame 5 is outside the timeline (1 to 1).');
     expect(err({ symbol: 'Nope' })).toBe('Symbol "Nope" is not in the library of Untitled-1.');
     expect(err({ include: 'all' })).toBe('Invalid arguments: include must be one of minimum, full.');

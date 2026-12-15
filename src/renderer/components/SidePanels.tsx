@@ -24,7 +24,8 @@ import { DEFAULT_STROKE_SETTINGS, STROKE_THICKNESS_LIMITS, clampThickness, color
 import { STROKE_SCALE_LIST, STROKE_STYLE_LIST, strokeStyleControls } from '../../core/strokeStyle';
 import { HAIRLINE_THICKNESS, lineShape, type StrokeScale, type StrokeStyleItem } from '../../core/shape';
 import { drawStrokes } from '../drawShape';
-import { COLOR_MENU_COMMANDS, colorMenuMarks, gradientEditChange, paintTypeOf, pickerGradientChange, typeChange, type ColorMode, type PaintType } from '../../core/colorPanel';
+import { COLOR_MENU_COMMANDS, bitmapTypeEnabled, colorMenuMarks, gradientEditChange, paintTypeOf, pickerGradientChange, typeChange, type BitmapChoice, type ColorMode, type PaintType } from '../../core/colorPanel';
+import { BitmapThumb } from './BitmapThumb';
 import { colorFieldChange, colorFieldValue, liveHsbNumbers, type ColorField } from '../../core/colorSlider';
 import { acceptsHsbText, hsbFieldCommit, hsbFieldText, syncHsbPanel, type HsbChannel, type HsbPanel } from '../../core/hsb';
 import { ColorFieldSlider } from './ColorFieldSlider';
@@ -67,6 +68,7 @@ import type { InfoPanelActions } from '../infoPanelActions';
 import { PUBLISH_BODY_HEIGHT, playerLabel, type PublishRow, publishSectionLayout, publishSettingsOf, scriptLabel } from '../../core/publish';
 import { UnavailableContext } from '../unavailableContext';
 import { UiThemeContext } from '../themeActions';
+import { RubySlider } from './RubySlider';
 
 export type ColorTarget = PaintTarget;
 
@@ -148,8 +150,10 @@ export function PanelMenu(props: {
 }
 
 /** Amostra de cor; `null` é "No color" e `mixed` ("---") é mais de uma cor na seleção. */
-export function Swatch({ color, mixed, gradient, layout }: { color: string | null; mixed?: boolean; gradient?: Gradient; layout?: string }) {
+export function Swatch({ color, mixed, gradient, bitmap, layout }: { color: string | null; mixed?: boolean; gradient?: Gradient; bitmap?: string; layout?: string }) {
   if (mixed) return <span className="chip mixed" data-layout={layout}>---</span>;
+  // O bitmap: a miniatura dele estica na caixa, sobre o fundo de alfa.
+  if (bitmap) return <span className="chip bitmap" data-layout={layout}><BitmapThumb mediaId={bitmap} mode="fill" /></span>;
   // O gradiente vai em --chip-paint (CSS), por cima da grade de alfa.
   if (gradient) return <span className="chip gradient" data-layout={layout} style={{ '--chip-paint': gradientCss(gradient) } as CSSProperties} />;
   // A cor (com alfa) vai em --chip-color e aparece por cima da grade (styles.css); alfa 0 deixa só a grade, que não é o "sem cor" riscado.
@@ -176,6 +180,8 @@ export function ColorChip(props: {
   onPick: (hex: string | null) => void;
   /** A caixa está em gradiente (a amostra e o seletor sem o número Alpha). */
   gradient?: Gradient;
+  /** A caixa está em bitmap: o id do item da Library, que a amostra mostra. */
+  bitmap?: string;
   /** O clique numa amostra da fileira de gradientes do seletor; ausente = o seletor sem a fileira. */
   onPickGradient?: (gradient: Gradient) => void;
   /** O ícone que vem antes da amostra (as caixas do Tools têm o ícone dentro). */
@@ -191,7 +197,7 @@ export function ColorChip(props: {
   // A janela de cores do sistema responde depois que o seletor fechou: o onPick chamado é sempre o mais novo (não o do clique).
   const pickRef = useRef(props.onPick);
   pickRef.current = props.onPick;
-  const swatch = <Swatch color={props.color === 'mixed' ? null : props.color} mixed={props.color === 'mixed'} gradient={props.gradient} layout={props.layoutSwatch} />;
+  const swatch = <Swatch color={props.color === 'mixed' ? null : props.color} mixed={props.color === 'mixed'} gradient={props.gradient} bitmap={props.bitmap} layout={props.layoutSwatch} />;
   const icon = props.children && <span className="chip-icon" data-layout={props.layoutIcon}>{props.children}</span>;
   if (props.inert) {
     return (
@@ -271,11 +277,21 @@ interface ColorProps {
   onColorMode: (mode: ColorMode) => void;
   /** A lista do Swatches, a selecionada, a divisória e o menu do painel. */
   swatches: SwatchesActions;
+  /** Os bitmaps da Library na ordem da lista do Type Bitmap (colorBitmapList). */
+  bitmaps: readonly BitmapChoice[];
+  /** Type > Bitmap: o App escolhe o bitmap (o lembrado ou o primeiro) ou, com a Library sem bitmaps, abre o Import. */
+  onBitmapType: () => void;
+  /** Um clique numa célula da lista: o preenchimento com aquele bitmap. */
+  onBitmapCell: (bitmap: BitmapChoice) => void;
+  /** O botão Import...: o Import to Library; o primeiro importado fica escolhido. */
+  onImportBitmap: () => void;
 }
 
 function ColorMixer(p: ColorProps) {
   const paint = p.target === 'stroke' ? p.strokePaint : p.fillPaint;
   const gradient = paint?.gradient;
+  // Com Bitmap o painel troca os campos de cor, o seletor e a prévia pelo botão Import... e pela lista de bitmaps da Library.
+  const bitmap = paint?.bitmap?.mediaId;
   // O ponteiro selecionado: 0 ao entrar num gradiente, preso ao número de ponteiros quando o mostrado muda.
   const [stopIndex, setStopIndex] = useState(0);
   // Entrar num gradiente (o mostrado era cor sólida ou "sem cor") volta ao ponteiro 0, como o replay dos roteiros grad-* (estado derivado do React).
@@ -435,6 +451,7 @@ function ColorMixer(p: ColorProps) {
                 title={t === 'stroke' ? 'Stroke color' : 'Fill color'}
                 color={t === p.target && gestureColor ? gestureColor : ((t === 'stroke' ? p.strokePaint : p.fillPaint)?.color ?? null)}
                 gradient={t === p.target ? liveGradient : (t === 'stroke' ? p.strokePaint : p.fillPaint)?.gradient}
+                bitmap={(t === 'stroke' ? p.strokePaint : p.fillPaint)?.bitmap?.mediaId}
                 alpha={chipAlpha((t === 'stroke' ? p.strokePaint : p.fillPaint)?.color ?? null)}
                 noColorEnabled={t === 'stroke' ? p.noColorStroke : p.noColorFill}
                 onPickGradient={(g) => p.onPaint(pickerGradientChange(t, g))}
@@ -443,9 +460,9 @@ function ColorMixer(p: ColorProps) {
             </div>
           ))}
           <div className="color-actions">
-            <button className="mini-button" data-layout="color.blackWhite" title="Black and white" onClick={p.onBlackWhite}>{Icon.blackWhite}</button>
-            <button className="mini-button" data-layout="color.noColor" title="No color" disabled={!p.noColorEnabled} onClick={() => p.onPaint(colorChangeFor(p.target, null))}>{Icon.noColor}</button>
-            <button className="mini-button" data-layout="color.swap" title="Swap colors" onClick={p.onSwapColors}>{Icon.swap}</button>
+            <button className="mini-button" data-layout="color.blackWhite" title="Black and white" onClick={p.onBlackWhite}>{Icon.blackWhite12}</button>
+            <button className="mini-button" data-layout="color.noColor" title="No color" disabled={!p.noColorEnabled} onClick={() => p.onPaint(colorChangeFor(p.target, null))}>{Icon.noColor12}</button>
+            <button className="mini-button" data-layout="color.swap" title="Swap colors" onClick={p.onSwapColors}>{Icon.swap12}</button>
           </div>
         </div>
         <label className="mixer-type">
@@ -455,6 +472,11 @@ function ColorMixer(p: ColorProps) {
             data-prop="paint-type"
             value={paintTypeOf(paint)}
             onChange={(e) => {
+              // O Bitmap escolhe na lista da Library (ou abre o Import com ela vazia); os outros tipos vêm do typeChange.
+              if (e.target.value === 'bitmap') {
+                p.onBitmapType();
+                return;
+              }
               const change = typeChange(p.target, e.target.value as PaintType, paint, p.toolbar);
               if (change) p.onPaint(change);
             }}
@@ -463,10 +485,22 @@ function ColorMixer(p: ColorProps) {
             <option value="solid">Solid</option>
             <option value="linear">Linear</option>
             <option value="radial">Radial</option>
-            <option value="bitmap" disabled>Bitmap</option>
+            <option value="bitmap" disabled={!bitmapTypeEnabled(p.target)}>Bitmap</option>
           </select>
         </label>
       </div>
+      {bitmap && (
+        <>
+          <button className="mixer-import" data-layout="color.import" onClick={p.onImportBitmap}>Import...</button>
+          <div className="mixer-bitmaps" data-layout="color.bitmaps" data-bitmap-list>
+            {p.bitmaps.map((b) => (
+              <button key={b.mediaId} className={`bitmap-cell${b.mediaId === bitmap ? ' selected' : ''}`} title={b.name} data-bitmap-cell={b.name} onClick={() => p.onBitmapCell(b)}>
+                <BitmapThumb mediaId={b.mediaId} mode="cell" />
+              </button>
+            ))}
+          </div>
+        </>
+      )}
       {gradient && (
         <div className="mixer-gradient">
           <div className="mixer-gradient-options">
@@ -503,7 +537,7 @@ function ColorMixer(p: ColorProps) {
           />
         </div>
       )}
-      {current !== null && (
+      {current !== null && !bitmap && (
         <div className="mixer-body">
           <div className="mixer-fields">
             {p.colorMode === 'hsb' ? hsbField('h', 'H', 'R') : channel('r', 'R')}
@@ -565,7 +599,7 @@ function ColorMixer(p: ColorProps) {
       {gradient ? (
         <div className="mixer-preview gradient" data-layout="color.preview" style={{ '--chip-paint': gradientCss(liveGradient!) } as CSSProperties} />
       ) : (
-        current !== null && (
+        current !== null && !bitmap && (
           <div
             className={`mixer-preview${gestureColor ? ' split' : ''}`}
             data-layout="color.preview"
@@ -681,9 +715,7 @@ function SwatchesPanel({ actions }: { actions: SwatchesActions }) {
         onPointerDown={onSplitterDown}
         onPointerMove={onSplitterMove}
       >
-        <svg viewBox="0 0 10 5" aria-hidden="true">
-          <path d="M5 0 L8 2 H6 V3 H8 L5 5 L2 3 H4 V2 H2 Z" fill="currentColor" />
-        </svg>
+        {Icon.splitterGrip}
       </div>
       {/* os gradientes do documento, sempre no preenchimento; fileiras de 7. */}
       <div className="swatches-gradients" data-layout="swatches.gradients" data-layout-vscroll="swatches.gradients.scroll" style={panes ? place(panes.gradientsTop, panes.gradientsHeight) : undefined} {...areaHandlers}>
@@ -752,8 +784,8 @@ const ALIGN_BUTTON_COMMANDS: Readonly<Record<string, AlignCommand | 'toStage'>> 
 const ALIGN_BUTTONS: readonly (readonly [string, ReactNode, number, number])[] = [
   ['Align left edge', Icon.alignLeft, 6, 21], ['Align horizontal center', Icon.alignHCenter, 30, 21], ['Align right edge', Icon.alignRight, 54, 21],
   ['Align top edge', Icon.alignTop, 90, 21], ['Align vertical center', Icon.alignVCenter, 114, 21], ['Align bottom edge', Icon.alignBottom, 138, 21],
-  ['Distribute top edge', Icon.distributeV, 6, 57], ['Distribute vertical center', Icon.distributeV, 30, 57], ['Distribute bottom edge', Icon.distributeV, 54, 57],
-  ['Distribute left edge', Icon.distributeH, 90, 57], ['Distribute horizontal center', Icon.distributeH, 114, 57], ['Distribute right edge', Icon.distributeH, 138, 57],
+  ['Distribute top edge', Icon.distributeTop, 6, 57], ['Distribute vertical center', Icon.distributeVCenter, 30, 57], ['Distribute bottom edge', Icon.distributeBottom, 54, 57],
+  ['Distribute left edge', Icon.distributeLeft, 90, 57], ['Distribute horizontal center', Icon.distributeHCenter, 114, 57], ['Distribute right edge', Icon.distributeRight, 138, 57],
   ['Align/Distribute to stage', Icon.toStage, 174, 57],
   ['Match width', Icon.matchWidth, 6, 93], ['Match height', Icon.matchHeight, 30, 93], ['Match width and height', Icon.matchBoth, 54, 93],
   ['Space evenly vertically', Icon.spaceV, 90, 93], ['Space evenly horizontally', Icon.spaceH, 114, 93],
@@ -942,7 +974,7 @@ interface PropertiesProps {
   onSwap?: () => void;
   swapEnabled?: boolean;
   /** O Properties do texto (campo escolhido, em edição ou a Text sem nada): o que mostrar, a caixa para X e Y e a mudança (o App aplica e grava o passo). null = sem painel de texto. */
-  text?: { view: TextPanelView; fontList: FontListProps; onFamily: (entry: FontFamilyEntry) => void; box: Box | null; position: Point | null; onChange: (change: TextChange) => void; filterList: readonly Filter[] | null } | null;
+  text?: { view: TextPanelView; fontList: FontListProps; onFamily: (entry: FontFamilyEntry, how: 'list' | 'typed') => void; box: Box | null; position: Point | null; onChange: (change: TextChange) => void; filterList: readonly Filter[] | null } | null;
   /** Smoothing do Brush (0 a 100) e a mudança dele: o campo da seção SMOOTHING do Properties do Brush. */
   brushSmoothing?: number;
   onBrushSmoothing?: (smoothing: number) => void;
@@ -1171,6 +1203,8 @@ interface FillStrokeProps {
   /** O gradiente de cada caixa (a amostra com gradiente e o seletor sem o Alpha). */
   strokeGradient?: Gradient;
   fillGradient?: Gradient;
+  /** O id do bitmap da Library que preenche (a amostra mostra a miniatura dele). */
+  fillBitmap?: string;
   /** O traço atributo por atributo; null = nenhum traço (controles desabilitados, campo 0.10, Cap e Join "—"). */
   stroke: StrokeSummary | null;
   onPaint: (change: PaintChange) => void;
@@ -1228,7 +1262,7 @@ function FillStrokeSection(p: FillStrokeProps) {
         <span className="prop-gap" />
         <ColorChip
           className="prop-chip" target="fill" title="Fill color" color={p.fillColor} alpha={p.fillAlpha ?? chipAlpha(p.fillColor)} inert={p.fillInert} noColorEnabled={p.noColorFill}
-          gradient={p.fillGradient} onPickGradient={(g) => p.onPaint(pickerGradientChange('fill', g))}
+          gradient={p.fillGradient} bitmap={p.fillBitmap} onPickGradient={(g) => p.onPaint(pickerGradientChange('fill', g))}
           onPick={(hex) => p.onPaint(colorChangeFor('fill', hex))}
         >
           {Icon.fillColor}
@@ -1237,8 +1271,8 @@ function FillStrokeSection(p: FillStrokeProps) {
       <fieldset className="prop-fields" disabled={p.disabled || !stroke}>
         <div className="prop-row">
           <span className="prop-label">Stroke:</span>
-          <input
-            type="range" className="prop-slider" min={STROKE_THICKNESS_LIMITS.min} max={STROKE_THICKNESS_LIMITS.max} step={0.05}
+          <RubySlider
+            className="prop-slider" data-prop="stroke-slider" min={STROKE_THICKNESS_LIMITS.min} max={STROKE_THICKNESS_LIMITS.max} step={0.05}
             value={stroke && stroke.thickness !== 'mixed' ? shownThickness(stroke.thickness) : STROKE_THICKNESS_LIMITS.min}
             // O arraste atualiza ao vivo e vale um passo só (o original grava ao soltar; aqui o passo é gravado na primeira mudança).
             onPointerDown={() => p.onPaintGesture('begin')}
@@ -1345,6 +1379,7 @@ function ToolProperties(p: PropertiesProps) {
         strokeUnused={strokeUnused}
         fillColor={style.fill ? style.fill.color : null}
         fillGradient={style.fill?.gradient}
+        fillBitmap={style.fill?.bitmap?.mediaId}
         strokeAlpha={alphaOf(p.toolbar.strokeColor)}
         fillAlpha={alphaOf(p.toolbar.fillColor)}
         stroke={toolbarStrokeSummary(p.toolbar)}
@@ -1406,6 +1441,7 @@ function SelectionFillStroke(props: { paint: PaintSummary; toolbar: ToolbarPaint
       strokeGradient={stroke?.gradient}
       fillColor={fill === 'mixed' ? 'mixed' : fill ? fill.color : null}
       fillGradient={fill && fill !== 'mixed' ? fill.gradient : undefined}
+      fillBitmap={fill && fill !== 'mixed' ? fill.bitmap?.mediaId : undefined}
       stroke={stroke}
       toolbar={props.toolbar}
       onOpenStrokeDialog={props.onOpenStrokeDialog}
@@ -1879,7 +1915,7 @@ function DocumentProperties(props: {
   const sepTop = (id: string): number | null => layout.seps.find((s) => s.id === id)?.top ?? null;
   const section = (id: PropertiesSection, top: number, label: string) => (
     <div className="doc-section clickable" style={{ top }} data-layout={`props.${id}.header`} data-open={open[id]} onClick={() => props.onToggleSection?.(id)}>
-      <svg className={`doc-triangle${open[id] ? '' : ' collapsed'}`} width="11" height="7" viewBox="0 0 11 7" data-layout={`props.${id}.triangle`}><path d="M0 0h11L5.5 7z" fill="currentColor" /></svg>
+      <span className={`doc-triangle icon-box${open[id] ? '' : ' collapsed'}`} data-layout={`props.${id}.triangle`}>{open[id] ? Icon.sectionOpen : Icon.sectionClosed}</span>
       <span className="doc-section-label" data-layout={`props.${id}.label`}>{label}</span>
     </div>
   );

@@ -22,9 +22,9 @@ describe('grayPress', () => {
   it('com o cinza recebendo, a Hand, o Lasso e a Pen usam o tratador da vista', () => {
     for (const t of ['hand', 'lasso', 'pen'] as ToolId[]) expect(grayPress(t, ON)).toBe('view');
   });
-  it('o Text não age no cinza', () => expect(grayPress('text', ON)).toBe('ignore'));
+  it('o Text age no cinza como no palco', () => expect(grayPress('text', ON)).toBe('stage'));
   it('as demais ferramentas usam os tratadores do palco', () => {
-    for (const t of tools.filter((x) => !['hand', 'lasso', 'pen', 'text'].includes(x))) expect(grayPress(t, ON), t).toBe('stage');
+    for (const t of tools.filter((x) => !['hand', 'lasso', 'pen'].includes(x))) expect(grayPress(t, ON), t).toBe('stage');
   });
   it('Pasteboard desligado: nada age no cinza, salvo a Hand', () => {
     for (const t of tools) expect(grayPress(t, OFF), t).toBe(t === 'hand' ? 'view' : 'ignore');
@@ -33,6 +33,7 @@ describe('grayPress', () => {
     expect(grayPress('selection', ISOLATED_OFF)).toBe('stage');
     expect(grayPress('lasso', ISOLATED_OFF)).toBe('view');
   });
+  it('edição isolada: o Text age no cinza mesmo com o Pasteboard desligado', () => expect(grayPress('text', ISOLATED_OFF)).toBe('stage'));
 });
 
 describe('onStage', () => {

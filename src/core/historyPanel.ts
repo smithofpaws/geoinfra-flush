@@ -19,6 +19,8 @@ export type StepName =
   | 'Arrange' | 'Align' | 'Distribute' | 'Match Size' | 'Space' | 'Union' | 'Intersect' | 'Punch' | 'Crop' | 'Fill Color' | 'Stroke' | 'Eraser' | 'Undefined'
   // Gradientes.
   | 'Fill Gradient'
+  // Bitmap no preenchimento (Color, célula da lista, balde).
+  | 'Fill Bitmap'
   // Soltar um item de outra Library na lista.
   | 'Modify Library Item'
   // OK da Bitmap Properties e da Sound Properties.
@@ -107,7 +109,7 @@ export type StepAction =
   | 'anchor.add' | 'anchor.delete' | 'anchor.convertClick' | 'anchor.convertDrag'
   | 'paint.fillColor' | 'paint.noFill' | 'paint.strokeColor' | 'paint.noStroke' | 'paint.thickness'
   | 'paint.strokeStyle' | 'paint.hairline' | 'paint.strokeDialog' | 'paint.scale' | 'paint.hinting'
-  | 'paint.cap' | 'paint.join' | 'paint.miter' | 'paint.fillGradient' | 'paint.strokeGradient' | 'paintBucket.gradient' | 'gradientTransform.drag'
+  | 'paint.cap' | 'paint.join' | 'paint.miter' | 'paint.fillGradient' | 'paint.strokeGradient' | 'paintBucket.gradient' | 'paint.fillBitmap' | 'paintBucket.bitmap' | 'gradientTransform.drag'
   | 'layer.insert' | 'layer.insertFolder' | 'layer.delete' | 'layer.rename' | 'layer.move' | 'layer.expand' | 'layer.expandAll'
   | 'layer.visibility' | 'layer.lock' | 'layer.outline' | 'layer.showAll' | 'layer.properties' | 'layer.alertYes' | 'layer.mask' | 'layer.showMasking' | 'layer.guide' | 'layer.motionGuide'
   | 'frames.insert' | 'frames.convertKeyframes' | 'frames.convertBlankKeyframes' | 'frames.insertKeyframe'
@@ -232,6 +234,7 @@ export const STEP_ACTIONS: Readonly<Record<StepAction, StepName>> = {
   'freeTransform.nudge': 'Move',
   paintBucket: 'Fill Color',
   'paintBucket.gradient': 'Fill Gradient',
+  'paintBucket.bitmap': 'Fill Bitmap',
   'gradientTransform.drag': 'Fill Transform',
   inkBottle: 'Stroke',
   'eraser.stroke': 'Eraser',
@@ -249,6 +252,7 @@ export const STEP_ACTIONS: Readonly<Record<StepAction, StepName>> = {
   'paint.noFill': 'Fill Color',
   'paint.strokeColor': 'Stroke Color',
   'paint.fillGradient': 'Fill Gradient',
+  'paint.fillBitmap': 'Fill Bitmap',
   'paint.strokeGradient': 'Stroke Color',
   'paint.noStroke': 'Edit Stroke',
   'paint.thickness': 'Stroke Size',
@@ -474,6 +478,7 @@ const LOOKS = new Map<string, StepLook>([
   ['Fill Color', { icon: 'paintBucket', noReplay: false }],
   // O ícone de comando com ×: o Color mexe na seleção, não é o balde.
   ['Fill Gradient', { icon: 'command', noReplay: true }],
+  ['Fill Bitmap', { icon: 'command', noReplay: true }],
   ['Fill Transform', { icon: 'fillTransform', noReplay: true }],
   ['Stroke', { icon: 'inkBottle', noReplay: false }],
   ['Stroke Color', { icon: 'inkBottle', noReplay: false }],
@@ -593,6 +598,8 @@ export function paintStepAction(change: PaintChange): StepAction {
       return 'paint.miter';
     case 'fillGradient':
       return 'paint.fillGradient';
+    case 'fillBitmap':
+      return 'paint.fillBitmap';
     case 'strokeGradient':
       return 'paint.strokeGradient';
     case 'strokePattern':
@@ -638,8 +645,8 @@ export const STROKE_GRADIENT_LINES: Readonly<Record<GradientGesture, number>> = 
 /** Quantas linhas a mudança grava com seleção: a tabela do gesto no traço em gradiente, uma em todo o resto. */
 export const paintStepLines = (change: PaintChange): number => paintStepActions(change).length;
 
-/** O passo do Paint Bucket: "Fill Gradient" com gradiente, "Fill Color" sem. */
-export const bucketStepAction = (fill: Fill): StepAction => (fill.gradient ? 'paintBucket.gradient' : 'paintBucket');
+/** O passo do Paint Bucket: "Fill Bitmap" com bitmap, "Fill Gradient" com gradiente, "Fill Color" sem. */
+export const bucketStepAction = (fill: Fill): StepAction => (fill.bitmap ? 'paintBucket.bitmap' : fill.gradient ? 'paintBucket.gradient' : 'paintBucket');
 
 /**
  * Um aperto no palco com esta ferramenta encerra a soma das setas: o original grava uma mudança de seleção a cada clique, mesmo na

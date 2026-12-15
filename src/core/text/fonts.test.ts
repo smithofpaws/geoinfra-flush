@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDocument, type Doc } from '../document';
 import { DEVICE_FONT_KIND } from './field';
-import { catalogFaceOf, facesNeeded, fontFamilyLabel, fontMappingMessage, fontMappingPrefsText, fontMappingRows, missingFonts, parseFontMappingPrefs, rememberFontMapping, resolveFace, substituteFonts, substituteStyles, withTrueFamilies, type FontMappingPrefs } from './fonts';
+import { catalogFaceOf, facesNeeded, fieldFaces, fontFamilyLabel, fontMappingMessage, fontMappingPrefsText, fontMappingRows, missingFonts, parseFontMappingPrefs, rememberFontMapping, resolveFace, resolveInFirstFamily, substituteFonts, substituteStyles, symbolSubstituteFace, withTrueFamilies, type FontMappingPrefs } from './fonts';
 import type { FontFaceInfo } from './sfnt';
 import { sampleField, sampleRun, textElement } from './fixtures';
 
@@ -207,5 +207,87 @@ describe('registro curto do .fla mais antigo (só a face, PostScript vazio)', ()
     expect(resolveFace(runs[1]!, { ...env, mapping: remembered })).toMatchObject({ info: { family: 'Impact' }, missing: true });
     // A fonte de dispositivo e a face vazia nunca entram.
     expect(missingFonts(docWith(short('_sans', { fontKind: DEVICE_FONT_KIND }), short('')), catalog)).toEqual([]);
+  });
+});
+
+describe('fonts: face de um trecho na família do 1º trecho', () => {
+  const timesRun = sampleRun({ face: 'Times New Roman', postScript: 'TimesNewRomanPSMT', bold: true });
+  const arialRun = sampleRun();
+
+  it('Dynamic: a família do 1º trecho com o estilo do próprio trecho (a face Bold de verdade); Static com link: a face do 1º trecho com o estilo sintético', () => {
+    expect(resolveInFirstFamily({ textType: 'dynamic' }, timesRun, arialRun, env)).toMatchObject({ info: { postScript: 'Arial-BoldMT' }, syntheticBold: false, missing: false });
+    expect(resolveInFirstFamily({ textType: 'static' }, timesRun, arialRun, env)).toMatchObject({ info: { postScript: 'ArialMT' }, syntheticBold: true, missing: false });
+    // o estilo que a família não tem fica sintético (só a Times normal e itálica no catálogo)
+    expect(resolveInFirstFamily({ textType: 'dynamic' }, sampleRun({ bold: true }), sampleRun({ face: 'Times New Roman', postScript: 'TimesNewRomanPSMT' }), env)).toMatchObject({ info: { postScript: 'TimesNewRomanPSMT' }, syntheticBold: true });
+  });
+
+  it('Dynamic com a família fora do catálogo (fonte de dispositivo): a resolução comum com o estilo do trecho', () => {
+    const device = sampleRun({ face: '_sans', postScript: '_sans', fontKind: DEVICE_FONT_KIND });
+    expect(resolveInFirstFamily({ textType: 'dynamic' }, timesRun, device, env)).toMatchObject({ info: { postScript: 'Arial-BoldMT' }, syntheticBold: false });
+  });
+
+  it('as faces do campo trazem a Bold da família do Dynamic com HTML, e não a do Static com link', () => {
+    const names = (over = {}): string[] => fieldFaces(sampleField({ runs: [arialRun, timesRun], ...over }), env).map((f) => f.postScript);
+    expect(names({ textType: 'dynamic', renderAsHTML: true })).toEqual(['ArialMT', 'TimesNewRomanPSMT', 'Arial-BoldMT']);
+    expect(names({ runs: [{ ...arialRun, url: 'x' }, { ...timesRun, url: 'x' }] })).toEqual(['ArialMT', 'TimesNewRomanPSMT']);
+  });
+});
+
+describe('fontes de símbolo: a substituta', () => {
+  const symbolFace = face('Symbol', 'Regular', 'SymbolMT', { codePages: 0x80000000, familyClass: 0x0c03, serifStyle: 5 });
+  const wingdings = face('Wingdings', 'Regular', 'Wingdings-Regular', { codePages: 0x80000000, familyClass: 0x0c00, serifStyle: 0 });
+  const marlett = face('Marlett', 'Regular', 'Marlett', { codePages: 0x80000000, familyClass: 0, serifStyle: 0 });
+  const all = [...catalog, symbolFace, wingdings, marlett];
+  const symbolEnv = { catalog: all, mapping: [] as FontMappingPrefs, defaultFont: '_sans' };
+  const times = sampleRun({ face: 'Times New Roman', postScript: 'TimesNewRomanPSMT' });
+  const symbol = (characters: string, over = {}): ReturnType<typeof sampleRun> => sampleRun({ characters, face: 'Symbol', postScript: 'SymbolMT', ...over });
+
+  it('symbolSubstituteFace: serifada (Times New Roman) no Symbol, sem serifa (Arial) no Wingdings, nenhuma no Marlett, com o estilo pedido', () => {
+    expect(symbolSubstituteFace(symbolFace, false, false, all)?.info.postScript).toBe('TimesNewRomanPSMT');
+    expect(symbolSubstituteFace(symbolFace, false, true, all)).toMatchObject({ info: { postScript: 'TimesNewRomanPS-ItalicMT' }, syntheticItalic: false });
+    expect(symbolSubstituteFace(symbolFace, true, false, all)).toMatchObject({ info: { postScript: 'TimesNewRomanPSMT' }, syntheticBold: true });
+    expect(symbolSubstituteFace(wingdings, false, false, all)?.info.postScript).toBe('ArialMT');
+    expect(symbolSubstituteFace(wingdings, true, false, all)?.info.postScript).toBe('Arial-BoldMT');
+    expect(symbolSubstituteFace(marlett, false, false, all)).toBeNull();
+    // sem a família instalada, nenhuma
+    expect(symbolSubstituteFace(symbolFace, false, false, all.filter((f) => f.family !== 'Times New Roman'))).toBeNull();
+  });
+
+  it('as faces do campo pedem a substituta da fonte de símbolo quando alguma letra sai da tabela dela', () => {
+    const names = (runs: ReturnType<typeof sampleRun>[], over = {}): string[] => fieldFaces(sampleField({ runs, ...over }), symbolEnv).map((f) => f.postScript);
+    // só letras da tabela (0x20 a 0x7E): sem substituta
+    expect(names([times, symbol('abg')])).toEqual(['TimesNewRomanPSMT', 'SymbolMT']);
+    // o é (0xE9) não é procurado no Symbol: Times New Roman já está no campo e nada se repete
+    expect(names([symbol('é')])).toEqual(['SymbolMT', 'TimesNewRomanPSMT']);
+    // Wingdings pede a Arial; a sem serifa
+    expect(names([times, sampleRun({ characters: 'é', face: 'Wingdings', postScript: 'Wingdings-Regular' })])).toEqual(['TimesNewRomanPSMT', 'Wingdings-Regular', 'ArialMT']);
+    // sem substituta (Marlett) e CJK: só o CJK
+    expect(names([sampleRun({ characters: 'é', face: 'Marlett', postScript: 'Marlett' })])).toEqual(['Marlett']);
+    expect(names([symbol('一')])).toEqual(['SymbolMT', 'TimesNewRomanPSMT', 'MS-PGothic']);
+    // negrito do trecho: a substituta da família com o estilo dele
+    expect(names([symbol('é', { italic: true })])).toEqual(['SymbolMT', 'TimesNewRomanPS-ItalicMT']);
+  });
+
+  it('as faces do campo com a família do 1º trecho (Static com link, Dynamic com HTML): a face do 1º trecho de cada parágrafo e a substituta dela', () => {
+    const names = (runs: ReturnType<typeof sampleRun>[], over = {}): string[] => fieldFaces(sampleField({ runs, ...over }), symbolEnv).map((f) => f.postScript);
+    const dynamic = { textType: 'dynamic', renderAsHTML: true } as const;
+    // Times depois do Symbol que abre o parágrafo: as letras do Times saem do Symbol (e as que ele não procura, da substituta)
+    expect(names([symbol('ab'), sampleRun({ characters: ' é', face: 'Arial', postScript: 'ArialMT' })], dynamic)).toEqual(['SymbolMT', 'ArialMT', 'TimesNewRomanPSMT']);
+  });
+});
+
+describe('missingFonts e o tipo de fonte do trecho', () => {
+  it('missingFonts: a família que falta entra com qualquer tipo de fonte; as de dispositivo ficam fora pelo nome, com qualquer tipo', () => {
+    const lost = (face: string, postScript: string, fontKind: number) => sampleRun({ face, postScript, fontKind });
+    for (const fontKind of [0x40000000, 1]) {
+      // Symbol e Frutiger fora do catálogo (a máquina sem a fonte: Linux, ou o Frutiger do arquivo do original).
+      expect(missingFonts(docWith(lost('Symbol', 'SymbolMT', fontKind)), catalog)).toEqual(['SymbolMT']);
+      expect(missingFonts(docWith(lost('Frutiger LT Pro', 'FrutigerLTPro-Roman', fontKind), lost('Qwxyz', 'QwxyzMT', fontKind)), catalog)).toEqual(['FrutigerLTPro-Roman', 'QwxyzMT']);
+      for (const name of ['_sans', '_serif', '_typewriter', '_ゴシック', '_等幅']) expect(missingFonts(docWith(lost(name, name, fontKind)), catalog)).toEqual([]);
+      // A que está no catálogo nunca falta, com o tipo que for.
+      expect(missingFonts(docWith(lost('Arial', 'ArialMT', fontKind)), catalog)).toEqual([]);
+    }
+    // O tipo 1 e o 0x40000000 do mesmo PostScript dão uma linha só na janela.
+    expect(missingFonts(docWith(lost('Qwxyz', 'QwxyzMT', 1), lost('Qwxyz', 'QwxyzMT', 0x40000000)), catalog)).toEqual(['QwxyzMT']);
   });
 });

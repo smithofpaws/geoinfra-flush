@@ -224,3 +224,28 @@ describe('newTextFieldWithText', () => {
     expect(one.shape.edges).toHaveLength(0);
   });
 });
+
+describe('textTool: fora do palco', () => {
+  // O core não sabe onde fica o palco: o cinza (x e y negativos, ou além do tamanho) é ponto do documento como os outros.
+  const at = (text: string, tx: number): GroupElement => ({ ...filled(text), matrix: { a: 1, b: 0, c: 0, d: 1, tx, ty: 50 } });
+
+  it('newTextField em x e y negativos: matriz (x, y − ascent) na grade de twips', () => {
+    expect(newTextField(attrs, color, env, [-200, -40], null).matrix).toMatchObject({ tx: -200, ty: -48 });
+    expect(newTextField(attrs, color, env, [-200.03, -40.01], null).matrix).toMatchObject({ tx: -200.05, ty: -48 });
+  });
+
+  it('planTextPress fora do palco: create no vazio, enter no campo com o cursor no limite de letra mais perto, exit com a edição aberta', () => {
+    const view = withElement(at('AB', -100));
+    expect(planTextPress(press(view, [-250, -100])).kind).toBe('create');
+    expect(planTextPress(press(view, [-95, 55]))).toEqual({ kind: 'enter', layer: 0, element: 0, index: 1 });
+    expect(planTextPress(press(view, [-250, -100], { session: session() })).kind).toBe('exit');
+    expect(planTextPress(press(view, [-250, -100], { hasSelection: true })).kind).toBe('deselect');
+  });
+
+  it('textHoverAt fora do palco: cruz no vazio, I-beam nos dois lados de um campo que cruza x = 0', () => {
+    expect(textHoverAt(press(withElement(at('AB', -100)), [-250, -100]))).toBe('create');
+    const crossing = withElement(at('AB', -3));
+    expect(textHoverAt(press(crossing, [-1, 55]))).toBe('text');
+    expect(textHoverAt(press(crossing, [5, 55]))).toBe('text');
+  });
+});

@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { IDENTITY, rotateAbout } from './affine';
+import { bitmapSizesOf, NO_BITMAPS } from './bitmapFill';
+import { bitmapTileAt, dragBitmapHandle, type BitmapTile } from './bitmapTransform';
 import type { FrameContent, GroupElement } from './document';
-import { gradientFill, rectangleShape, ovalShape, emptyShape, type Shape } from './shape';
+import { bitmapFill, gradientFill, rectangleShape, ovalShape, emptyShape, type Fill, type Shape } from './shape';
 import { DEFAULT_GRADIENT, withFocalPoint, withMatrix, type Gradient } from './gradient';
 import { gridMatrix } from './fixedMatrix';
 import { frameSelectionOf } from './group';
 import {
+  applyBitmapEdit,
   applyGradientEdit,
+  applyHandleDrag,
+  bitmapTargetHandles,
   dragGradientHandle,
   gradientHandleAt,
   gradientHandles,
@@ -14,9 +19,13 @@ import {
   gradientPickAt,
   gradientTargetNow,
   gradientToolKeepsSelection,
+  isBitmapTarget,
   MIN_GRADIENT_SCALE,
+  retargetBitmap,
   retargetPaint,
+  targetAxes,
   targetGradient,
+  targetHandleAt,
   type GradientTarget,
 } from './gradientTransform';
 import { lift, partsAt } from './selection';
@@ -32,7 +41,7 @@ const linRect = (g = linear({ a: 0.1220703125, b: 0, c: 0, d: 0.0732421875, tx: 
 const contentOf = (shape: Shape, elements: readonly GroupElement[] = []): FrameContent => ({ shape, elements });
 
 function pickTarget(shape: Shape, p: [number, number]): GradientTarget {
-  const pick = gradientPickAt(contentOf(shape), p, 3);
+  const pick = gradientPickAt(contentOf(shape), p, 3, NO_BITMAPS);
   expect(pick.target).not.toBeNull();
   return pick.target!;
 }
@@ -178,18 +187,18 @@ describe('arrastar as alças', () => {
 
 describe('gradientPickAt', () => {
   it('região com gradiente seleciona a região; sólido, vazio: nada', () => {
-    const pick = gradientPickAt(contentOf(linRect()), [150, 100], 3);
+    const pick = gradientPickAt(contentOf(linRect()), [150, 100], 3, NO_BITMAPS);
     expect(pick.hit).toBe(true);
     expect(pick.target?.path).toEqual([]);
     expect(pick.selection?.groups).toEqual([]);
     expect(pick.selection?.lifted.floating.edges.length).toBeGreaterThan(0);
-    const solid = gradientPickAt(contentOf(rectangleShape({ left: 0, top: 0, right: 50, bottom: 50 }, { color: '#ff0000' }, null)), [10, 10], 3);
+    const solid = gradientPickAt(contentOf(rectangleShape({ left: 0, top: 0, right: 50, bottom: 50 }, { color: '#ff0000' }, null)), [10, 10], 3, NO_BITMAPS);
     expect(solid).toEqual({ hit: true, target: null, selection: null });
-    expect(gradientPickAt(contentOf(emptyShape()), [10, 10], 3)).toEqual({ hit: false, target: null, selection: null });
+    expect(gradientPickAt(contentOf(emptyShape()), [10, 10], 3, NO_BITMAPS)).toEqual({ hit: false, target: null, selection: null });
   });
   it('traço com gradiente seleciona o trecho e as retas cobrem a caixa dele', () => {
     const shape = rectangleShape({ left: 100, top: 40, right: 300, bottom: 140 }, null, { color: '#ff0000', thickness: 10, gradient: linear({ a: 0.1, b: 0, c: 0, d: 0.1, tx: 200, ty: 90 }) });
-    const pick = gradientPickAt(contentOf(shape), [100, 90], 3);
+    const pick = gradientPickAt(contentOf(shape), [100, 90], 3, NO_BITMAPS);
     expect(pick.target?.paint.kind).toBe('stroke');
     expect(pick.selection).not.toBeNull();
     const h = gradientHandles(pick.target!);
@@ -198,14 +207,14 @@ describe('gradientPickAt', () => {
   });
   it('Drawing Object seleciona o objeto; grupo comum não seleciona; instância: nada', () => {
     const el = (extra: Partial<GroupElement>): GroupElement => ({ kind: 'group', shape: linRect(), elements: [], ...extra });
-    const dobj = gradientPickAt(contentOf(emptyShape(), [el({ drawingObject: true })]), [150, 100], 3);
+    const dobj = gradientPickAt(contentOf(emptyShape(), [el({ drawingObject: true })]), [150, 100], 3, NO_BITMAPS);
     expect(dobj.target?.path).toEqual([0]);
     expect(dobj.selection?.groups).toEqual([0]);
-    const group = gradientPickAt(contentOf(emptyShape(), [el({})]), [150, 100], 3);
+    const group = gradientPickAt(contentOf(emptyShape(), [el({})]), [150, 100], 3, NO_BITMAPS);
     expect(group.target?.path).toEqual([0]);
     expect(group.selection).toBeNull();
     const m = rotateAbout([200, 140], 90);
-    const rotated = gradientPickAt(contentOf(emptyShape(), [el({ matrix: m })]), [200, 140], 3);
+    const rotated = gradientPickAt(contentOf(emptyShape(), [el({ matrix: m })]), [200, 140], 3, NO_BITMAPS);
     expect(rotated.target?.place).toEqual(m);
   });
 });
@@ -233,7 +242,7 @@ describe('applyGradientEdit', () => {
   it('seleção parada refeita com repainted; content não muda', () => {
     const shape = linRect();
     const content = contentOf(shape);
-    const pick = gradientPickAt(content, [150, 100], 3);
+    const pick = gradientPickAt(content, [150, 100], 3, NO_BITMAPS);
     const next = dragGradientHandle(pick.target!, 'center', [240, 160]);
     const edit = applyGradientEdit(content, pick.selection, pick.target!, next);
     expect(edit.content).toBe(content);
@@ -245,7 +254,7 @@ describe('applyGradientEdit', () => {
     const m = rotateAbout([200, 140], 90);
     const el: GroupElement = { kind: 'group', drawingObject: true, shape: linRect(), elements: [], matrix: m };
     const content = contentOf(emptyShape(), [el]);
-    const pick = gradientPickAt(content, [200, 140], 3);
+    const pick = gradientPickAt(content, [200, 140], 3, NO_BITMAPS);
     expect(pick.target).not.toBeNull();
     const next = dragGradientHandle(pick.target!, 'center', [210, 150]);
     const edit = applyGradientEdit(content, pick.selection, pick.target!, next);
@@ -262,7 +271,7 @@ describe('Drawing Object e grupo transformados: o mouse vai ao conteúdo por pla
     const m = rotateAbout([200, 140], 90);
     const el: GroupElement = { kind: 'group', drawingObject: true, shape: linRect(), elements: [], matrix: m };
     const content = contentOf(emptyShape(), [el]);
-    const t = gradientPickAt(content, [200, 140], 3).target!;
+    const t = gradientPickAt(content, [200, 140], 3, NO_BITMAPS).target!;
     const h = gradientHandles(t);
     near(h.center, 200, 140);
     // O mouse no palco leva o centro do gradiente a (tx, ty) do conteúdo pela inversa.
@@ -276,14 +285,14 @@ describe('Drawing Object e grupo transformados: o mouse vai ao conteúdo por pla
 describe('gradientToolKeepsSelection', () => {
   it('uma região com gradiente mantém; duas regiões, cor sólida, seleção movida e sem seleção soltam', () => {
     const content = contentOf(linRect());
-    const one = gradientPickAt(content, [150, 100], 3).selection!;
-    expect(gradientToolKeepsSelection(content, one, 3)).toBe(true);
-    expect(gradientToolKeepsSelection(content, null, 3)).toBe(false);
+    const one = gradientPickAt(content, [150, 100], 3, NO_BITMAPS).selection!;
+    expect(gradientToolKeepsSelection(content, one, 3, NO_BITMAPS)).toBe(true);
+    expect(gradientToolKeepsSelection(content, null, 3, NO_BITMAPS)).toBe(false);
     const moved = { ...one, lifted: { ...one.lifted, dx: 5 } };
-    expect(gradientToolKeepsSelection(content, moved, 3)).toBe(false);
+    expect(gradientToolKeepsSelection(content, moved, 3, NO_BITMAPS)).toBe(false);
     const solidShape = rectangleShape({ left: 0, top: 0, right: 50, bottom: 50 }, { color: '#ff0000' }, null);
     const solid = frameSelectionOf({ layer: 0, frame: 0, lifted: lift(solidShape, partsAt(solidShape, [10, 10], 3, false)!) });
-    expect(gradientToolKeepsSelection(contentOf(solidShape), solid, 3)).toBe(false);
+    expect(gradientToolKeepsSelection(contentOf(solidShape), solid, 3, NO_BITMAPS)).toBe(false);
     const g = linear({ a: 0.1, b: 0, c: 0, d: 0.1, tx: 50, ty: 50 });
     const two: Shape = {
       edges: [
@@ -292,15 +301,15 @@ describe('gradientToolKeepsSelection', () => {
       ],
     };
     const both = frameSelectionOf({ layer: 0, frame: 0, lifted: lift(two, { fills: new Set(two.edges.flatMap((_, i) => [`${i}L`, `${i}R`])), strokes: new Set() }) });
-    expect(gradientToolKeepsSelection(contentOf(two), both, 3)).toBe(false);
+    expect(gradientToolKeepsSelection(contentOf(two), both, 3, NO_BITMAPS)).toBe(false);
   });
   it('gradientTargetNow: Drawing Object selecionado dá o alvo; sem seleção e sem ponto, nada', () => {
     const el: GroupElement = { kind: 'group', drawingObject: true, shape: linRect(), elements: [] };
     const content = contentOf(emptyShape(), [el]);
-    const sel = gradientPickAt(content, [150, 100], 3).selection;
-    expect(gradientTargetNow(content, sel, null, 3)?.path).toEqual([0]);
-    expect(gradientToolKeepsSelection(content, sel, 3)).toBe(true);
-    expect(gradientTargetNow(content, null, null, 3)).toBeNull();
+    const sel = gradientPickAt(content, [150, 100], 3, NO_BITMAPS).selection;
+    expect(gradientTargetNow(content, sel, null, 3, NO_BITMAPS)?.path).toEqual([0]);
+    expect(gradientToolKeepsSelection(content, sel, 3, NO_BITMAPS)).toBe(true);
+    expect(gradientTargetNow(content, null, null, 3, NO_BITMAPS)).toBeNull();
   });
 });
 
@@ -315,5 +324,143 @@ describe('alça arrastada ao centro, largura invertida e foco além da borda', (
     expect(w.matrix.a).toBeGreaterThan(0);
     expect(dragGradientHandle(t, 'focal', [5000, 200]).focalPoint).toBe(255);
     expect(IDENTITY.a).toBe(1);
+  });
+});
+
+describe('Gradient Transform no preenchimento de bitmap', () => {
+  const SIZES = bitmapSizesOf([{ kind: 'bitmap', id: 'media-1', name: 'azulejo.png', width: 120, height: 80, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) } }]);
+  const START = { a: 1, b: 0, c: 0, d: 1, tx: 190, ty: 160 };
+  const tiled = (m = START): Fill => bitmapFill({ mediaId: 'media-1', matrix: m });
+  /** O retângulo (100,80)-(400,320) com o azulejo 1:1 e a origem em (190, 160). */
+  const bitmapRect = (fill: Fill = tiled()): Shape => rectangleShape({ left: 100, top: 80, right: 400, bottom: 320 }, fill, null);
+  const withTile = (t: GradientTarget | null): GradientTarget & { tile: BitmapTile } => {
+    expect(t).not.toBeNull();
+    expect(isBitmapTarget(t!)).toBe(true);
+    return t as GradientTarget & { tile: BitmapTile };
+  };
+
+  it('o clique num preenchimento de bitmap dá o alvo com o ladrilho e seleciona a região', () => {
+    const content = contentOf(bitmapRect());
+    const pick = gradientPickAt(content, [150, 100], 3, SIZES);
+    expect(pick.hit).toBe(true);
+    const target = withTile(pick.target);
+    expect(target.tile).toEqual({ col: -1, row: -1, width: 120, height: 80 });
+    expect(target.path).toEqual([]);
+    expect(target.paint.kind === 'fill' && target.paint.fill.bitmap?.mediaId).toBe('media-1');
+    // O ladrilho que contém o clique, mesmo passando da borda do retângulo.
+    expect(withTile(gradientPickAt(content, [350, 280], 3, SIZES).target).tile).toEqual({ col: 1, row: 1, width: 120, height: 80 });
+    // A região fica selecionada com as alças do bitmap.
+    expect(pick.selection!.lifted.parts.fills.size).toBeGreaterThan(0);
+    expect(gradientToolKeepsSelection(content, pick.selection, 3, SIZES)).toBe(true);
+    // O alvo à vista: o ladrilho guardado do clique vale mesmo quando o ponto é outro; sem ele, o do ponto e depois o do centro da caixa.
+    const kept = gradientTargetNow(content, pick.selection, [350, 280], 3, SIZES, target.tile);
+    expect(kept?.tile).toEqual(target.tile);
+    expect(gradientTargetNow(content, pick.selection, [350, 280], 3, SIZES)?.tile).toEqual({ col: 1, row: 1, width: 120, height: 80 });
+    expect(gradientTargetNow(content, pick.selection, null, 3, SIZES)?.tile).toEqual(bitmapTileAt(START, { width: 120, height: 80 }, [250, 200]));
+    // O gradiente continua como antes: sem ladrilho.
+    expect(pickTarget(linRect(), [150, 100]).tile).toBeUndefined();
+    expect(isBitmapTarget(pickTarget(linRect(), [150, 100]))).toBe(false);
+  });
+
+  it('o ladrilho guardado de outro bitmap (tamanho diferente) é descartado: as alças saem com o tamanho do bitmap atual', () => {
+    const item = (id: string, name: string, width: number, height: number) => ({ kind: 'bitmap' as const, id, name, width, height, compression: 'lossless' as const, data: { format: 'lossless' as const, hasAlpha: false, zlib: new Uint8Array(1) } });
+    const BOTH = bitmapSizesOf([item('media-1', 'azulejo.png', 120, 80), item('media-2', 'faixas.png', 48, 96)]);
+    // O clique foi dado com o azulejo (120 x 80); depois o Color trocou o bitmap pelo de faixas (48 x 96) e a seleção ficou.
+    const stale = withTile(gradientPickAt(contentOf(bitmapRect()), [150, 100], 3, BOTH).target).tile;
+    expect(stale).toEqual({ col: -1, row: -1, width: 120, height: 80 });
+    const swapped = contentOf(bitmapRect(bitmapFill({ mediaId: 'media-2', matrix: START })));
+    const sel = gradientPickAt(swapped, [150, 100], 3, BOTH).selection;
+    const now = withTile(gradientTargetNow(swapped, sel, [150, 100], 3, BOTH, stale));
+    // O ladrilho de faixas que contém o ponto: u = -40 e v = -60 caem na coluna -1 e na linha -1.
+    expect(now.tile).toEqual({ col: -1, row: -1, width: 48, height: 96 });
+    expect(bitmapTargetHandles(now).frame).toEqual([[142, 64], [190, 64], [190, 160], [142, 160]]);
+    // Sem ponto, o do centro da caixa do alvo; o ladrilho guardado do mesmo tamanho continua valendo.
+    expect(gradientTargetNow(swapped, sel, null, 3, BOTH, stale)?.tile).toEqual(bitmapTileAt(START, { width: 48, height: 96 }, [250, 200]));
+    const same = bitmapTileAt(START, { width: 48, height: 96 }, [350, 280])!;
+    expect(gradientTargetNow(swapped, sel, [150, 100], 3, BOTH, same)?.tile).toEqual(same);
+  });
+
+  it('bitmap sem item na Library não tem alças', () => {
+    const content = contentOf(bitmapRect());
+    const pick = gradientPickAt(content, [150, 100], 3, NO_BITMAPS);
+    expect(pick).toEqual({ hit: true, target: null, selection: null });
+    const picked = gradientPickAt(content, [150, 100], 3, SIZES);
+    expect(gradientTargetNow(content, picked.selection, null, 3, NO_BITMAPS)).toBeNull();
+    expect(gradientToolKeepsSelection(content, picked.selection, 3, NO_BITMAPS)).toBe(false);
+    // Uma matriz sem inversa também não tem ladrilho.
+    expect(gradientPickAt(contentOf(bitmapRect(tiled({ ...START, a: 0, d: 0 }))), [150, 100], 3, SIZES).target).toBeNull();
+  });
+
+  it('o arraste muda todas as regiões com o mesmo bitmap e a mesma matriz', () => {
+    // Duas regiões soltas com o mesmo bitmap e a mesma matriz e uma terceira com outra matriz.
+    const fill = tiled();
+    const other = tiled({ ...START, tx: 10 });
+    const shape = { edges: [...rectangleShape({ left: 100, top: 80, right: 200, bottom: 160 }, fill, null).edges, ...rectangleShape({ left: 300, top: 80, right: 400, bottom: 160 }, fill, null).edges, ...rectangleShape({ left: 100, top: 200, right: 200, bottom: 300 }, other, null).edges] };
+    const next = { ...START, tx: 205, ty: 175 };
+    const out = retargetBitmap(shape, fill, next);
+    const at = (s: Shape, i: number) => s.edges[i * 4]!.right!.bitmap!;
+    expect(at(out, 0).matrix).toEqual(next);
+    expect(at(out, 1).matrix).toEqual(next);
+    expect(at(out, 0)).toBe(at(out, 1));
+    expect(at(out, 2).matrix).toEqual({ ...START, tx: 10 });
+    // A geometria não muda; o item e a repetição ficam.
+    expect(out.edges.map((e) => e.seg)).toEqual(shape.edges.map((e) => e.seg));
+    expect(at(out, 0).mediaId).toBe('media-1');
+    // A mesma matriz ou um preenchimento que não é de bitmap: a mesma forma.
+    expect(retargetBitmap(shape, fill, START)).toBe(shape);
+    expect(retargetBitmap(shape, { color: '#ff0000' }, next)).toBe(shape);
+
+    // No quadro: a seleção parada refeita com repainted, o conteúdo não muda; o Drawing Object recebe a matriz sem incorporar a dele.
+    const content = contentOf(bitmapRect());
+    const pick = gradientPickAt(content, [150, 100], 3, SIZES);
+    const target = withTile(pick.target);
+    const edit = applyBitmapEdit(content, pick.selection, target, next);
+    expect(edit.content).toBe(content);
+    expect(edit.selection!.lifted.repainted).toBe(true);
+    expect(edit.selection!.lifted.original.edges.every((e) => e.right?.bitmap?.matrix.tx === 205)).toBe(true);
+    const el: GroupElement = { kind: 'group', drawingObject: true, shape: bitmapRect(), elements: [], matrix: { a: 1, b: 0, c: 0, d: 1, tx: 20, ty: 10 } };
+    const objContent = contentOf(emptyShape(), [el]);
+    const objPick = gradientPickAt(objContent, [170, 110], 3, SIZES);
+    const objTarget = withTile(objPick.target);
+    expect(objTarget.path).toEqual([0]);
+    expect(objTarget.place).toEqual(el.matrix);
+    const objEdit = applyBitmapEdit(objContent, objPick.selection, objTarget, next);
+    expect(objEdit.content.elements[0]!.matrix).toBe(el.matrix);
+    expect(objEdit.content.elements[0]!.shape.edges.every((e) => e.right?.bitmap?.matrix.tx === 205)).toBe(true);
+    expect(objEdit.selection).toBe(objPick.selection);
+    // Arrastar a alça de largura pela matriz do alvo leva o novo valor para o quadro.
+    const dragged = dragBitmapHandle(target.paint.kind === 'fill' ? target.paint.fill.bitmap!.matrix : START, target.tile, target.place, 'width', [40, 120]);
+    expect(dragged.a).toBe(1.5);
+    // O cursor: a alça sob o mouse, a pintura sob o ponto, nada fora.
+    expect(gradientHoverAt(content, target, [70, 120], 1, 3)).toBe('width');
+    expect(gradientHoverAt(content, target, [130, 120], 1, 3)).toBe('center');
+    expect(gradientHoverAt(content, target, [250, 250], 1, 3)).toBe('paint');
+    expect(gradientHoverAt(content, target, [10, 10], 1, 3)).toBeNull();
+  });
+
+  it('a alça, o eixo e o arraste valem para o bitmap e para o gradiente pelo mesmo caminho', () => {
+    const content = contentOf(bitmapRect());
+    const pick = gradientPickAt(content, [150, 100], 3, SIZES);
+    const target = withTile(pick.target);
+    // As alças do ladrilho (70,80)-(190,160): cada uma sob o mouse, nenhuma fora.
+    expect(targetHandleAt(target, [70, 120], 1)).toBe('width');
+    expect(targetHandleAt(target, [130, 160], 1)).toBe('height');
+    expect(targetHandleAt(target, [130, 80], 1)).toBe('skewH');
+    expect(targetHandleAt(target, [190, 120], 1)).toBe('skewV');
+    expect(targetHandleAt(target, [250, 250], 1)).toBeNull();
+    expect(bitmapTargetHandles(target).center).toEqual([130, 120]);
+    expect(targetAxes(target)).toEqual({ u: [1, 0], v: [0, 1] });
+    // O arraste vai para a seleção com a matriz da conta (a largura 30 do original), e o de antes fica.
+    const edit = applyHandleDrag(content, pick.selection, target, 'width', [40, 120]);
+    const first = edit.selection!.lifted.original.edges.find((e) => e.right?.bitmap)!.right!.bitmap!;
+    expect(first.matrix).toEqual({ a: 1.5, b: 0, c: 0, d: 1, tx: 220, ty: 160 });
+    expect(pick.selection!.lifted.original.edges.find((e) => e.right?.bitmap)!.right!.bitmap!.matrix).toEqual(START);
+    // O alvo de gradiente segue pelo caminho dele: o eixo e o perpendicular, e a alça do gradiente.
+    const lin = pickTarget(linRect(), [150, 100]);
+    const { axis } = gradientHandles(lin);
+    expect(targetAxes(lin)).toEqual({ u: axis, v: [-axis[1], axis[0]] });
+    expect(targetHandleAt(lin, gradientHandles(lin).center, 1)).toBe('center');
+    const gradEdit = applyHandleDrag(contentOf(linRect()), null, lin, 'size', [40, 180]);
+    expect(gradEdit).toEqual(applyGradientEdit(contentOf(linRect()), null, lin, dragGradientHandle(lin, 'size', [40, 180])));
   });
 });

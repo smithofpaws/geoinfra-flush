@@ -192,8 +192,8 @@ describe('exportProgressTitle dos pedidos novos', () => {
   it('o título por pedido (SWF e imagem; Publish à parte)', () => {
     expect(exportProgressTitle(swfJob())).toBe(SWF_PROGRESS_TITLE);
     expect(exportProgressTitle(swfJob(true))).toBe('Exporting SWF Movie');
-    // A imagem leva o mesmo título no PNG, no JPEG e no SVG.
-    const requests: ImageRequest[] = [{ format: 'svg' }, { format: 'png', options: FACTORY_PNG_OPTIONS }, { format: 'jpeg', options: FACTORY_JPEG_OPTIONS }];
+    // A imagem leva o mesmo título no PNG, no JPEG, no SVG e no DXF.
+    const requests: ImageRequest[] = [{ format: 'svg' }, { format: 'dxf' }, { format: 'png', options: FACTORY_PNG_OPTIONS }, { format: 'jpeg', options: FACTORY_JPEG_OPTIONS }];
     for (const request of requests) expect(exportProgressTitle(imageJob(request))).toBe(IMAGE_PROGRESS_TITLE);
     expect(IMAGE_PROGRESS_TITLE).toBe('Exporting');
   });
@@ -210,8 +210,21 @@ describe('exportStepsTotal', () => {
     expect(exportStepsTotal(swfJob(true))).toBe(swfStepsTotal(doc, true));
     expect(exportStepsTotal(swfJob(true))).toBeGreaterThan(exportStepsTotal(swfJob(false)));
     expect(exportStepsTotal(imageJob({ format: 'svg' }))).toBe(1);
+    expect(exportStepsTotal(imageJob({ format: 'dxf' }))).toBe(1);
     expect(exportStepsTotal(imageJob({ format: 'png', options: FACTORY_PNG_OPTIONS }))).toBe(imageStepsTotal({ format: 'png', options: FACTORY_PNG_OPTIONS }));
     expect(exportStepsTotal(imageJob({ format: 'jpeg', options: FACTORY_JPEG_OPTIONS }))).toBe(2);
+  });
+});
+
+describe('o pedido de imagem em DXF', () => {
+  it('o pedido de imagem DXF tem 1 passo, a janela Exporting e é descartado depois do Yes', () => {
+    const job = imageJob({ format: 'dxf' });
+    expect(exportStepsTotal(job)).toBe(1);
+    expect(exportProgressTitle(job)).toBe(IMAGE_PROGRESS_TITLE);
+    expect(exportFinish({ ...initialExportProgress(1), stopped: true }, job.kind)).toBe('discard');
+    expect(exportFinish({ ...initialExportProgress(1), asking: true }, job.kind)).toBe('wait');
+    expect(exportFinish(initialExportProgress(1), job.kind)).toBe('keep');
+    expect(stoppedBeforeStart(job)).toEqual({ bytes: null, frames: 0, complete: false });
   });
 });
 
@@ -256,6 +269,7 @@ describe('stoppedBeforeStart (o Yes dado enquanto o pedido espera a vez na fila)
     swfJob(),
     swfJob(true),
     imageJob({ format: 'svg' }),
+    imageJob({ format: 'dxf' }),
     imageJob({ format: 'png', options: FACTORY_PNG_OPTIONS }),
     imageJob({ format: 'jpeg', options: FACTORY_JPEG_OPTIONS }),
     gifJob,

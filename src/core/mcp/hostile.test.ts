@@ -178,6 +178,23 @@ describe('a matriz hostil em todas as ferramentas', () => {
   });
 });
 
+describe('export_image em DXF', () => {
+  it('export_image com caminho .dxf: cada argumento hostil dá resultado ou erro estruturado em menos de 1 s; o documento passa no checkDocument e reabre igual', () => {
+    const def = MCP_TOOLS.find((t) => t.name === 'export_image')!;
+    const cases = hostileCases(def, { path: 'C:\\flush-hostile\\a.dxf' });
+    expect(cases.length).toBeGreaterThan(0);
+    expect(cases.every((c) => (c.args as { path?: unknown }).path === 'C:\\flush-hostile\\a.dxf' || c.label.startsWith('path='))).toBe(true);
+    const failures: string[] = [];
+    for (const c of cases) {
+      const { h, before } = harnessFor(c.tool);
+      const { call, ms, thrown } = runCall(h, c.tool, c.args);
+      const problem = thrown !== null ? `lançou ${thrown}` : problemOf(h, before, call!, ms);
+      if (problem !== null) failures.push(`${c.tool} ${c.label} ${describeArgs(c.args)}: ${problem}`);
+    }
+    expect(failures.slice(0, 10)).toEqual([]);
+  });
+});
+
 // ---- As sequências ----
 
 /** Uma sequência de `length` chamadas sorteadas pela semente; null = tudo certo, senão o texto da falha (semente, índice, ferramenta, argumentos e o comando para repetir). */

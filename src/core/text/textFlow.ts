@@ -10,19 +10,20 @@ import { placeKeySelection } from '../multiFrame';
 import { stageParts, stagePartFrame, type PlacedSelection } from '../selection';
 import { caretNavigator } from './caret';
 import {
-  deleteAtCaret, insertAtCaret, moveCaret, normalizeTypedText, selectAllText, selectedRuns, selectedText, selectionRange, wordAt,
+  deleteAtCaret, insertAtCaret, moveCaret, normalizeTypedText, replaceRange, selectAllText, selectedRuns, selectedText, selectionRange, wordAt,
   withoutPending, type CaretMove, type TextEditSession,
 } from './edit';
 import { textOf, type TextField, type TextRun } from './field';
-import type { FontEnvironment } from './fonts';
+import { faceKey, fieldFaces, type FontEnvironment } from './fonts';
 import { layoutText } from './layout';
+import type { FontFaceInfo } from './sfnt';
 import {
   addTextElement, enterByDoubleClick, exitTextEdit, growTextField, newTextField, pastedTextField, refreshTextArea, resizeTextField, setSessionElement,
   type TextToolAttributes,
 } from './textTool';
 
 import {
-  applyTextChange, applyToToolAttributes, pendingAfter, textChangeEnabled, textChangeStep, toggledValue, type TextChange, type TextTarget,
+  applyTextChange, applyToToolAttributes, pendingAfter, textChangeEcho, textChangeEnabled, textChangeStep, toggledValue, type TextChange, type TextTarget,
 } from './textProps';
 
 export interface TextState {
@@ -37,6 +38,8 @@ export interface TextStep {
   readonly action: StepAction | null;
   /** Encerra a soma das Text Change (movimento de cursor, mudança do trecho, entrar e sair). */
   readonly endMerge: boolean;
+  /** A linha que o original grava de novo logo depois desta, sem mudar nada (a Family digitada + Enter); gravada com o estado novo, então o 1º Desfazer não muda nada. */
+  readonly echo?: StepAction;
 }
 
 const step = (state: TextState, action: StepAction | null, endMerge = false): TextStep => ({ state, action, endMerge });
@@ -182,8 +185,14 @@ export function pasteStage(state: TextState, layer: number, frame: number, text:
 // ---- o Properties, o menu Text, os atalhos e a cor ----
 
 /** Os campos de texto escolhidos no palco (todas as camadas), só se tudo o que está escolhido é campo de texto. */
-function selectedFields(state: TextState): readonly { readonly layer: number; readonly frame: number; readonly index: number; readonly element: GroupElement }[] | null {
-  const out: { layer: number; frame: number; index: number; element: GroupElement }[] = [];
+interface SelectedField {
+  readonly layer: number;
+  readonly frame: number;
+  readonly index: number;
+  readonly element: GroupElement;
+}
+function selectedFields(state: TextState): readonly SelectedField[] | null {
+  const out: SelectedField[] = [];
   for (const part of stageParts(state.selection)) {
     if (hasShapeParts(part.selection)) return null;
     const frame = stagePartFrame(state.selection!, part);
@@ -208,6 +217,31 @@ export function textTarget(state: TextState, attrs: TextToolAttributes, textTool
 }
 
 const TOGGLES = new Set<TextChange['kind']>(['toggleBold', 'toggleItalic', 'toggleCharacterPosition']);
+const PARAGRAPH_CHANGES = new Set<TextChange['kind']>(['alignment', 'indent', 'leftMargin', 'rightMargin', 'lineSpacing']);
+
+/**
+ * O campo em edição depois da mudança (já habilitada): o trecho escolhido, ou o parágrafo do cursor nas de parágrafo. null = sem efeito.
+ * Não cobre o cursor sem trecho numa mudança de letra: `pendingAfter` decide antes e a mudança vira estilo pendente.
+ */
+function editedFieldAfter(field: TextField, session: TextEditSession, change: TextChange, catalog: readonly FontFaceInfo[]): TextField | null {
+  const [a, b] = selectionRange(session);
+  const range = a === b ? null : ([a, b] as const);
+  const paragraphRange = a === b ? ([a, b] as const) : range;
+  const next = applyTextChange(field, change, PARAGRAPH_CHANGES.has(change.kind) ? paragraphRange : range, catalog);
+  return next === field ? null : next;
+}
+
+/** Os campos escolhidos que a mudança altera, com o campo novo de cada um (Bold e Itálico decididos juntos por `toggledValue`). Vazio = não habilitada ou nada muda. */
+function fieldsAfter(fields: readonly SelectedField[], change: TextChange, catalog: readonly FontFaceInfo[]): readonly { readonly at: SelectedField; readonly next: TextField }[] {
+  if (!textChangeEnabled({ kind: 'fields', fields: fields.map((f) => f.element.text!) }, change)) return [];
+  const value = TOGGLES.has(change.kind) ? toggledValue(fields.map((f) => f.element.text!), change as Extract<TextChange, { kind: 'toggleBold' | 'toggleItalic' | 'toggleCharacterPosition' }>) : undefined;
+  const out: { at: SelectedField; next: TextField }[] = [];
+  for (const at of fields) {
+    const next = applyTextChange(at.element.text as TextField, change, null, catalog, value);
+    if (next !== at.element.text) out.push({ at, next });
+  }
+  return out;
+}
 
 /**
  * Um gesto do Properties, do menu Text, de um atalho ou da cor: aplica no alvo e devolve o estado novo e o passo (textChangeStep), ou os `attrs` novos
@@ -219,38 +253,58 @@ export function applyTextProps(state: TextState, attrs: TextToolAttributes, chan
   const catalog = env.catalog;
   const edited = editedElement(state);
   if (edited?.text && state.session) {
-    const target: TextTarget = { kind: 'edit', field: edited.text, session: state.session };
-    if (!textChangeEnabled(target, change)) return none;
+    if (!textChangeEnabled({ kind: 'edit', field: edited.text, session: state.session }, change)) return none;
     const pending = pendingAfter(state.session, edited.text, change, catalog);
     if (pending) return pending === state.session ? none : { step: step({ ...state, session: pending }, null), attrs };
-    const [a, b] = selectionRange(state.session);
-    const range = a === b ? null : ([a, b] as const);
-    const paragraphRange = a === b ? ([a, b] as const) : range;
-    const isParagraph = ['alignment', 'indent', 'leftMargin', 'rightMargin', 'lineSpacing'].includes(change.kind);
-    const next = applyTextChange(edited.text, change, isParagraph ? paragraphRange : range, catalog);
-    if (next === edited.text) return none;
+    const next = editedFieldAfter(edited.text, state.session, change, catalog);
+    if (!next) return none;
     const element = refreshTextArea({ ...edited, text: next }, env, true);
-    return { step: step({ ...state, doc: setSessionElement(state.doc, state.session, element) }, textChangeStep(change), true), attrs };
+    const echo = textChangeEcho(change);
+    return { step: { ...step({ ...state, doc: setSessionElement(state.doc, state.session, element) }, textChangeStep(change), true), ...(echo ? { echo } : {}) }, attrs };
   }
   const fields = selectedFields(state);
   if (fields) {
-    if (!textChangeEnabled({ kind: 'fields', fields: fields.map((f) => f.element.text!) }, change)) return none;
-    const all = fields.map((f) => f.element.text!);
-    const value = TOGGLES.has(change.kind) ? toggledValue(all, change as Extract<TextChange, { kind: 'toggleBold' | 'toggleItalic' | 'toggleCharacterPosition' }>) : undefined;
+    const after = fieldsAfter(fields, change, catalog);
     let doc = state.doc;
-    let changed = false;
-    for (const f of fields) {
-      const next = applyTextChange(f.element.text as TextField, change, null, catalog, value);
-      if (next === f.element.text) continue;
-      changed = true;
-      const content = frameContentAt(doc, f.layer, f.frame)!;
-      const element = refreshTextArea({ ...content.elements[f.index]!, text: next }, env, false);
-      doc = setFrameContent(doc, f.layer, f.frame, { shape: content.shape, elements: content.elements.map((e, i) => (i === f.index ? element : e)) });
+    for (const { at, next } of after) {
+      const content = frameContentAt(doc, at.layer, at.frame)!;
+      const element = refreshTextArea({ ...content.elements[at.index]!, text: next }, env, false);
+      doc = setFrameContent(doc, at.layer, at.frame, { shape: content.shape, elements: content.elements.map((e, i) => (i === at.index ? element : e)) });
     }
-    return changed ? { step: step({ ...state, doc }, textChangeStep(change), true), attrs } : none;
+    return after.length > 0 ? { step: step({ ...state, doc }, textChangeStep(change), true), attrs } : none;
   }
   if (!textChangeEnabled(null, change)) return none;
   return { step: null, attrs: applyToToolAttributes(attrs, change, catalog) };
+}
+
+/**
+ * As faces que o resultado de `change` mede e desenha e que ainda não têm arquivo em `env.files`, sem repetir: o renderer as lê ANTES de aplicar
+ * (o layout pula as letras de uma face sem arquivo e a caixa sairia curta). Sem layout: aplica a mudança como `applyTextProps` aplicaria e junta
+ * `fieldFaces` do que mudou (na edição o campo; com o cursor sem trecho um campo-sonda com o estilo pendente; nos campos escolhidos cada um que muda).
+ * Vazio = pode aplicar já (também a Text sem campo e a mudança que não muda nada).
+ */
+export function textPropsFaces(state: TextState, change: TextChange, env: FontEnvironment): readonly FontFaceInfo[] {
+  const catalog = env.catalog;
+  const changed: TextField[] = [];
+  const edited = editedElement(state);
+  if (edited?.text && state.session) {
+    if (textChangeEnabled({ kind: 'edit', field: edited.text, session: state.session }, change)) {
+      const pending = pendingAfter(state.session, edited.text, change, catalog);
+      // O cursor sem trecho: o próximo texto leva o estilo pendente; o campo-sonda é o campo com uma letra digitada ali, a face que ele vai medir.
+      if (pending) {
+        if (pending !== state.session) changed.push(replaceRange(edited.text, state.session.caret, state.session.caret, 'a', undefined, pending.pending));
+      } else {
+        const next = editedFieldAfter(edited.text, state.session, change, catalog);
+        if (next) changed.push(next);
+      }
+    }
+  } else {
+    const fields = selectedFields(state);
+    if (fields) for (const { next } of fieldsAfter(fields, change, catalog)) changed.push(next);
+  }
+  const out = new Map<string, FontFaceInfo>();
+  for (const field of changed) for (const info of fieldFaces(field, env)) if (!env.files.has(faceKey(info))) out.set(faceKey(info), info);
+  return [...out.values()];
 }
 
 /** Shift+duplo clique na alça do Dynamic/Input em edição: liga o Scrollable (Text Property). Já rolável, Static ou fora da edição = null. */

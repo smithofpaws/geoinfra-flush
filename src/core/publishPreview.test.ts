@@ -7,16 +7,16 @@ import { publishHtml } from './publishHtml';
 const only = (swf: boolean, html: boolean) => ({ ...FACTORY_PUBLISH, swf, html });
 
 describe('publishPreview', () => {
-  it('publishPreviewMenu: Default segue o HTML, senão o SWF; nenhum marcado deixa o Default desabilitado', () => {
+  it('publishPreviewMenu: Default segue o HTML, senão o Flush; nenhum marcado deixa o Default desabilitado', () => {
     const factory = publishPreviewMenu(FACTORY_PUBLISH);
-    expect(factory.map((i) => i.label)).toEqual(['Default - (HTML)', 'SWF', 'HTML', 'GIF', 'JPEG', 'PNG', 'Projector']);
+    expect(factory.map((i) => i.label)).toEqual(['Default - (HTML)', 'Flush', 'HTML', 'GIF', 'JPEG', 'PNG', 'Projector']);
     expect(factory.map((i) => i.enabled)).toEqual([true, true, true, false, false, false, false]);
     expect(factory.map((i) => i.shortcut)).toEqual(['F12', null, null, null, null, null, null]);
     const swf = publishPreviewMenu(only(true, false));
-    expect(swf[0]).toMatchObject({ label: 'Default - (SWF)', enabled: true });
+    expect(swf[0]).toMatchObject({ label: 'Default - (Flush)', enabled: true });
     expect(swf[2]!.enabled).toBe(false);
     const none = publishPreviewMenu(only(false, false));
-    expect(none[0]).toMatchObject({ label: 'Default - (SWF)', enabled: false });
+    expect(none[0]).toMatchObject({ label: 'Default - (Flush)', enabled: false });
   });
 
   it('publishPreviewOpens: item desabilitado não abre nada', () => {

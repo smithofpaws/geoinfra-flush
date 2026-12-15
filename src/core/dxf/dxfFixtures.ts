@@ -14,25 +14,40 @@ export interface DxfHeaderVars {
   readonly codepage?: string;
   /** `$TEXTSIZE` do cabeçalho. */
   readonly textSize?: number | string;
-  /** As entradas da tabela STYLE (`style(...)`); sem elas a seção TABLES não existe. */
+  /** As entradas da tabela STYLE (`style(...)`); sem elas nem as do DIMSTYLE a seção TABLES não existe. */
   readonly styles?: readonly string[];
+  /** As entradas da tabela DIMSTYLE (`dimstyle(...)`). */
+  readonly dimStyles?: readonly string[];
+  /** `$DIMASZ` e `$DIMSCALE` do cabeçalho: o tamanho da seta e a escala de cota de quem não tem estilo. */
+  readonly dimasz?: number;
+  readonly dimscale?: number;
   /** O corpo da seção OBJECTS (depois das entidades), por exemplo `pair(0, 'FIELD')`. */
   readonly objects?: string;
 }
 
-/** O arquivo: HEADER com as extensões (ou sem, com `null`), TABLES com os estilos, BLOCKS com um bloco de uma reta por nome, ENTITIES com `entities`, OBJECTS e o EOF. */
+/**
+ * O arquivo: HEADER com as extensões (ou sem, com `null`), TABLES com os estilos, BLOCKS (cada item é um nome, que vira um bloco de uma reta, ou um bloco pronto de `block(...)`),
+ * ENTITIES com `entities`, OBJECTS e o EOF.
+ */
 export function dxfFile(entities: string, extents: readonly [number, number, number, number] | null = [0, 0, 100, 100], blocks: readonly string[] = [], vars: DxfHeaderVars = {}): string {
   let text = pair(0, 'SECTION') + pair(2, 'HEADER');
   const version = vars.version === undefined ? ACAD_VERSION : vars.version;
   if (version !== null) text += pair(9, '$ACADVER') + pair(1, version);
   if (vars.codepage !== undefined) text += pair(9, '$DWGCODEPAGE') + pair(3, vars.codepage);
   if (vars.textSize !== undefined) text += pair(9, '$TEXTSIZE') + pair(40, vars.textSize);
+  if (vars.dimasz !== undefined) text += pair(9, '$DIMASZ') + pair(40, vars.dimasz);
+  if (vars.dimscale !== undefined) text += pair(9, '$DIMSCALE') + pair(40, vars.dimscale);
   if (extents) text += pair(9, '$EXTMIN') + pair(10, extents[0]) + pair(20, extents[1]) + pair(9, '$EXTMAX') + pair(10, extents[2]) + pair(20, extents[3]);
   text += pair(0, 'ENDSEC');
-  if (vars.styles) text += pair(0, 'SECTION') + pair(2, 'TABLES') + pair(0, 'TABLE') + pair(2, 'STYLE') + pair(70, vars.styles.length) + vars.styles.join('') + pair(0, 'ENDTAB') + pair(0, 'ENDSEC');
+  if (vars.styles || vars.dimStyles) {
+    text += pair(0, 'SECTION') + pair(2, 'TABLES');
+    if (vars.styles) text += pair(0, 'TABLE') + pair(2, 'STYLE') + pair(70, vars.styles.length) + vars.styles.join('') + pair(0, 'ENDTAB');
+    if (vars.dimStyles) text += pair(0, 'TABLE') + pair(2, 'DIMSTYLE') + pair(70, vars.dimStyles.length) + vars.dimStyles.join('') + pair(0, 'ENDTAB');
+    text += pair(0, 'ENDSEC');
+  }
   if (blocks.length > 0) {
     text += pair(0, 'SECTION') + pair(2, 'BLOCKS');
-    for (const name of blocks) text += pair(0, 'BLOCK') + pair(8, '0') + pair(2, name) + pair(70, 0) + pair(10, 0) + pair(20, 0) + line(0, 0, 10, 0) + pair(0, 'ENDBLK') + pair(8, '0');
+    for (const item of blocks) text += item.startsWith(pair(0, 'BLOCK')) ? item : block(item, [0, 0], line(0, 0, 10, 0));
     text += pair(0, 'ENDSEC');
   }
   text += pair(0, 'SECTION') + pair(2, 'ENTITIES') + entities + pair(0, 'ENDSEC');
@@ -182,8 +197,48 @@ export function style(name: string, opts: StyleOptions = {}): string {
     (opts.family !== undefined ? pair(1001, 'ACAD') + pair(1000, opts.family) + pair(1071, bits) : '')
   );
 }
-export const insert = (name: string, opts: { x?: number; y?: number; scale?: number; rotation?: number } = {}): string =>
-  pair(0, 'INSERT') + pair(8, '0') + pair(2, name) + pair(10, opts.x ?? 0) + pair(20, opts.y ?? 0) + (opts.scale !== undefined ? pair(41, opts.scale) + pair(42, opts.scale) : '') + (opts.rotation !== undefined ? pair(50, opts.rotation) : '');
+/** O que o INSERT leva além do nome do bloco: o ponto, as escalas (`scale` vale para as duas), o giro, a extrusão, a matriz do MINSERT, a pintura e os ATTRIB que vêm depois (com o SEQEND). */
+export interface InsertOptions {
+  readonly x?: number;
+  readonly y?: number;
+  readonly scale?: number;
+  readonly scaleX?: number;
+  readonly scaleY?: number;
+  readonly rotation?: number;
+  readonly normal?: readonly [number, number, number];
+  readonly columns?: number;
+  readonly rows?: number;
+  readonly columnSpacing?: number;
+  readonly rowSpacing?: number;
+  readonly color?: number;
+  readonly rgb?: number;
+  readonly transparency?: number;
+  readonly attribs?: readonly string[];
+}
+export function insert(name: string, opts: InsertOptions = {}): string {
+  const sx = opts.scaleX ?? opts.scale;
+  const sy = opts.scaleY ?? opts.scale;
+  return (
+    pair(0, 'INSERT') +
+    pair(8, '0') +
+    colored(opts.color) +
+    (opts.rgb !== undefined ? pair(420, opts.rgb) : '') +
+    (opts.transparency !== undefined ? pair(440, opts.transparency) : '') +
+    (opts.attribs ? pair(66, 1) : '') +
+    pair(2, name) +
+    pair(10, opts.x ?? 0) +
+    pair(20, opts.y ?? 0) +
+    (sx !== undefined ? pair(41, sx) : '') +
+    (sy !== undefined ? pair(42, sy) : '') +
+    (opts.rotation !== undefined ? pair(50, opts.rotation) : '') +
+    (opts.columns !== undefined ? pair(70, opts.columns) : '') +
+    (opts.rows !== undefined ? pair(71, opts.rows) : '') +
+    (opts.columnSpacing !== undefined ? pair(44, opts.columnSpacing) : '') +
+    (opts.rowSpacing !== undefined ? pair(45, opts.rowSpacing) : '') +
+    (opts.normal ? pair(210, opts.normal[0]) + pair(220, opts.normal[1]) + pair(230, opts.normal[2]) : '') +
+    (opts.attribs ? opts.attribs.join('') + seqend() : '')
+  );
+}
 export const seqend = (): string => pair(0, 'SEQEND') + pair(8, '0');
 
 /** O que as entidades que desenham levam além do índice: o `420` (0xRRGGBB), o `440` e a extrusão `210/220/230`. */
@@ -318,3 +373,69 @@ export function hatch(loops: readonly HatchLoopSpec[], opts: { style?: number; s
   if (opts.gradient) text += pair(450, 1) + pair(451, 0) + pair(452, 0) + pair(453, 2) + pair(460, 0) + pair(461, 0) + pair(470, 'LINEAR');
   return text;
 }
+
+/** Um BLOCK com o ponto base, as entidades e o ENDBLK. `flags` é o `70` (1 anônimo, 4 e 8 XREF). */
+export const block = (name: string, base: readonly [number, number], entities: string, flags = 0, extra = ''): string =>
+  pair(0, 'BLOCK') + pair(8, '0') + pair(2, name) + pair(70, flags) + pair(10, base[0]) + pair(20, base[1]) + pair(30, 0) + pair(3, name) + extra + entities + pair(0, 'ENDBLK') + pair(8, '0');
+
+/** O que o ATTRIB (e o ATTDEF) leva além do texto: o `70` (1 invisível), o `74`, o `101` do objeto embutido (várias linhas), a rotação e a pintura. */
+export interface AttribOptions {
+  readonly tag?: string;
+  readonly flags?: number;
+  readonly valign?: number;
+  readonly rotation?: number;
+  readonly multiline?: boolean;
+  readonly color?: number;
+  readonly rgb?: number;
+  readonly transparency?: number;
+}
+const attribBody = (kind: 'ATTRIB' | 'ATTDEF', content: string, x: number, y: number, height: number, o: AttribOptions): string =>
+  pair(0, kind) +
+  pair(8, '0') +
+  colored(o.color) +
+  (o.rgb !== undefined ? pair(420, o.rgb) : '') +
+  (o.transparency !== undefined ? pair(440, o.transparency) : '') +
+  pair(10, x) +
+  pair(20, y) +
+  pair(40, height) +
+  pair(1, content) +
+  (o.rotation !== undefined ? pair(50, o.rotation) : '') +
+  pair(2, o.tag ?? 'TAG') +
+  pair(70, o.flags ?? 0) +
+  (o.valign !== undefined ? pair(74, o.valign) : '') +
+  (o.multiline ? pair(101, 'Embedded Object') + pair(10, 999) + pair(20, 999) : '');
+/** O ATTRIB que vem depois do INSERT (as coordenadas já são as do desenho). */
+export const attrib = (content: string, x: number, y: number, height: number, o: AttribOptions = {}): string => attribBody('ATTRIB', content, x, y, height, o);
+/** O ATTDEF: o molde do atributo dentro do bloco (não desenha). */
+export const attdef = (content: string, x: number, y: number, height: number, o: AttribOptions = {}): string => attribBody('ATTDEF', content, x, y, height, o);
+
+/** A cota (`DIMENSION`, `ARC_DIMENSION` ou `LARGE_RADIAL_DIMENSION`): o bloco anônimo do `2`, o ponto de inserção do `12`/`22` e os pontos que o desenho não usa. */
+export function dimension(blockName: string, opts: { offset?: readonly [number, number]; type?: 'DIMENSION' | 'ARC_DIMENSION' | 'LARGE_RADIAL_DIMENSION'; color?: number; rgb?: number; transparency?: number } = {}): string {
+  return (
+    pair(0, opts.type ?? 'DIMENSION') +
+    pair(8, '0') +
+    colored(opts.color) +
+    (opts.rgb !== undefined ? pair(420, opts.rgb) : '') +
+    (opts.transparency !== undefined ? pair(440, opts.transparency) : '') +
+    pair(2, blockName) +
+    pair(10, 3) +
+    pair(20, 4) +
+    pair(11, 5) +
+    pair(21, 6) +
+    (opts.offset ? pair(12, opts.offset[0]) + pair(22, opts.offset[1]) : '') +
+    pair(70, 0) +
+    pair(3, 'Standard')
+  );
+}
+
+/** O LEADER: os vértices, o estilo de cota (`3`), com seta (`71`) e o caminho em spline (`72`). */
+export function leader(vertices: readonly (readonly [number, number])[], opts: { dimstyle?: string; arrow?: boolean; spline?: boolean; color?: number; normal?: readonly [number, number, number] } = {}): string {
+  let text = pair(0, 'LEADER') + pair(8, '0') + colored(opts.color) + pair(3, opts.dimstyle ?? 'Standard') + pair(71, opts.arrow === false ? 0 : 1) + pair(72, opts.spline ? 1 : 0) + pair(73, 3) + pair(74, 1) + pair(75, 0) + pair(76, vertices.length);
+  for (const v of vertices) text += pair(10, v[0]) + pair(20, v[1]) + pair(30, 0);
+  if (opts.normal) text += pair(210, opts.normal[0]) + pair(220, opts.normal[1]) + pair(230, opts.normal[2]);
+  return text;
+}
+
+/** Uma entrada da tabela DIMSTYLE: o tamanho da seta (`41`) e a escala geral (`40`). */
+export const dimstyle = (name: string, opts: { arrowSize?: number; scale?: number } = {}): string =>
+  pair(0, 'DIMSTYLE') + pair(100, 'AcDbSymbolTableRecord') + pair(100, 'AcDbDimStyleTableRecord') + pair(2, name) + pair(70, 0) + (opts.scale !== undefined ? pair(40, opts.scale) : '') + (opts.arrowSize !== undefined ? pair(41, opts.arrowSize) : '');

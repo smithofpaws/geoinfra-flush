@@ -131,7 +131,8 @@ export function useExportActions(deps: ExportActionsDeps): ExportActions {
       // Pasta e formato ficam lembrados no Save, mesmo que a janela de opções seja cancelada.
       store(rememberTarget(prefs, resolved.format, folderOf(resolved.path)));
       let request: ExportRequest;
-      if (resolved.format === 'svg') request = { format: 'svg' };
+      // SVG e DXF não têm janela de opções: o tamanho do arquivo vem do desenho (o DXF em twips), não de pixels.
+      if (resolved.format === 'svg' || resolved.format === 'dxf') request = { format: resolved.format };
       else {
         const answer = await askOptions(resolved.format, prefs, source);
         if (!answer) return;

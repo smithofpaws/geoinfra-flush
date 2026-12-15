@@ -1,7 +1,8 @@
 // O campo de texto como definição de SWF (swfText.ts). Fonte falsa: 1000 por em; A = 600, B = 500, espaço = 300 (twips a 12 px: 144, 120, 72).
 import { describe, expect, it } from 'vitest';
 import type { SwfEditTextDef, SwfTextDef } from '../swfMovie';
-import { fakeEnvironment, fakeFont, sampleField, sampleRun, textElement } from './fixtures';
+import { fakeEnvironment, fakeEnvironmentOf, fakeFont, sampleField, sampleRun, textElement } from './fixtures';
+import { layoutText } from './layout';
 import { editTextHtml, embeddedCodes, isSwfEditText, swfTextOf } from './swfText';
 
 const env = fakeEnvironment(fakeFont());
@@ -62,6 +63,21 @@ describe('swfText: Static', () => {
     const e = of(field({ selectable: true })).def as SwfEditTextDef;
     expect(e).toMatchObject({ kind: 'editText', wasStatic: true, readOnly: true, multiline: true, border: false, noSelect: false, useOutlines: true });
     expect((of(field({ runs: [run({ url: 'http://a.b/c' })] })).def as SwfEditTextDef).noSelect).toBe(true);
+  });
+});
+
+describe('swfText: tipo de fonte do trecho', () => {
+  it('Static com trecho de tipo 1 de família comum vira DefineText; Static todo em _sans com 0x40000000 vira DefineEditText wasStatic', () => {
+    for (const fontKind of [0x40000000, 1]) {
+      const common = field({ runs: [run({ fontKind, characters: 'A' }), run({ fontKind, characters: 'B' })] });
+      expect(isSwfEditText(common)).toBe(false);
+      expect(of(common).def.kind).toBe('text');
+      // O mesmo campo com tipo 1 ou 0x40000000 sai com os mesmos registros e as mesmas fontes.
+      expect(of(common)).toEqual(of(field({ runs: [run({ fontKind: 0x40000000, characters: 'A' }), run({ fontKind: 0x40000000, characters: 'B' })] })));
+      const device = field({ runs: [run({ fontKind, face: '_sans', postScript: '_sans' })] });
+      expect(isSwfEditText(device)).toBe(true);
+      expect(of(device).def).toMatchObject({ kind: 'editText', wasStatic: true });
+    }
   });
 });
 
@@ -133,6 +149,60 @@ describe('swfText: HTML e Character Embedding', () => {
 
   it('o texto vai com &, < e > escapados', () => {
     expect(editTextHtml(field({ runs: [run({ characters: 'A&B<C' })] }))).toContain('A&amp;B&lt;C');
+  });
+
+  describe('fontes de símbolo', () => {
+    // Symbol falsa (a, b e é; o é não é procurado nela) e Times falsa (a, é e espaço), a 10 px.
+    const symbolFont = fakeFont({ family: 'Symbol', symbol: true, familyClass: 0x0c03, serifStyle: 5, codePages: 0x80000000, advances: { 97: 700, 98: 650, 233: 900 } });
+    const timesFont = fakeFont({ family: 'Times New Roman', advances: { 97: 450, 233: 440 } });
+    const symbolEnv = fakeEnvironmentOf([timesFont, symbolFont]);
+    const times = (characters: string, over = {}) => run({ characters, face: 'Times New Roman', postScript: 'Times New Roman', size: 10, ...over });
+    const symbol = (characters: string, over = {}) => run({ characters, face: 'Symbol', postScript: 'Symbol', size: 10, ...over });
+    const withLayout = (f: ReturnType<typeof field>): string => editTextHtml(f, layoutText(f, symbolEnv));
+    const dynamic = { textType: 'dynamic', renderAsHTML: true, autoExpand: false } as const;
+    const open = (face: string): string => `<p align="left"><font face="${face}" size="10" color="#000000" letterSpacing="0.000000" kerning="1">`;
+
+    it('editTextHtml com o layout: família do 1º trecho no Dynamic com HTML e a da substituta na letra que saiu da fonte de símbolo; sem layout, como antes', () => {
+      // O trecho em Symbol desenha na Times (a do 1º trecho); só o é, que o Symbol não procura, ganha a face da substituta (mesmo igual à do pai)
+      const f = field({ ...dynamic, runs: [times('a '), symbol('aé'), times(' a')] });
+      expect(withLayout(f)).toBe(`${open('Times New Roman')}a a<font face="Times New Roman">é</font> a</font></p>`);
+      // Symbol primeiro: o resto do parágrafo sai do Symbol e o é, da Times
+      expect(withLayout(field({ ...dynamic, runs: [symbol('a'), times(' aé')] }))).toBe(`${open('Symbol')}a a<font face="Times New Roman">é</font></font></p>`);
+      // sem o layout, a face de cada trecho como antes
+      expect(editTextHtml(f)).toBe(`${open('Times New Roman')}a <font face="Symbol">aé</font> a</font></p>`);
+    });
+
+    it('editTextHtml com o layout: sem HTML (um formato só) cada trecho leva a sua família, e a letra da substituta, a dela', () => {
+      // o campo inteiro em Symbol: o é abre o <font> com a Times e o resto do Symbol vai aninhado
+      expect(withLayout(field({ textType: 'dynamic', renderAsHTML: false, autoExpand: false, runs: [symbol('éa')] }))).toBe(`${open('Times New Roman')}é<font face="Symbol">a</font></font></p>`);
+      // o Static não muda de regra: cada trecho com a sua família
+      expect(withLayout(field({ runs: [times('a'), symbol('a')] }))).toBe(`${open('Times New Roman')}a<font face="Symbol">a</font></font></p>`);
+    });
+
+    it('editTextHtml com o layout: dois parágrafos têm cada um a família do seu 1º trecho; negrito e link seguem o trecho', () => {
+      const f = field({ ...dynamic, runs: [symbol('a\r'), times('a', { bold: true })] });
+      const html = withLayout(f);
+      expect(html).toBe(`${open('Symbol')}a</font></p><p align="left"><font face="Times New Roman" size="10" color="#000000" letterSpacing="0.000000" kerning="1"><b>a</b></font></p>`);
+    });
+
+    it('swfTextOf passa o layout: o HTML do DefineEditText leva a família da letra', () => {
+      const f = field({ ...dynamic, runs: [times('a '), symbol('aé')] });
+      const { def } = swfTextOf(textElement(f), symbolEnv, 3);
+      expect((def as SwfEditTextDef).html).toBe(`${open('Times New Roman')}a a<font face="Times New Roman">é</font></font></p>`);
+    });
+
+    it('a fonte do DefineEditText é a da 1ª letra: a substituta quando o campo abre com uma letra que a fonte de símbolo não procura', () => {
+      const plain = { textType: 'dynamic', renderAsHTML: false, autoExpand: false } as const;
+      expect((swfTextOf(textElement(field({ ...plain, runs: [symbol('éa')] })), symbolEnv, 3).def as SwfEditTextDef).font).toContain('Times New Roman');
+      expect((swfTextOf(textElement(field({ ...plain, runs: [symbol('aé')] })), symbolEnv, 3).def as SwfEditTextDef).font).toContain('Symbol');
+    });
+
+    it('o campo rolável leva o HTML do texto inteiro com a família de cada letra, também das linhas que o layout corta', () => {
+      // 10 px de altura: só a 1ª linha aparece; o é da 2ª ainda ganha a face da substituta no HTML
+      const f = field({ ...dynamic, scrollable: true, lineType: 'multiline', area: { minX: 0, minY: 0, maxX: 50, maxY: 10 }, runs: [times('a\r'), symbol('aé')] });
+      const { def } = swfTextOf(textElement(f), symbolEnv, 3);
+      expect((def as SwfEditTextDef).html).toContain('a<font face="Times New Roman">é</font></font></p>');
+    });
   });
 
   it('embeddedCodes: Lowercase = espaço + a–z, mais os caracteres digitados, só os que a fonte tem', () => {

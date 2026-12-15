@@ -25,6 +25,8 @@ import { DEFAULT_OVAL_OPTIONS } from '../core/ovalOptions';
 import { DEFAULT_RECTANGLE_OPTIONS } from '../core/rectangleOptions';
 import { DEFAULT_BRUSH_OPTIONS, brushStroke } from '../core/brush';
 import { gradientToolKeepsSelection } from '../core/gradientTransform';
+import { bitmapSizesOf } from '../core/bitmapFill';
+import { BitmapLookupContext, bitmapLookupOf } from './bitmapLookup';
 import { FACTORY_LOCK_FILL, lockFillAfterBarGradient, lockFillAfterEyedropper, lockFillAfterPaint, lockedMatrix, toggleLockFill } from '../core/lockFill';
 import { DEFAULT_ERASER_OPTIONS, eraseAllOnLayers, type EraserOptions } from '../core/eraser';
 import { DEFAULT_PENCIL_OPTIONS } from '../core/pencil';
@@ -151,6 +153,7 @@ import {
   symbolView,
   unSymbolView,
   updateSymbolSession,
+  viewResetKey,
   viewSplit,
   type StageViewState,
   type SymbolLevel,
@@ -159,7 +162,7 @@ import {
 } from '../core/symbolEdit';
 import { TRANSFORM_COMMANDS, type TransformCommand } from '../core/freeTransform';
 import { REMOVE_TRANSFORM_LABEL, alignDistortedFrameSelection, redoneSelection, removeTransformEnabled, removeTransformOnFrame, resizeSelectionTo, transformCommandOnFrame, transformMenuState, type SizeAxis } from '../core/groupTransform';
-import { colorPanelPaint, gradientSwatchChange } from '../core/colorPanel';
+import { bitmapTypeStep, colorBitmapList, colorPanelPaint, gradientSwatchChange, importedBitmapChange, bitmapCellChange, type BitmapChoice } from '../core/colorPanel';
 import { FACTORY_SWATCHES, keepSwatches, setSwatches, swatchesOf, type SwatchList } from '../core/swatches';
 import { readClr } from '../core/swatchFiles';
 import type { Gradient } from '../core/gradient';
@@ -167,7 +170,7 @@ import { SwatchesContext } from './swatchesContext';
 import { useSwatchesActions } from './swatchesActions';
 import { spectrumRecordsUnchanged } from '../core/colorSpectrum';
 import { strokePaintOf } from '../core/shape';
-import { DEFAULT_TOOLBAR, miterFieldStep, toolbarAfter, toolbarAfterEyedropper, toolbarStroke, swatchesChange, toolbarStyle, withBarSolid, type MiterFieldGesture, type PaintChange, type ToolbarPaint } from '../core/repaint';
+import { DEFAULT_TOOLBAR, miterFieldStep, toolbarAfter, toolbarAfterBitmapDelete, toolbarAfterBlackWhite, toolbarAfterDocumentSwitch, toolbarAfterEyedropper, toolbarAfterSwap, toolbarStroke, toolbarWithHinting, swatchesChange, toolbarStyle, withBarSolid, type MiterFieldGesture, type PaintChange, type ToolbarPaint } from '../core/repaint';
 import { isolatedOrigin } from '../core/infoPanel';
 import { openStrokeDialog, type StrokeDialogOpen } from '../core/strokeStyle';
 import { type PlacedSelection, clickTolerancePx, isMultiFrame, isMultiLayer, mainKeyFrame, partOn, withLayerPart } from '../core/selection';
@@ -258,6 +261,7 @@ import {
 import { documentPathOf, markChanged, tabTitle, untitledFile, type DocumentFile } from '../core/session';
 import { APP_NAME, windowTitle as windowTitleOf } from '../core/packaging';
 import { AppBar } from './components/AppBar';
+import { IconDefs } from './icons';
 import { NoDocumentArea } from './components/NoDocumentArea';
 import { Dialogs } from './components/Dialogs';
 import { AboutDialog } from './components/AboutDialog';
@@ -318,7 +322,7 @@ import { ScaleRotateDialog } from './components/ScaleRotateDialog';
 import { SCALE_AND_ROTATE_LABEL } from '../core/transformPanel';
 import { useDocumentProperties } from './documentPropertiesActions';
 import { stageAreaBox, usePreferences } from './preferencesActions';
-import { FACTORY_PREFERENCES, interfaceScaleChange, themePrefOf, type Preferences } from '../core/preferences';
+import { FACTORY_PREFERENCES, interfaceScaleChange, strokeHintingAfterPrefs, themePrefOf, themeSwitcherOf, type Preferences } from '../core/preferences';
 import { UiThemeContext, useUiTheme } from './themeActions';
 import { FACTORY_NEW_DOCUMENT_MEMORY, parseNewDocumentMemory, serializeNewDocumentMemory, type NewDocumentMemory } from '../core/newDocument';
 import { autoRecoveryOf, extraOption } from '../core/extraOptions';
@@ -921,6 +925,8 @@ export function App() {
    * de Desfazer nem asterisco. `stage` (a fatia da vista: zoom, rolagem, Hide Edges) null = vista nova, centrada a 100%.
    */
   const applyEditor = (editor: DocumentEditorState, fileNow: DocumentFile, id: number, stageSlice: StageViewSlice | null) => {
+    // Os ids de mídia são de cada documento: outra aba, New ou Open devolve a barra em bitmap a sólido e esquece o último bitmap (a troca de vista no mesmo documento não).
+    if (id !== docSerial.current) setToolbar(toolbarAfterDocumentSwitch);
     docSerial.current = id;
     const { real, scenes, sceneMemory: memory, symbolLevels: levels, symbolMemory: symMemory } = editor;
     // A Pen só continua com a Pen escolhida; a Subselection só com uma ferramenta de caminhos; a seleção (levantada ou não) fica como estava.
@@ -1534,7 +1540,7 @@ export function App() {
   /** O modo não vale tocando (o palco mostra o quadro da reprodução). */
   const multi = playback.playing ? null : multiAll;
   /** Entrar e sair da edição de símbolo, Ctrl+E, arrastar da Library, Ctrl+F8 e Swap. */
-  const symbolEditing = useSymbolEditing({ session, applySession, setState: setFramesState, checkpoint, endNudge, halt: () => void playback.halt(), symbols });
+  const symbolEditing = useSymbolEditing({ session, applySession, setState: setFramesState, checkpoint, endNudge, halt: () => void playback.halt(), symbols, transition: (t) => stageApi.current?.beginTransition(t) });
   /** Cut, Copy, Paste in Center, Paste in Place, Clear e Duplicate dos objetos do palco: a área de transferência do palco e o passo de cada comando. */
   const applyStageClipboard = (plan: Extract<StageClipboardPlan, { kind: 'step' }>) => {
     checkpoint(plan.action);
@@ -1776,6 +1782,9 @@ export function App() {
         textStartApplied.current = true;
         setTextAttrs((a) => (a === TEXT_TOOL_FACTORY ? textToolStart(next) : a));
       }
+      // O Hinting padrão do traço novo: a barra parte com ele e o troca quando o valor efetivo muda; entre uma mudança e outra o Properties manda (sem passo de Desfazer: a barra não é documento).
+      const hinting = strokeHintingAfterPrefs(prev, next, startup);
+      if (hinting !== null) setToolbar((t) => toolbarWithHinting(t, hinting));
       undoLevelsRef.current = next.undoLevels;
       // A escala da interface muda ao vivo pelo main (zoom da página); a da partida é do main, a leitura do arquivo na partida não manda nada (o e2e parte de 100% com 200% gravado).
       const scale = startup ? null : interfaceScaleChange(prev, next);
@@ -2551,6 +2560,8 @@ export function App() {
    * Desfazer gravado antes. A cor da barra, do Color e do Swatches passa por aqui quando o alvo é texto (applyPaint).
    */
   const textProps = useTextProps({
+    doc,
+    scope,
     view,
     setView,
     selection,
@@ -2600,9 +2611,9 @@ export function App() {
       // Para a Selection e entre a Free Transform, a Eraser, o Lasso e a Subselection a seleção continua (
       // ); com as outras ela é solta (keepsSelectionOnSwitch).
       else if (id === 'gradientTransform') {
-        // A Gradient Transform mantém uma região, um trecho ou um Drawing Object com gradiente, parado e numa camada só; senão solta.
+        // A Gradient Transform mantém uma região, um trecho ou um Drawing Object com gradiente ou bitmap, parado e numa camada só; senão solta.
         const content = selection && !isMultiLayer(selection) && selection.frame === stageFrame ? frameContentAt(view, selection.layer, stageFrame) : undefined;
-        if (!content || !gradientToolKeepsSelection(content, frameSelectionOf(selection!), clickTolerancePx(preferencesRef.current.drawing.clickAccuracy) * screenPx)) commit();
+        if (!content || !gradientToolKeepsSelection(content, frameSelectionOf(selection!), clickTolerancePx(preferencesRef.current.drawing.clickAccuracy) * screenPx, bitmapSizesOf(realDoc.media ?? []))) commit();
       } else if (!keepsSelectionOnSwitch(activeTool, id)) commit();
     }
     setActiveTool(id);
@@ -2620,16 +2631,9 @@ export function App() {
   const noColorEnabled = colorTarget === 'stroke' ? !STROKE_ONLY_TOOLS.has(activeTool) : !FILL_ONLY_TOOLS.has(activeTool);
   // Trocar as cores e preto e branco só mexem na barra, como nas versões anteriores (o original não foi conferido com seleção).
   // Trocar as cores troca também os gradientes; preto e branco os tira.
-  const swapColors = () =>
-    setToolbar((t) => {
-      const { fillGradient, strokeGradient, ...rest } = t;
-      return { ...rest, strokeColor: t.fillColor, fillColor: t.strokeColor, noStroke: t.noFill, noFill: t.noStroke, ...(fillGradient ? { strokeGradient: fillGradient } : {}), ...(strokeGradient ? { fillGradient: strokeGradient } : {}) };
-    });
-  const blackWhite = () =>
-    setToolbar((t) => {
-      const { fillGradient: _f, strokeGradient: _s, ...rest } = t;
-      return { ...rest, strokeColor: '#000000', fillColor: '#ffffff', noStroke: false, noFill: false }; // doc-color: Black and white: o preto e o branco de fábrica
-    });
+  // O bitmap não vai para o traço: trocar o devolve a sólido (o traço não guarda bitmap), preto e branco também o tira (toolbarAfterSwap e toolbarAfterBlackWhite).
+  const swapColors = () => setToolbar(toolbarAfterSwap);
+  const blackWhite = () => setToolbar(toolbarAfterBlackWhite);
   /** Eyedropper: o estilo pego vai para a barra, e a ferramenta vira o Ink Bottle ou o Paint Bucket. Não repinta a seleção. */
   const pickStyle = (picked: PickedStyle) => {
     const after = toolbarAfterEyedropper(toolbar, picked);
@@ -2747,7 +2751,7 @@ export function App() {
     const instance = content ? instanceMenuTarget(content, frameSelectionOf(selection)) : null;
     if (content && instance !== null) {
       if (cmd === 'editSelected') symbolEditing.enterIsolated(content.elements[instance]!.instance!.symbolId);
-      else symbolEditing.enterInPlace(selection.layer, instance);
+      else symbolEditing.enterInPlace(selection.layer, instance, 'editInPlace');
       return;
     }
     const target = content && editMenuTarget(content, frameSelectionOf(selection), cmd);
@@ -2766,10 +2770,10 @@ export function App() {
     preview: preferencesRef.current.text.showFontPreview,
     size: preferencesRef.current.text.fontPreviewSize,
   });
-  /** Escolher um item da Family (do Properties): o símbolo de fonte vira `fontSymbol`; os outros, a família. */
-  const pickFontEntry = (entry: FontFamilyEntry) => {
+  /** Escolher um item da Family (do Properties): o símbolo de fonte vira `fontSymbol`; os outros, a família (a digitada + Enter grava a linha duas vezes). */
+  const pickFontEntry = (entry: FontFamilyEntry, how: 'list' | 'typed') => {
     const item = entry.group === 'symbol' ? fontItemsOf(rootDoc).find((i) => fontSymbolRef(i) === entry.key) : undefined;
-    textProps.apply(item ? fontSymbolChange(item, fontEnvironment().catalog, 'panel') : { kind: 'family', face: entry.key, via: 'panel' });
+    textProps.apply(item ? fontSymbolChange(item, fontEnvironment().catalog, 'panel') : { kind: 'family', face: entry.key, via: how === 'typed' ? 'typed' : 'panel' });
   };
   /** O Properties do texto: o que mostrar, a caixa do campo (X e Y) e a mudança; null = sem painel de texto. */
   const textPanelProps = () => {
@@ -2911,7 +2915,7 @@ export function App() {
     const change = withBarSolid(picked, toolbar);
     setToolbar((t) => toolbarAfter(t, change));
     // Um gradiente escolhido que reajusta (Type, amostra do Swatches e do seletor) devolve a matriz travada à identidade.
-    if (change.kind === 'fillGradient' && change.fit === 'refit') setLockFill(lockFillAfterBarGradient);
+    if ((change.kind === 'fillGradient' && change.fit === 'refit') || change.kind === 'fillBitmap') setLockFill(lockFillAfterBarGradient);
     // Tocando, repintar é gesto de palco: só a barra muda.
     if (!gate('stageCommand')) return;
     // Com texto em edição ou escolhido a cor de preenchimento pinta as letras (o gradiente e o resto não mudam nada).
@@ -2940,6 +2944,41 @@ export function App() {
     if (edit.doc !== view) setView(edit.doc);
     setSelection(edit.selection);
   };
+  /** Os bitmaps da Library na ordem da lista do Type Bitmap do Color. */
+  const bitmapList = useMemo(() => colorBitmapList(realDoc.media ?? []), [realDoc.media]);
+  const bitmapLookup = useMemo(() => bitmapLookupOf(realDoc.media), [realDoc.media]);
+  // Os ids que o Type > Bitmap com a Library sem bitmaps acabou de importar: o primeiro na ordem da lista fica escolhido e vai para a seleção (o documento e a seleção de agora, depois da renderização).
+  const [importedBitmaps, setImportedBitmaps] = useState<readonly string[] | null>(null);
+  useEffect(() => {
+    if (!importedBitmaps) return;
+    setImportedBitmaps(null);
+    const change = importedBitmapChange(bitmapList, importedBitmaps);
+    if (change) applyPaint(change);
+  }, [importedBitmaps]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** O botão Import...: o Import to Library; o importado entra na lista e o bitmap escolhido não muda. */
+  const importBitmap = () => void importer.run('library');
+  /** Type > Bitmap: o bitmap lembrado ou o primeiro da Library; com a Library sem bitmaps abre o Import to Library. */
+  const chooseBitmapType = () => {
+    const step = bitmapTypeStep(colorTarget, colorTarget === 'stroke' ? panelStrokePaint : panelFillPaint, toolbar, bitmapList);
+    if (!step) return;
+    if (step.kind === 'import') {
+      void importer.run('library').then((ids) => {
+        if (ids.length > 0) setImportedBitmaps(ids);
+      });
+    } else applyPaint(step.change);
+  };
+  const chooseBitmapCell = (b: BitmapChoice) => {
+    const change = bitmapCellChange(colorTarget, b);
+    if (change) applyPaint(change);
+  };
+  // Um bitmap que sai da Library (Delete, ou o Desfazer de um Import): a barra volta a sólido, como o original (toolbarAfterBitmapDelete).
+  const lastMedia = useRef(realDoc.media);
+  useEffect(() => {
+    const before = lastMedia.current ?? [];
+    lastMedia.current = realDoc.media;
+    const after = realDoc.media ?? [];
+    if (before.some((m) => m.kind === 'bitmap' && !after.some((n) => n.id === m.id))) setToolbar((t) => toolbarAfterBitmapDelete(t, after));
+  }, [realDoc.media]);
   /** O fim de um gesto do espectro ou da barra: uma linha por gesto, também sem mudança quando a seleção tem o atributo da caixa ativa. */
   const commitSpectrum = (change: PaintChange) =>
     applyPaint(change, { recordUnchanged: spectrumRecordsUnchanged(selectionPaints ? selectionPaints[colorTarget] : null) });
@@ -4179,10 +4218,13 @@ export function App() {
 
   return (
     <UiThemeContext.Provider value={uiTheme}>
+    <BitmapLookupContext.Provider value={bitmapLookup}>
     <UnavailableContext.Provider value={u}>
     <SwatchesContext.Provider value={swatchesOf(realDoc)}>
     <div className="workspace" data-no-document={home ? home.phase : undefined}>
+      <IconDefs />
       <AppBar
+        theme={preferences.loaded && themeSwitcherOf(preferences.prefs) ? { pref: themePrefOf(preferences.prefs), onPick: preferences.setTheme } : null}
         workspace={{
           label: ws.selectorLabel,
           items: ws.workspaceItems,
@@ -4394,7 +4436,7 @@ export function App() {
           <>
           <StageArea
             editBar={toolbars.state.editBar}
-            centerKey={`${tabs.docs.current}:${symbolLevels.length}:${hostSymbol(symbolLevels) ?? ''}:${contentsMoved}`}
+            centerKey={`${tabs.docs.current}:${viewResetKey(symbolLevels)}:${contentsMoved}`}
             hints={stageHints}
             onHintDrop={(index, to) => hints.run(to ? { kind: 'move', index, to } : { kind: 'remove', index })}
             onHintMenu={(index, at) => {
@@ -4431,7 +4473,7 @@ export function App() {
             onPickScene={goToScene}
             symbolsMenu={editSymbolsMenuItems(rootDoc, symbolLevels)}
             onEditSymbol={symbolEditing.enterIsolated}
-            onEnterInstance={symbolEditing.enterInPlace}
+            onEnterInstance={(layer, index) => symbolEditing.enterInPlace(layer, index, 'doubleClick')}
             onBitmapDoubleClick={() => checkpoint('bitmap.doubleClick')}
             api={stageApi}
             onion={onionOnStage(onionState.onion, playback.playing, !!scope) ? onionState.onion : null}
@@ -4614,6 +4656,10 @@ export function App() {
             onSwapColors={swapColors}
             onBlackWhite={blackWhite}
             swatches={swatches}
+            bitmaps={bitmapList}
+            onBitmapType={chooseBitmapType}
+            onBitmapCell={chooseBitmapCell}
+            onImportBitmap={importBitmap}
           />
           <AlignPanel transform={tpanel} info={info} toStage={align.toStage} onAlign={(cmd: AlignCommand) => gate('stageCommand') && align.run(cmd)} onToStage={align.toggleStage} />
           <PropertiesPanel
@@ -4706,6 +4752,7 @@ export function App() {
           fillColor={shownFill}
           strokeGradient={drawStyle.stroke?.gradient}
           fillGradient={drawStyle.fill?.gradient}
+          fillBitmap={drawStyle.fill?.bitmap?.mediaId}
           strokeAlpha={alphaOf(toolbar.strokeColor)}
           fillAlpha={alphaOf(toolbar.fillColor)}
           onPaint={applyPaint}
@@ -4764,6 +4811,7 @@ export function App() {
     </div>
     </SwatchesContext.Provider>
     </UnavailableContext.Provider>
+    </BitmapLookupContext.Provider>
     </UiThemeContext.Provider>
   );
 }

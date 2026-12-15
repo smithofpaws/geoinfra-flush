@@ -3,6 +3,8 @@ import {
   FOLDER_MODE_LABELS,
   EXTRA_ENABLE_LABEL,
   HIDE_UNAVAILABLE_LABEL,
+  STROKE_HINTING_LABEL,
+  THEME_SWITCHER_LABEL,
   EXTRA_FOLDER_ROWS,
   folderPathEnabled,
   type FolderMode,
@@ -19,6 +21,8 @@ import {
   selectPrefsPage,
   setExtrasEnabled,
   setHideUnavailable,
+  setStrokeHintingDefault,
+  setThemeSwitcher,
   setMcpEnabled,
   setMcpPortText,
   setAutoRecoveryEnabled,
@@ -41,6 +45,7 @@ import { INTERFACE_SCALES, INTERFACE_SCALE_CAPTION, interfaceScaleLabel, parseIn
 import { MCP_LABELS, checkMcpPort, mcpConnectCommand, mcpStatusText, type McpServerStatus } from '../../core/mcp/settings';
 import { AUTO_RECOVERY_LABELS } from '../../core/autoRecovery';
 import { ColorPicker } from './ColorPicker';
+import { RubySlider } from './RubySlider';
 
 interface Props {
   dialog: PrefsDialogState;
@@ -178,7 +183,7 @@ export function PreferencesDialog({ dialog, onChange, onOk, onCancel, onBrowseFo
     if (c.kind === 'slider') {
       return (
         <span className="prefs-line">
-          <input type="range" className="prefs-slider" data-field={c.id} aria-label={c.label} disabled min={0} max={3} value={0} readOnly />
+          <RubySlider className="prefs-slider" data-field={c.id} aria-label={c.label} disabled min={0} max={3} value={0} readOnly />
           {c.suffix ? <span className="prefs-suffix">{c.suffix}</span> : null}
         </span>
       );
@@ -249,6 +254,7 @@ export function PreferencesDialog({ dialog, onChange, onOk, onCancel, onBrowseFo
                     className="prefs-select"
                     data-field="extras.theme"
                     aria-label="Theme"
+                    data-value={dialog.draft.extras.options.theme}
                     value={dialog.draft.extras.options.theme}
                     onChange={(e) => {
                       const theme = parseThemePref(e.target.value);
@@ -261,6 +267,19 @@ export function PreferencesDialog({ dialog, onChange, onOk, onCancel, onBrowseFo
                       </option>
                     ))}
                   </select>
+                </div>
+              )}
+              {isExtras && (
+                <div className="prefs-hide-row" data-row="themeSwitcher">
+                  <label className="prefs-check">
+                    <input
+                      type="checkbox"
+                      data-field="extras.themeSwitcher"
+                      checked={dialog.draft.extras.options.themeSwitcher}
+                      onChange={(e) => onChange(setThemeSwitcher(dialog, e.target.checked))}
+                    />
+                    {THEME_SWITCHER_LABEL}
+                  </label>
                 </div>
               )}
               {isExtras && (
@@ -295,6 +314,19 @@ export function PreferencesDialog({ dialog, onChange, onOk, onCancel, onBrowseFo
                       onChange={(e) => onChange(setHideUnavailable(dialog, e.target.checked))}
                     />
                     {HIDE_UNAVAILABLE_LABEL}
+                  </label>
+                </div>
+              )}
+              {isExtras && (
+                <div className="prefs-hide-row" data-row="strokeHinting">
+                  <label className="prefs-check">
+                    <input
+                      type="checkbox"
+                      data-field="extras.strokeHinting"
+                      checked={dialog.draft.extras.options.strokeHinting}
+                      onChange={(e) => onChange(setStrokeHintingDefault(dialog, e.target.checked))}
+                    />
+                    {STROKE_HINTING_LABEL}
                   </label>
                 </div>
               )}

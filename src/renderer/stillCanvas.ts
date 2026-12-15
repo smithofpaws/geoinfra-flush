@@ -104,7 +104,82 @@ export function compositeCanvas(to: CanvasRenderingContext2D, from: HTMLCanvasEl
   to.restore();
 }
 
-export type StillRole = 'shot' | 'still0' | 'still1' | 'still2';
+/**
+ * Um contexto que desenha nos dois: toda atribuição de campo e toda chamada de método vão para `a` e para `b`, menos as que só leem (`get*`, `is*`, `measureText`) e as que
+ * criam (`create*`), que vão só para `a` (o gradiente e o padrão de `a` servem nos dois). Toda leitura de campo (`canvas`, `globalAlpha`...) vem de `a`. Os métodos são
+ * chamados com `this` = o contexto de verdade (o navegador recusa o proxy como `this`).
+ */
+export function teeContext(a: CanvasRenderingContext2D, b: CanvasRenderingContext2D): CanvasRenderingContext2D {
+  type Method = (...args: unknown[]) => unknown;
+  const onlyFirst = /^(?:get|is|create)|^measureText$/;
+  const twin = b as unknown as Record<string, Method>;
+  const wrapped = new Map<string, Method>();
+  return new Proxy(a, {
+    get(target, prop) {
+      const value: unknown = Reflect.get(target, prop, target);
+      if (typeof value !== 'function' || typeof prop !== 'string') return value;
+      let call = wrapped.get(prop);
+      if (!call) {
+        const both = !onlyFirst.test(prop);
+        call = (...args) => {
+          const out = (value as Method).apply(target, args);
+          if (both) twin[prop]!.apply(b, args);
+          return out;
+        };
+        wrapped.set(prop, call);
+      }
+      return call;
+    },
+    set(target, prop, value) {
+      Reflect.set(target, prop, value, target);
+      Reflect.set(b, prop, value, b);
+      return true;
+    },
+  });
+}
+
+/** O estado limpo em que o par desenha as telas inteiras: identidade, source-over (ou o modo pedido), alfa 1, sem filtro nem sombra. Dentro de save/restore. */
+function withCleanState(ctx: CanvasRenderingContext2D, operation: GlobalCompositeOperation | null, draw: () => void): void {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (operation) ctx.globalCompositeOperation = operation;
+  ctx.globalAlpha = 1;
+  ctx.filter = 'none';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0)'; // doc-color: sombra transparente (estado do contexto)
+  draw();
+  ctx.restore();
+}
+
+/** Abre o par: `white` toda branca opaca e `black` toda preta opaca, na identidade, sem recorte (antes do openPile). */
+export function openPair(white: CanvasRenderingContext2D, black: CanvasRenderingContext2D): void {
+  const fill = (ctx: CanvasRenderingContext2D, color: string): void =>
+    withCleanState(ctx, 'source-over', () => {
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    });
+  fill(white, '#ffffff'); // doc-color: constantes da conta do par, iguais em qualquer tema
+  fill(black, '#000000'); // doc-color: constantes da conta do par, iguais em qualquer tema
+}
+
+/**
+ * Fecha o par: `white` vira o multiplicador, branco − preto canal a canal (`difference`), na identidade, alfa 1, sem filtro nem sombra, com save/restore. O recorte do
+ * Pasteboard desligado pode continuar ativo: fora dele nada foi desenhado (255 − 0 = 255 já é o multiplicador).
+ */
+export function closePair(white: CanvasRenderingContext2D, black: HTMLCanvasElement): void {
+  withCleanState(white, 'difference', () => white.drawImage(black, 0, 0));
+}
+
+/** Compõe o par em `to`: `multiply` do multiplicador e `lighter` do preto, na identidade, alfa 1, sem filtro nem sombra, com save/restore. */
+export function compositePair(to: CanvasRenderingContext2D, multiplier: HTMLCanvasElement, black: HTMLCanvasElement): void {
+  withCleanState(to, null, () => {
+    to.globalCompositeOperation = 'multiply';
+    to.drawImage(multiplier, 0, 0);
+    to.globalCompositeOperation = 'lighter';
+    to.drawImage(black, 0, 0);
+  });
+}
+
+export type StillRole = 'shot' | 'still0' | 'still1' | 'still2' | 'black1' | 'black2';
 const canvases = new Map<StillRole, HTMLCanvasElement>();
 
 /** A tela de apoio do papel, do tamanho pedido (sizeCanvas: troca de tamanho limpa; mesmo tamanho, reset). Fora do DOM. */
@@ -123,7 +198,7 @@ export function peekStillCanvas(role: StillRole): HTMLCanvasElement | undefined 
   return canvases.get(role);
 }
 
-/** Zera as telas `still*` (width = height = 0) e libera a memória; o `shot` fica. */
+/** Zera as telas `still*` e `black*` (width = height = 0) e libera a memória; o `shot` fica. */
 export function releaseStillCanvases(): void {
   for (const [role, canvas] of canvases) {
     if (role === 'shot') continue;

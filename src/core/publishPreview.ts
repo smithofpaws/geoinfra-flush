@@ -9,7 +9,7 @@ import type { DocumentFile } from './session';
 export type PublishPreviewItem = 'default' | 'swf' | 'html' | 'gif' | 'jpeg' | 'png' | 'projector';
 export interface PublishPreviewMenuItem {
   readonly item: PublishPreviewItem;
-  /** "Default - (HTML)", "Default - (SWF)", "SWF", "HTML", "GIF", "JPEG", "PNG", "Projector". */
+  /** "Default - (HTML)", "Default - (Flush)", "Flush", "HTML", "GIF", "JPEG", "PNG", "Projector". */
   readonly label: string;
   /** 'F12' só no Default. */
   readonly shortcut: string | null;
@@ -23,8 +23,8 @@ export interface PublishPreviewMenuItem {
 export function publishPreviewMenu(s: PublishSettings): readonly PublishPreviewMenuItem[] {
   const defaultIsHtml = s.html;
   return [
-    { item: 'default', label: `Default - (${defaultIsHtml ? 'HTML' : 'SWF'})`, shortcut: 'F12', enabled: s.html || s.swf },
-    { item: 'swf', label: 'SWF', shortcut: null, enabled: s.swf },
+    { item: 'default', label: `Default - (${defaultIsHtml ? 'HTML' : 'Flush'})`, shortcut: 'F12', enabled: s.html || s.swf },
+    { item: 'swf', label: 'Flush', shortcut: null, enabled: s.swf },
     { item: 'html', label: 'HTML', shortcut: null, enabled: s.html },
     { item: 'gif', label: 'GIF', shortcut: null, enabled: false },
     { item: 'jpeg', label: 'JPEG', shortcut: null, enabled: false },

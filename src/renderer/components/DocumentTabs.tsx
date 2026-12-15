@@ -166,7 +166,7 @@ export function DocumentTabs(props: DocumentTabsProps) {
                 onPointerCancel={up}
               >
                 <span data-layout={`doc.tab.${i + 1}.label`} data-layout-alias={aliasOf(i, '.label')}>{title}</span>
-                <button className="tab-close" data-layout={`doc.tab.${i + 1}.close`} data-layout-alias={aliasOf(i, '.close')} title="Close" onClick={() => props.onClose(entry.id)}>{Icon.close}</button>
+                <button className="tab-close" data-layout={`doc.tab.${i + 1}.close`} data-layout-alias={aliasOf(i, '.close')} title="Close" onClick={() => props.onClose(entry.id)}>{Icon.close8}</button>
               </div>
             );
           })}
@@ -176,15 +176,13 @@ export function DocumentTabs(props: DocumentTabsProps) {
       {props.movieTab && (
         <div ref={movieRef} className={`document-tab movie-tab${props.movieTab.active ? ' active' : ''}`} data-layout="doc.movieTab" onPointerDown={() => props.onMovieTabActive(true)}>
           <span data-layout="doc.movieTab.label">{props.movieTab.title}</span>
-          <button className="tab-close" data-layout="doc.movieTab.close" title="Close" onClick={props.onCloseMovieTab}>{Icon.close}</button>
+          <button className="tab-close" data-layout="doc.movieTab.close" title="Close" onClick={props.onCloseMovieTab}>{Icon.close8}</button>
         </div>
       )}
       {layout.overflow && (
         <div className="tabs-more-wrap">
           <button className="tabs-more" data-layout="doc.tabs.more" title="Documents" aria-haspopup="menu" onClick={() => setMenu((open) => !open)}>
-            <svg data-layout="doc.tabs.more.icon" width="12" height="7" viewBox="0 0 12 7" fill="none" stroke="currentColor" strokeWidth="1.4">
-              <path d="M1 .5 L4.5 3.5 L1 6.5 M6.5 .5 L10 3.5 L6.5 6.5" />
-            </svg>
+            <span className="icon-box" data-layout="doc.tabs.more.icon">{Icon.tabsMore}</span>
           </button>
           {menu && (
             <div className="menu-dropdown tabs-more-menu" role="menu">

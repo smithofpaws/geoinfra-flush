@@ -48,7 +48,7 @@ type Outcome = { readonly bytes: Uint8Array | null; readonly frames: number; rea
 /** A fila das exportações do programa, da interface e do MCP: uma de cada vez, na ordem de chegada. */
 const exportQueue = createExportQueue();
 
-/** O tipo que a sonda guarda: o formato do arquivo (gif, mp4, webm, swf, png, jpeg ou svg). */
+/** O tipo que a sonda guarda: o formato do arquivo (gif, mp4, webm, swf, png, jpeg, svg ou dxf). */
 const kindOf = (job: ExportJob): ExportRunKind => (job.kind === 'gif' ? 'gif' : job.kind === 'swf' ? 'swf' : job.kind === 'html' ? 'html' : job.kind === 'image' ? job.request.format : job.format);
 
 /** O Worker nasce de um blob (Vite `?worker&inline`), carregado na primeira exportação: a página do programa vem de file:// e o blob não depende da origem. */

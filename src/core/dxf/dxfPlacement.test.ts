@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { checkDocument, DOCUMENT_RULES } from '../checkDocument';
-import { createDocument, frameContentAt, setFrameContent } from '../document';
+import { blankKeyframe, createDocument, createLayer, frameContentAt, setFrameContent, type SymbolItem } from '../document';
 import { groupBounds } from '../group';
 import { parseDocument, serializeDocument } from '../nfl';
 import { emptyShape } from '../shape';
+import { symbolAllocator } from '../svg/svgPlacement';
 import { fakeEnvironment, fakeFont } from '../text/fixtures';
 import { faceKey, type FontEnvironment } from '../text/fonts';
 import { resolveTexts, lineMetricsOf } from '../text/layout';
 import type { FontFile } from '../text/sfnt';
-import { dxfFile, line, mtext, style, text } from './dxfFixtures';
-import { readDxf, type DxfDrawing } from './dxfImport';
-import { dxfGroup, dxfStageOffset, dxfTextFaces, dxfTextNotes } from './dxfPlacement';
+import { block, dxfFile, insert, line, mtext, style, text, withPaint } from './dxfFixtures';
+import { DXF_BLOCK_NESTING_LIMIT, readDxf, type DxfDrawing } from './dxfImport';
+import { dxfGroup, dxfPlaced, dxfStageOffset, dxfSymbols, dxfTextFaces, dxfTextNotes, type DxfPlaced } from './dxfPlacement';
 
 /** A fonte falsa é o destino da fonte que falta (o estilo `txt` de todo desenho antigo): cada A avança 600 de 1000 por em, o ascent é 800. */
 const env: FontEnvironment = { ...fakeEnvironment(), defaultFont: 'Fake' };
@@ -153,5 +154,106 @@ describe('o deslocamento do Import to Stage', () => {
   it('o grupo de texto tem caixa com a margem do campo', () => {
     const box = groupBounds(dxfGroup(one(), env)!)!;
     expect(box.maxX - box.minX).toBeCloseTo(36.2 + 4, 1);
+  });
+});
+
+describe('os Graphics dos blocos', () => {
+  const byBlock = (e: string): string => withPaint(e, { color: 0 });
+  /** O arquivo com um bloco BYBLOCK inserido em duas cores: dois Graphics de nome B. */
+  const twoColors = (): DxfDrawing => drawingOf(dxfFile(insert('B', { x: 10, y: 10, color: 1 }) + insert('B', { x: 60, y: 10, color: 5 }), [0, 0, 100, 100], [block('B', [0, 0], byBlock(line(0, 0, 20, 0)))]));
+  const placedOf = (d: DxfDrawing): DxfPlaced => {
+    const placed = dxfPlaced(d, env);
+    if (!placed) throw new Error('nada posto');
+    return placed;
+  };
+
+  it('os Graphics dos blocos levam o nome do bloco e o repetido vira copy sem janela', () => {
+    const { symbols, group } = dxfSymbols(placedOf(twoColors()), symbolAllocator([], new Set()), 7);
+    expect(symbols.map((s) => s.name)).toEqual(['B', 'B copy']);
+    expect(symbols.map((s) => s.id)).toEqual(['sym-1', 'sym-2']);
+    for (const symbol of symbols) {
+      expect(symbol).toMatchObject({ symbolType: 'graphic', modified: 7 });
+      expect(symbol.folder).toBeUndefined();
+      expect(symbol.timeline.layers).toHaveLength(1);
+      expect(symbol.timeline.layers[0]!.name).toBe('Layer 1');
+      expect(symbol.timeline.layers[0]!.keyframes).toHaveLength(1);
+      expect(symbol.timeline.layers[0]!.keyframes[0]!.shape.edges).toHaveLength(1);
+    }
+    // O grupo do arquivo: duas instâncias, cada uma do Graphic dela, sem forma própria e sem ser Drawing Object.
+    expect(group.shape.edges).toEqual([]);
+    expect(group.drawingObject).toBeUndefined();
+    expect(group.elements.map((e) => e.instance)).toEqual([{ symbolId: 'sym-1', type: 'graphic' }, { symbolId: 'sym-2', type: 'graphic' }]);
+    // O quadro de 100 unidades cabe em 288 px (escala 2,88) e o Y é invertido; a escala do bloco não está na matriz (a forma do Graphic já vem em px).
+    expect(group.elements.map((e) => e.matrix)).toEqual([{ a: 1, b: 0, c: 0, d: 1, tx: 28.8, ty: 259.2 }, { a: 1, b: 0, c: 0, d: 1, tx: 172.8, ty: 259.2 }]);
+    // As cores de cada Graphic.
+    expect(symbols.map((s) => s.timeline.layers[0]!.keyframes[0]!.shape.edges[0]!.stroke!.color)).toEqual(['#ff0000', '#0000ff']);
+  });
+
+  it('o nome que a Library já usa vira copy também para o primeiro, sem diferenciar maiúsculas', () => {
+    const library: SymbolItem[] = [{ id: 'sym-4', name: 'b', symbolType: 'graphic', timeline: { name: 'b', layers: [] } }];
+    const { symbols } = dxfSymbols(placedOf(twoColors()), symbolAllocator(library, new Set(['b'])));
+    expect(symbols.map((s) => [s.id, s.name])).toEqual([['sym-5', 'B copy'], ['sym-6', 'B copy 2']]);
+    expect(symbols[0]!.modified).toBeUndefined();
+  });
+
+  it('bloco de nome vazio depois da limpeza vira Symbol N', () => {
+    const d = drawingOf(dxfFile(insert('\u0001') + insert('\u0002', { x: 5 }), [0, 0, 100, 100], [block('\u0001', [0, 0], line(0, 0, 10, 0)), block('\u0002', [0, 0], line(0, 5, 10, 5))]));
+    expect(d.graphics.map((g) => g.name)).toEqual(['', '']);
+    const { symbols } = dxfSymbols(placedOf(d), symbolAllocator([], new Set()));
+    expect(symbols.map((s) => s.name)).toEqual(['Symbol 1', 'Symbol 2']);
+  });
+
+  it('o Graphic de bloco com texto leva o campo dentro e o bloco dentro de bloco leva a instância', () => {
+    const d = drawingOf(
+      dxfFile(insert('Fora', { x: 20, y: 20 }), [0, 0, 100, 100], [block('Fora', [0, 0], line(0, 0, 30, 0) + insert('Dentro', { x: 5, y: 5 }) + text('oi', 2, 2, 3)), block('Dentro', [0, 0], line(0, 0, 10, 0))]),
+    );
+    const { symbols, group } = dxfSymbols(placedOf(d), symbolAllocator([], new Set()));
+    expect(symbols.map((s) => s.name)).toEqual(['Dentro', 'Fora']);
+    const fora = symbols[1]!.timeline.layers[0]!.keyframes[0]!;
+    expect(fora.elements.map((e) => (e.instance ? 'instance' : e.text ? 'text' : 'group'))).toEqual(['instance', 'text']);
+    expect(fora.elements[0]!.instance!.symbolId).toBe(symbols[0]!.id);
+    expect(group.elements.map((e) => e.instance!.symbolId)).toEqual([symbols[1]!.id]);
+  });
+
+  it('o arquivo sem nada no grupo do arquivo não entra, mesmo que um bloco desse Graphic', () => {
+    const d = drawingOf(dxfFile(text('x', 10, 10, 1e12), [0, 0, 100, 100], [block('B', [0, 0], line(0, 0, 10, 0))]));
+    expect(dxfPlaced(d, env)).toBeNull();
+    expect(dxfPlaced(drawingOf(dxfFile(line(0, 0, 10, 0), [0, 0, 100, 100])), env)).toMatchObject({ members: [], graphics: [] });
+  });
+
+  it('dxfGroup é o grupo do arquivo com os blocos já postos, e null sem nada', () => {
+    const group = dxfGroup(twoColors(), env)!;
+    expect(group.elements).toHaveLength(2);
+    expect(group.elements.every((e) => e.instance !== undefined)).toBe(true);
+    expect(dxfGroup(drawingOf(dxfFile('', [0, 0, 10, 10])), env)).toBeNull();
+  });
+
+  it('as faces e as notas olham também os textos dos Graphics', () => {
+    const styles = [style('Standard', { font: 'romans.shx' })];
+    const d = drawingOf(dxfFile(insert('B') + text('A', 10, 10, 5), [0, 0, 100, 100], [block('B', [0, 0], text('Z', 1, 1, 3) + mtext('Y', 2, 2, 3))], { styles }));
+    expect(dxfTextFaces(d, env).map((f) => f.postScript)).toEqual(['Fake']);
+    expect(dxfTextNotes(d, env)).toEqual([
+      { kind: 'missingFont', type: 'TEXT', count: 2 },
+      { kind: 'missingFont', type: 'MTEXT', count: 1 },
+    ]);
+  });
+
+  it('a cadeia mais funda aceita passa na regra depth do checkDocument no palco e na Library, com texto sublinhado no fundo', () => {
+    const count = DXF_BLOCK_NESTING_LIMIT + 3;
+    const blocks = Array.from({ length: count }, (_, k) => block(`N${k + 1}`, [0, 0], (k + 1 === DXF_BLOCK_NESTING_LIMIT ? mtext('\\Lab\\l', 5, 5, 3) : line(0, k, 5, k)) + (k + 1 < count ? insert(`N${k + 2}`) : '')));
+    const d = drawingOf(dxfFile(insert('N1'), [0, 0, 100, 100], blocks));
+    // A cadeia aceita tem DXF_BLOCK_NESTING_LIMIT Graphics, o último com o texto sublinhado (grupo e campo).
+    expect(d.graphics).toHaveLength(DXF_BLOCK_NESTING_LIMIT);
+    const { symbols, group } = dxfSymbols(placedOf(d), symbolAllocator([], new Set()));
+    const base = createDocument();
+    const onStage = setFrameContent({ ...base, library: [...symbols] }, 0, 0, { shape: emptyShape(), elements: [group] });
+    expect(checkDocument(onStage, 10, ['depth'])).toEqual([]);
+    expect(checkDocument(onStage, 10, DOCUMENT_RULES)).toEqual([]);
+    const inLibrary = { ...base, library: [...symbols, { id: 'sym-999', name: 'arquivo', symbolType: 'graphic' as const, timeline: { name: 'arquivo', layers: [{ ...createLayer(1), keyframes: [{ ...blankKeyframe(0), elements: [group] }] }] } }] };
+    expect(checkDocument(inLibrary, 10, ['depth'])).toEqual([]);
+    expect(checkDocument(inLibrary, 10, DOCUMENT_RULES)).toEqual([]);
+    // O texto sublinhado do fundo é de fato um grupo com campo (dois níveis a mais).
+    const deepest = symbols[0]!.timeline.layers[0]!.keyframes[0]!;
+    expect(deepest.elements.some((e) => e.text === undefined && e.elements.some((c) => c.text !== undefined))).toBe(true);
   });
 });

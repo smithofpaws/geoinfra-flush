@@ -38,6 +38,7 @@ import {
   symbolView,
   unSymbolView,
   updateSymbolSession,
+  viewResetKey,
   viewSplit,
   type SymbolLevel,
   type SymbolSession,
@@ -305,6 +306,27 @@ describe('entrar e sair', () => {
     expect(inner.levels).toHaveLength(2);
     const [a, b] = inner.levels as [SymbolLevel, SymbolLevel];
     expect(b.view.tx).toBeCloseTo(a.view.tx + (frameContentAt(iso.state.doc, 0, 0)!.elements[0]!.matrix?.tx ?? 0), 5);
+  });
+
+  it('a vista só é refeita pela edição isolada: entrar e sair no lugar não mudam viewResetKey', () => {
+    const s = sessionOf([OVAL, ['selectrect', [50, 50, 190, 160]], ['symbol', 'graphic', 'Inner', 'top left'], ['all'], ['symbol', 'graphic', 'Outer', 'top left']]);
+    // Na cena e na edição só no lugar (um ou dois níveis) a chave é a mesma: a vista fica onde está.
+    const scene = viewResetKey(s.levels);
+    const one = enterSymbolInPlace(s, { layer: 0, frame: 0 }, 0, 1)!;
+    const two = enterSymbolInPlace(one, { layer: 0, frame: 0 }, 0, 2)!;
+    expect(scene).toBe('');
+    expect(viewResetKey(one.levels)).toBe(scene);
+    expect(viewResetKey(two.levels)).toBe(scene);
+    expect(viewResetKey(exitSymbolLevels(two, 0).levels)).toBe(scene);
+    // A isolada muda a chave, pelo símbolo dela, e entrar no lugar de dentro dela não a muda de novo.
+    const iso = enterSymbolIsolated(s, 'sym-2', 3)!;
+    expect(viewResetKey(iso.levels)).not.toBe(scene);
+    expect(viewResetKey(iso.levels)).toContain('sym-2');
+    const inside = enterSymbolInPlace(iso, { layer: 0, frame: 0 }, 0, 4)!;
+    expect(viewResetKey(inside.levels)).toBe(viewResetKey(iso.levels));
+    // Outro símbolo isolado é outra chave; voltar à cena também.
+    expect(viewResetKey(enterSymbolIsolated(s, 'sym-1', 5)!.levels)).not.toBe(viewResetKey(iso.levels));
+    expect(viewResetKey(exitSymbolLevels(iso, 0).levels)).toBe(scene);
   });
 
   it('symbolTrail e editSymbolsMenuItems: Scene 1 > Symbol 1; símbolos em ordem crescente com marca no editado', () => {

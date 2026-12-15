@@ -128,6 +128,77 @@ export function handlePoints(view: TransformView): Record<Corner | BoxSide, Poin
   return { tl, tr, br, bl, t: mid(tl, tr), r: mid(tr, br), b: mid(bl, br), l: mid(tl, bl) };
 }
 
+// A seta de escala sobre uma alça tem só quatro direções, como o original. No meio de um lado ela segue a perpendicular ao lado; no canto, a
+// bissetriz do canto, a soma dos vetores unitários dos dois lados que saem dele. Os vetores são unitários, então a proporção da caixa não
+// conta (num campo de texto largo o canto continua na diagonal), e a seta gira junto com a caixa, de 45 em 45°. É uma reta: não tem sentido.
+
+/** Direção da seta de escala sobre uma alça, como reta em graus de tela (y para baixo): 0 horizontal, 45 ↖↘, 90 vertical, 135 ↗↙. */
+export type HandleArrow = 0 | 45 | 90 | 135;
+
+/** A seta da caixa sem giro quando a geometria não dá direção nenhuma: canto na diagonal, meio de lado na perpendicular. */
+const UPRIGHT_ARROW: Record<Corner | BoxSide, number> = { tl: 45, br: 45, tr: 135, bl: 135, t: 90, b: 90, l: 0, r: 0 };
+
+const unit = (p: Point): Point => {
+  const l = len(p);
+  return l < EPS ? [0, 0] : [p[0] / l, p[1] / l];
+};
+
+/** A caixa em que a conta é feita: a própria, ou, se faltar um eixo, a "engrossada" no sentido do `boxFrame` (reta) ou sem giro (ponto). */
+function arrowBox(box: Quad): Quad {
+  const [tl, tr, , bl] = box;
+  const e1 = sub(tr, tl);
+  const e2 = sub(bl, tl);
+  const flatX = len(e1) < EPS;
+  const flatY = len(e2) < EPS;
+  if (flatX && flatY) return [tl, [tl[0] + 1, tl[1]], [tl[0] + 1, tl[1] + 1], [tl[0], tl[1] + 1]];
+  if (flatY) {
+    const l = len(e1);
+    const n: Point = [-e1[1] / l, e1[0] / l];
+    return [tl, tr, [tr[0] + n[0], tr[1] + n[1]], [tl[0] + n[0], tl[1] + n[1]]];
+  }
+  if (flatX) {
+    const l = len(e2);
+    const n: Point = [e2[1] / l, -e2[0] / l];
+    return [tl, [tl[0] + n[0], tl[1] + n[1]], [bl[0] + n[0], bl[1] + n[1]], bl];
+  }
+  return box;
+}
+
+/**
+ * A reta exata da seta sobre a alça, em graus de tela em [0, 180), antes de arredondar: no meio de lado, a perpendicular ao lado; no
+ * canto, a soma dos vetores unitários dos dois lados que saem dele. Usa os lados de verdade do quadrilátero (vale para a caixa do Distort).
+ * Caixa de altura ou largura zero: o lado que falta é o eixo perpendicular de comprimento 1, no sentido do `boxFrame`; caixa de um ponto: a de
+ * uma caixa sem giro.
+ */
+export function handleArrowAngle(box: Quad, handle: Corner | BoxSide): number {
+  const q = arrowBox(box);
+  let d: Point;
+  if (handle === 'tl' || handle === 'tr' || handle === 'br' || handle === 'bl') {
+    const i = CORNER_INDEX[handle];
+    const from = q[i]!;
+    const u = unit(sub(q[(i + 1) % 4]!, from));
+    const v = unit(sub(q[(i + 3) % 4]!, from));
+    d = [u[0] + v[0], u[1] + v[1]];
+    // Quadrilátero achatado: os dois lados se anulam, então a seta fica na perpendicular a um deles.
+    if (len(d) < EPS) d = [-u[1], u[0]];
+  } else {
+    const [a, b] = handle === 't' ? [q[0], q[1]] : handle === 'r' ? [q[1], q[2]] : handle === 'b' ? [q[3], q[2]] : [q[0], q[3]];
+    const e = sub(b, a);
+    d = [-e[1], e[0]];
+  }
+  if (len(d) < EPS) return UPRIGHT_ARROW[handle];
+  return ((((Math.atan2(d[1], d[0]) * 180) / Math.PI) % 180) + 180) % 180;
+}
+
+/** A seta da alça: `handleArrowAngle` arredondada à direção mais perto (fronteiras em 22,5° + k·45°); na fronteira exata, o eixo (0 ou 90). */
+export function handleArrow(box: Quad, handle: Corner | BoxSide): HandleArrow {
+  const t = handleArrowAngle(box, handle) / 45;
+  const floor = Math.floor(t);
+  // O original, na fronteira exata (a bissetriz a 67,5° ou 157,5°), mostrou o eixo e não a diagonal.
+  const k = Math.abs(t - floor - 0.5) < EPS / 45 ? (floor % 2 === 0 ? floor : floor + 1) : Math.round(t);
+  return ((k % 4) * 45) as HandleArrow;
+}
+
 /** Distância com sinal (em unidades do palco) de p à reta da borda de a para b; positiva por fora do polígono horário. */
 function edgeSide(a: Point, b: Point, p: Point): { dist: number; along: number; length: number } {
   const e = sub(b, a);

@@ -6,7 +6,7 @@ import type { StepAction } from '../historyPanel';
 import { canonicalColor } from '../color';
 import { tidyRuns, type PendingAttrs, type TextEditSession } from './edit';
 import {
-  DEVICE_FONT_KIND, textOf, type CharacterPosition, type TextAlignment, type TextField, type TextLineType, type TextOrientation, type TextRenderingMode, type TextRun, type TextType,
+  DEVICE_FONT_KIND, isSingleFormat, textOf, type CharacterPosition, type TextAlignment, type TextField, type TextLineType, type TextOrientation, type TextRenderingMode, type TextRun, type TextType,
 } from './field';
 import { faceInFamily, faceStyleName, isDeviceName, isFontSymbolRef, type FontEnvironment } from './fonts';
 import type { FontFaceInfo } from './sfnt';
@@ -42,7 +42,8 @@ const clampAa = (v: number, range: readonly [number, number]): number => Math.ro
 /** Uma mudança do Properties, do menu Text, dos atalhos, da alça ou da cor (o que o renderer devolve). */
 export type TextChange =
   | { readonly kind: 'textType'; readonly textType: TextType }
-  | { readonly kind: 'family'; readonly face: string; readonly via: 'panel' | 'menu' }
+  /** `via`: a lista do Properties, o menu Text ou a Family digitada + Enter (o original grava a linha duas vezes). */
+  | { readonly kind: 'family'; readonly face: string; readonly via: 'panel' | 'menu' | 'typed' }
   | { readonly kind: 'fontStyle'; readonly style: string; readonly via: 'panel' | 'menu'; readonly face?: string }
   /** Escolher o símbolo de fonte "Nome*" da Library: face da fonte real, PostScript = a referência, negrito e itálico da face (+ Faux). */
   | { readonly kind: 'fontSymbol'; readonly ref: string; readonly face: string; readonly bold: boolean; readonly italic: boolean; readonly via: 'panel' | 'menu' }
@@ -291,12 +292,15 @@ function firstRunIn(field: TextField, range?: readonly [number, number] | null):
  * mudanças do campo ignoram o range. Devolve o mesmo objeto quando nada muda (o chamador não grava passo). Valores cortados de novo por segurança.
  * `value` é o valor decidido de Bold/Italic/Sub/Super quando há vários campos (toggledValue).
  */
-export function applyTextChange(field: TextField, change: TextChange, range: readonly [number, number] | null, catalog: readonly FontFaceInfo[], value?: boolean): TextField {
+export function applyTextChange(field: TextField, change: TextChange, wanted: readonly [number, number] | null, catalog: readonly FontFaceInfo[], value?: boolean): TextField {
   if (isCharacterChange(change)) {
+    // O Dynamic sem Render as HTML guarda um formato só: com trecho ou com o cursor a mudança de letra vale para o campo inteiro.
+    const range = isSingleFormat(field) ? null : wanted;
     const v = change.kind === 'toggleBold' || change.kind === 'toggleItalic' || change.kind === 'toggleCharacterPosition' ? (value ?? toggledValue([field], change, range ?? undefined)) : undefined;
     if (!range || range[0] === range[1]) return mapRuns(field, (r) => applyToRun(r, change, catalog, v));
     return mapRange(field, range[0], range[1], (r) => applyToRun(r, change, catalog, v));
   }
+  const range = wanted;
   if (isParagraphChange(change)) {
     if (!range) return mapRuns(field, (r) => applyToRun(r, change, catalog));
     const [a, b] = paragraphRange(field, range);
@@ -427,7 +431,8 @@ const PENDING_KEYS = ['face', 'postScript', 'fontKind', 'size', 'bold', 'italic'
  * As de parágrafo e de campo devolvem null (vão ao documento). Sem efeito = a mesma sessão.
  */
 export function pendingAfter(session: TextEditSession, field: TextField, change: TextChange, catalog: readonly FontFaceInfo[] = []): TextEditSession | null {
-  if (!isCharacterChange(change) || session.anchor !== session.caret) return null;
+  // No Dynamic sem Render as HTML não há estilo pendente: a mudança vale para o campo inteiro e vai ao documento.
+  if (!isCharacterChange(change) || session.anchor !== session.caret || isSingleFormat(field)) return null;
   const inherited = firstRunIn(field, [session.caret, session.caret]);
   const base: TextRun = { ...inherited, ...(session.pending ?? {}) };
   const next = applyToRun(base, change, catalog);
@@ -464,6 +469,11 @@ export function textChangeStep(change: TextChange): StepAction {
     default:
       return 'text.property';
   }
+}
+
+/** A linha que o original repete logo depois da mudança na edição, sem mudar nada: a Family digitada + Enter grava Apply Font duas vezes. null = nenhuma. */
+export function textChangeEcho(change: TextChange): StepAction | null {
+  return change.kind === 'family' && change.via === 'typed' ? textChangeStep(change) : null;
 }
 
 // ---- Habilitação ----

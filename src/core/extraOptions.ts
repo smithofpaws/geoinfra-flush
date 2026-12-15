@@ -52,6 +52,10 @@ export interface ExtraOptions {
   readonly updates: UpdateOptions;
   /** Preferences > Flush > "Hide features unavailable in Flush". Só vale com a caixa marcada (hideUnavailableOf, em preferences.ts). */
   readonly hideUnavailable: boolean;
+  /** Preferences > Flush > "Show theme switcher in the application bar". Só vale com a caixa marcada (themeSwitcherOf, em preferences.ts). */
+  readonly themeSwitcher: boolean;
+  /** Preferences > Flush > "Stroke hinting on by default". Só vale com a caixa marcada (strokeHintingOf, em preferences.ts). */
+  readonly strokeHinting: boolean;
 }
 
 export type ExtraOptionKey = keyof ExtraOptions;
@@ -66,12 +70,16 @@ export interface ExtraPrefs {
 /** Tudo ligado: a caixa marcada e as duas pastas em "Last used folder" com dir ''. */
 export const FACTORY_EXTRA_PREFS: ExtraPrefs = {
   enabled: true,
-  options: { openFolder: { mode: 'last', dir: '' }, exportFolder: { mode: 'last', dir: '' }, mcp: FACTORY_MCP_OPTIONS, autoRecovery: FACTORY_AUTO_RECOVERY, theme: FACTORY_THEME, interfaceScale: FACTORY_INTERFACE_SCALE, updates: FACTORY_UPDATE_OPTIONS, hideUnavailable: true },
+  options: { openFolder: { mode: 'last', dir: '' }, exportFolder: { mode: 'last', dir: '' }, mcp: FACTORY_MCP_OPTIONS, autoRecovery: FACTORY_AUTO_RECOVERY, theme: FACTORY_THEME, interfaceScale: FACTORY_INTERFACE_SCALE, updates: FACTORY_UPDATE_OPTIONS, hideUnavailable: true, themeSwitcher: true, strokeHinting: true },
 };
 
 export const EXTRA_ENABLE_LABEL = `Enable ${APP_NAME} specific options`;
 /** O rótulo da caixa que esconde da interface o que o programa não tem. */
 export const HIDE_UNAVAILABLE_LABEL = `Hide features unavailable in ${APP_NAME}`;
+/** O rótulo da caixa que mostra na barra do aplicativo o seletor de tema. */
+export const THEME_SWITCHER_LABEL = 'Show theme switcher in the application bar';
+/** O rótulo da caixa que liga o Hinting no traço novo (o original nasce sem). */
+export const STROKE_HINTING_LABEL = 'Stroke hinting on by default';
 export const FOLDER_MODE_LABELS: Readonly<Record<FolderMode, string>> = { last: 'Last used folder', fixed: 'Always this folder' };
 /** As linhas da página Flush, de cima para baixo (o PreferencesDialog só as percorre). */
 export const EXTRA_FOLDER_ROWS: readonly { readonly key: 'openFolder' | 'exportFolder'; readonly label: string }[] = [
@@ -136,6 +144,8 @@ export function parseExtraPrefs(v: unknown): ExtraPrefs {
       interfaceScale: parseInterfaceScale(o.interfaceScale) ?? f.options.interfaceScale,
       updates: parseUpdateOptions(o.updates) ?? f.options.updates,
       hideUnavailable: typeof o.hideUnavailable === 'boolean' ? o.hideUnavailable : f.options.hideUnavailable,
+      themeSwitcher: typeof o.themeSwitcher === 'boolean' ? o.themeSwitcher : f.options.themeSwitcher,
+      strokeHinting: typeof o.strokeHinting === 'boolean' ? o.strokeHinting : f.options.strokeHinting,
     },
   };
 }

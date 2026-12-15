@@ -4,13 +4,14 @@
 // `doc.timelines[0]` passa a editar a tela atual sem mudança (palco, Timeline, seleção, tweens, MCP, Desfazer). Trocar de tela só gira
 // as timelines (`switchScreen`): não é passo de Desfazer e não suja o documento, como no original.
 import { compose, IDENTITY, translation } from './affine';
+import type { ScreenChain } from './bitmapSampling';
 import { type Doc, type FrameElement, type Layer, type Screen, keyframeAt } from './document';
 import type { BackdropContent, EditBackdrop } from './editInPlace';
 import type { Box, Point } from './geometry';
 import type { Matrix } from './affine';
 import { transformElement } from './group';
 import { translateShape } from './shape';
-import { currentScreen, MAX_SCREEN_DEPTH, screenById, screenMatrix, screenPath, screenTimeline, screensKind } from './screenTree';
+import { currentScreen, MAX_SCREEN_DEPTH, screenById, screenChain, screenMatrix, screenPath, screenTimeline, screensKind } from './screenTree';
 import { textBox } from './text/element';
 import type { FrameContent } from './document';
 import type { EditScope } from './editInPlace';
@@ -32,6 +33,8 @@ export interface ScreenStage {
   readonly backdrop: EditBackdrop;
   /** O caminho da barra de edição: raiz → atual. */
   readonly crumbs: readonly { readonly id: string; readonly name: string }[];
+  /** As translações de cada tela da raiz até esta, por eixo, para a amostragem do bitmap (screenChain). */
+  readonly sampling: ScreenChain;
 }
 
 const shiftContent = (layer: Layer, dx: number, dy: number): BackdropContent | null => {
@@ -118,7 +121,12 @@ export function screenStage(doc: Doc, id?: string): ScreenStage | null {
     const stacked = (list: readonly Screen[]): BackdropContent[] => list.flatMap((x) => screenFrameOne(doc, x));
     below.push(...stacked(extras), ...motherContent, ...stacked(own));
   }
-  return { offset: [m.tx, m.ty], backdrop: { below, above }, crumbs: path.map((s) => ({ id: s.id, name: s.name })) };
+  return {
+    offset: [m.tx, m.ty],
+    backdrop: { below, above },
+    crumbs: path.map((s) => ({ id: s.id, name: s.name })),
+    sampling: screenChain(doc, at.id),
+  };
 }
 
 /** As caixas dos textos que o palco de `id` desenha (a tela e o fundo), em coordenadas do palco: o `ignore` do compare. */

@@ -167,7 +167,7 @@ const COLORS: Readonly<Record<string, PngColors>> = { '8 bit': 'bit8', '24 bit':
 
 export interface ExportCase {
   readonly source: ExportSource;
-  readonly format: Exclude<ExportFormat, 'svg'>;
+  readonly format: Exclude<ExportFormat, 'svg' | 'dxf'>;
   readonly png?: PngExportOptions;
   readonly jpeg?: JpegExportOptions;
 }

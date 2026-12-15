@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createDocument, drawOnLayer, FACTORY_DOCUMENT_DEFAULTS, type DocumentDefaults, type Doc } from './document';
+import { createDocument, drawOnLayer, FACTORY_DOCUMENT_DEFAULTS, type DocumentDefaults, type Doc, type FrameElement } from './document';
+import { defaultFilter } from './filters';
+import { TEXT_TOOL_FACTORY, newTextField } from './text/textTool';
+import type { FontEnvironment } from './text/fonts';
 import {
   applyDocumentProperties,
   DOC_PROPS_CONTROLS,
@@ -272,6 +275,39 @@ describe('contentsMatch', () => {
     const gm = contentsMatch(g.doc)!;
     expect(gm.width).toBeGreaterThan(141);
     expect(gm.width).toBeLessThan(142);
+  });
+});
+
+describe('contentsMatch com campo de texto', () => {
+  const NO_FONTS: FontEnvironment = { catalog: [], files: new Map(), mapping: [], defaultFont: '_sans' };
+  // Um campo de área 198 x 44.7 em (152, 152): a caixa do campo (2 px de margem) é 150..352 x 150..198.7.
+  const field = (filters: boolean): FrameElement => {
+    const base = newTextField(TEXT_TOOL_FACTORY, '#000000', NO_FONTS, [0, 0], [100, 40]);
+    const text = { ...base.text!, area: { minX: 0, minY: 0, maxX: 198, maxY: 44.7 }, ...(filters ? { filters: [defaultFilter('dropShadow')] } : {}) };
+    return { ...base, text, matrix: { a: 1, b: 0, c: 0, d: 1, tx: 152, ty: 152 } } as FrameElement;
+  };
+  const docWith = (elements: readonly FrameElement[]): Doc => {
+    const doc = createDocument();
+    const t0 = doc.timelines[0]!;
+    const layer = t0.layers[0]!;
+    return { ...doc, timelines: [{ ...t0, layers: [{ ...layer, keyframes: [{ ...layer.keyframes[0]!, elements: [...elements] }, ...layer.keyframes.slice(1)] }] }] };
+  };
+
+  it('contentsMatch: um campo de texto sozinho habilita o Contents pela caixa do campo e o filtro do campo estica em pixels inteiros', () => {
+    // Só o campo: o Contents deixa de ficar desabilitado e a caixa é a do campo (com a margem), sem arredondar o tamanho.
+    const plain = contentsMatch(docWith([field(false)]))!;
+    expect(plain).not.toBeNull();
+    expect([plain.box.minX, plain.box.minY, plain.box.maxX, plain.box.maxY]).toEqual([150, 150, 352, 198.7]);
+    expect(plain.width).toBe(202);
+    expect(plain.height).toBeCloseTo(48.7, 9);
+    expect(plain.offset).toEqual([-150, -150]);
+    // Drop Shadow de fábrica: 212 x 58 inteiros, e o campo fica em (0, 0) depois de andar.
+    const shadow = contentsMatch(docWith([field(true)]))!;
+    expect([shadow.width, shadow.height, shadow.offset]).toEqual([212, 58, [-150, -150]]);
+    // O campo à direita e abaixo de uma forma: a caixa é a união dos dois.
+    const withShape = contentsMatch(rect(docWith([field(false)]), [100, 100, 200, 150]))!;
+    expect([withShape.box.minX, withShape.box.minY, withShape.box.maxX]).toEqual([100, 100, 352]);
+    expect(withShape.height).toBeCloseTo(98.7, 9);
   });
 });
 

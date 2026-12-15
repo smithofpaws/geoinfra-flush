@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { compose, rotateAbout, scaleAbout, translation, type Matrix } from './affine';
 import { blankKeyframe, createDocument, createLayer, frameContentAt, setFrameContent, type FrameContent, type GroupElement, type Layer, type SymbolItem } from './document';
 import { libraryInstanceElement } from './symbolEdit';
+import { bitmapElement } from './bitmap';
+import { applyColorEffects } from './colorEffect';
+import { defaultFilter } from './filters';
 import { gridApply } from './fixedMatrix';
 import { emptyHistory, record, undo } from './history';
 import {
@@ -27,6 +30,7 @@ import {
   parsePropertyValue,
   pickableGroupAt,
   placedElement,
+  placedLevels,
   placeFrameSelection,
   propertyEditText,
   selectAllContent,
@@ -45,6 +49,7 @@ import { emptyShape, fillAt, mergeShapes, ovalShape, rectangleShape, shapeBounds
 const RED = { color: '#ff0000' };
 const BLUE = { color: '#0000ff' };
 const BLACK = { color: '#000000', thickness: 1 };
+const IDENTITY_M: Matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
 
 const rect = (left: number, top: number, right: number, bottom: number, fill = RED, stroke: typeof BLACK | null = BLACK): Shape => rectangleShape({ left, top, right, bottom }, fill, stroke);
 const group = (shape: Shape, elements: GroupElement[] = []): GroupElement => ({ kind: 'group', shape, elements });
@@ -867,5 +872,102 @@ describe('caixa, clique e retângulo do grupo masking', () => {
     expect(groupTouchesRect(g, { left: 40, top: 40, right: 60, bottom: 60 })).toBe(true);
     // O original: o canto da caixa cortada fora do disco da Mask também pega.
     expect(groupTouchesRect(g, { left: 20, top: 20, right: 25, bottom: 25 })).toBe(true);
+  });
+});
+
+describe('placedLevels', () => {
+  const item = { kind: 'bitmap', id: 'media-1', name: 'b', width: 4, height: 2, compression: 'lossless' } as unknown as Parameters<typeof bitmapElement>[0];
+  const m = (a: number, d: number, tx: number, ty: number): Matrix => ({ a, b: 0, c: 0, d, tx, ty });
+  const instance = (matrix: Matrix | undefined, shape: Shape, elements: GroupElement[]): GroupElement => ({
+    kind: 'group',
+    shape,
+    elements,
+    instance: { symbolId: 'x', type: 'graphic' },
+    ...(matrix ? { matrix } : {}),
+  });
+  const lv = (matrix: Matrix, snap: boolean) => ({ matrix, snap });
+  const outerM = m(0.5, 2, 10.15, 3);
+  const innerM = m(1.25, 0.75, 0.3, 7);
+  const bitmapM = m(0.5, 0.5, 2, 4);
+
+  it('placedLevels: as matrizes de cada nível de um bitmap dentro de instâncias aninhadas, de fora para dentro, como estão no documento', () => {
+    const outer = instance(outerM, emptyShape(), [instance(innerM, emptyShape(), [bitmapElement(item, bitmapM)])]);
+    const placed = placedElement(outer);
+    const bitmap = placed.elements[0]!.elements[0]!;
+    expect(bitmap.bitmap).toBeDefined();
+    expect(placedLevels(bitmap)).toEqual([lv(outerM, true), lv(innerM, true), lv(bitmapM, true)]);
+    // O nível sem matriz dentro de um assado entra como identidade, sem grade.
+    const bare = instance(outerM, emptyShape(), [instance(undefined, emptyShape(), [bitmapElement(item, bitmapM)])]);
+    const bareBitmap = placedElement(bare).elements[0]!.elements[0]!;
+    expect(placedLevels(bareBitmap)).toEqual([lv(outerM, true), lv(IDENTITY_M, false), lv(bitmapM, true)]);
+  });
+
+  it('placedLevels: um bitmap solto não tem níveis de fora, e o posto leva só a matriz dele', () => {
+    const bitmap = bitmapElement(item, bitmapM);
+    expect(placedLevels(bitmap)).toBeUndefined();
+    expect(placedLevels(placedElement(bitmap))).toEqual([lv(bitmapM, true)]);
+  });
+
+  it('placedLevels da forma posta: os níveis dos elementos donos; forma solta: undefined', () => {
+    const own = rect(0, 0, 100, 100);
+    const nested = rect(5, 5, 50, 50);
+    const outer = instance(outerM, own, [{ ...group(nested), matrix: innerM }]);
+    const placed = placedElement(outer);
+    expect(placedLevels(placed.shape)).toEqual([lv(outerM, true)]);
+    // O grupo (e o Drawing Object) só desloca o que tem dentro: o nível dele não vai para a grade.
+    expect(placedLevels(placed.elements[0]!.shape)).toEqual([lv(outerM, true), lv(innerM, false)]);
+    const drawing = placedElement(instance(outerM, emptyShape(), [{ ...group(nested), drawingObject: true, matrix: innerM }]));
+    expect(placedLevels(drawing.elements[0]!.shape)).toEqual([lv(outerM, true), lv(innerM, false)]);
+    expect(placedLevels(own)).toBeUndefined();
+    expect(placedLevels(nested)).toBeUndefined();
+  });
+
+  it('o efeito de cor não perde os níveis', () => {
+    const outer = { ...instance(outerM, emptyShape(), [instance(innerM, emptyShape(), [bitmapElement(item, bitmapM)])]) };
+    const tinted: GroupElement = { ...outer, instance: { ...outer.instance!, colorEffect: { style: 'alpha', alpha: 50 } } };
+    const [applied] = applyColorEffects([tinted]);
+    const bitmap = placedElement(applied!).elements[0]!.elements[0]!;
+    expect(bitmap.bitmap?.recolor).toBeDefined();
+    expect(placedLevels(bitmap)).toEqual([lv(outerM, true), lv(innerM, true), lv(bitmapM, true)]);
+  });
+
+  it('placedLevels: a instância com filtro ligado ou Cache as bitmap leva o canto da caixa do conteúdo dela (o grupo andado dentro do símbolo muda o canto); filtro desligado, Graphic e o resto ficam sem buffer', () => {
+    const movie = (matrix: Matrix | undefined, shape: Shape, elements: GroupElement[], ref: Partial<NonNullable<GroupElement['instance']>>): GroupElement => ({
+      kind: 'group',
+      shape,
+      elements,
+      instance: { symbolId: 'x', type: 'movieClip', ...ref },
+      ...(matrix ? { matrix } : {}),
+    });
+    const shadow = { filters: [defaultFilter('dropShadow')] };
+    const own = rect(100, 40, 200, 90);
+    // O grupo de dentro anda 30 px em x e 5 em y: o rect (10, 10) a (20, 20) fica em (40, 15), e o canto da caixa do conteúdo é (40, 15), não (100, 40) nem (0, 0).
+    const walked: GroupElement = { ...group(rect(10, 10, 20, 20)), matrix: m(1, 1, 30, 5) };
+    const filtered = placedElement(movie(outerM, own, [walked], shadow));
+    expect(placedLevels(filtered)).toEqual([{ matrix: outerM, snap: true, buffer: [40, 15] }]);
+    expect(placedLevels(filtered.shape)).toEqual([{ matrix: outerM, snap: true, buffer: [40, 15] }]);
+    // O grupo de dentro leva o nível da instância com o canto e o dele, sem grade.
+    expect(placedLevels(filtered.elements[0]!.shape)).toEqual([{ matrix: outerM, snap: true, buffer: [40, 15] }, lv(m(1, 1, 30, 5), false)]);
+    // Sem o grupo andado o canto é o da forma própria.
+    expect(placedLevels(placedElement(movie(outerM, own, [], shadow)))).toEqual([{ matrix: outerM, snap: true, buffer: [100, 40] }]);
+    // Cache as bitmap também tem buffer; a chave nunca fica como undefined nos outros.
+    expect(placedLevels(placedElement(movie(outerM, own, [], { cacheAsBitmap: true })))).toEqual([{ matrix: outerM, snap: true, buffer: [100, 40] }]);
+    for (const ref of [{ filters: [{ ...defaultFilter('dropShadow'), enabled: false }] }, {}, { type: 'graphic' as const, ...shadow }]) {
+      const [level] = placedLevels(placedElement(movie(outerM, own, [], ref)))!;
+      expect(level).toEqual(lv(outerM, true));
+      expect('buffer' in level!).toBe(false);
+    }
+    // Sem conteúdo o canto é 0; instância com filtro sem matriz dentro de outra é nível de instância (identidade, com grade e buffer), e sem filtro continua sem grade.
+    expect(placedLevels(placedElement(movie(outerM, emptyShape(), [], shadow)))).toEqual([{ matrix: outerM, snap: true, buffer: [0, 0] }]);
+    const wrapper = movie(outerM, emptyShape(), [movie(undefined, own, [], shadow), movie(undefined, own, [], {})], {});
+    const [withFilter, without] = placedElement(wrapper).elements;
+    expect(placedLevels(withFilter!)).toEqual([lv(outerM, true), { matrix: IDENTITY_M, snap: true, buffer: [100, 40] }]);
+    expect(placedLevels(without!)).toEqual([lv(outerM, true), lv(IDENTITY_M, false)]);
+    // O Movie Clip filtrado de dentro de outro (a cópia do desenho perde a matriz, mas a forma guarda os níveis dos dois).
+    const nested = placedElement(movie(outerM, emptyShape(), [movie(innerM, own, [], shadow)], {}));
+    const inside = nested.elements[0]!;
+    expect(placedLevels(inside.shape)).toEqual([lv(outerM, true), { matrix: innerM, snap: true, buffer: [100, 40] }]);
+    const [copy] = applyColorEffects([inside]);
+    expect(placedLevels(copy!.shape)).toEqual(placedLevels(inside.shape));
   });
 });

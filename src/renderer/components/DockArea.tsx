@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type CSSPr
 import type { GroupBox } from '../../core/dockGeometry';
 import type { PixelBox } from '../../core/layoutCompare';
 import { canDrag } from '../../core/panelDocking';
+import { tabLooks } from '../../core/tabStrip';
 import { panelSpec, dividerId, isExternalLibraryPanel, isExtraLibraryPanel, type FixedPanelId, type PanelId } from '../../core/workspaceLayout';
 import { Icon } from '../icons';
 import { panelMenuOf } from '../menus';
@@ -210,9 +211,9 @@ export function DockArea({ ws, timeline, stage, groups, history, scene, findRepl
               }}
             >
               <button className="floating-collapse" title={f.iconized ? 'Expand from Icons' : 'Collapse to Icons'} tabIndex={-1} onClick={() => ws.toggleFloatingIcons(f.id)}>
-                {f.iconized ? Icon.expandDock : Icon.collapse}
+                {f.iconized ? Icon.expandDock : Icon.collapse10}
               </button>
-              <button className="floating-close" title="Close" tabIndex={-1} onClick={() => ws.closeFloating(f.id)}>{Icon.close}</button>
+              <button className="floating-close" title="Close" tabIndex={-1} onClick={() => ws.closeFloating(f.id)}>{Icon.close10}</button>
             </div>
             {f.resize.map((z) => (
               <div
@@ -259,6 +260,8 @@ export function DockArea({ ws, timeline, stage, groups, history, scene, findRepl
 function GroupChrome({ g, ws, menus, onPanelHelp }: { g: GroupBox; ws: WorkspaceLayoutApi; menus: Partial<Record<PanelId, PanelMenu>>; onPanelHelp?: (panel: PanelId) => void }) {
   const labelOf = useContext(TabLabelContext);
   const [menuOpen, setMenuOpen] = useState(false);
+  // A aba sob o mouse: a de trás clareia (a que não age não dá retorno, e a da frente não muda).
+  const [hovered, setHovered] = useState<PanelId | null>(null);
   // Onde o menu do painel abre: embaixo do botão, alinhado à direita dele (o menu vai para o body, fora do corte do grupo).
   const [menuAt, setMenuAt] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const flyout = g.mode === 'flyout';
@@ -269,6 +272,7 @@ function GroupChrome({ g, ws, menus, onPanelHelp }: { g: GroupBox; ws: Workspace
   const groupState = ws.layout && [...ws.layout.left, ...ws.layout.right].flatMap((c) => c.groups).concat(ws.layout.top, ws.layout.bottom, ws.layout.floating.flatMap((w) => w.groups)).find((x) => x.id === g.id);
   const collapsed = !!groupState?.collapsed && !flyout;
   const cls = g.id === 'props' ? 'properties' : g.id;
+  const looks = tabLooks(g.tabs.length, g.tabs.indexOf(g.front), hovered === null ? null : g.tabs.indexOf(hovered));
   const startTab = (e: ReactPointerEvent<HTMLButtonElement>, panel: PanelId) => {
     if (e.button !== 0 || flyout || !canDrag(ws.layout, { kind: 'panel', panel })) return;
     const strip = e.currentTarget.parentElement!.getBoundingClientRect();
@@ -290,13 +294,18 @@ function GroupChrome({ g, ws, menus, onPanelHelp }: { g: GroupBox; ws: Workspace
       style={{ ...place(g.box), zIndex: g.mode === 'floating' ? g.z + 1 : g.z }}
     >
       <div className="panel-tabs" data-layout={g.front === 'scene' ? 'scene.tabStrip' : `${g.id}.tabstrip`}>
-        {g.tabs.map((t) => (
+        {g.tabs.map((t, i) => (
           <button
             key={t}
             className={`panel-tab${t === g.front ? ' active' : ''}`}
             data-panel={t}
             data-layout={`${g.id}.tab.${labelOf(t)}`}
+            data-state={looks[i]!.state}
+            data-left={looks[i]!.left}
+            data-sep={looks[i]!.separatorAfter ? 'true' : 'false'}
             aria-disabled={panelSpec(t).inert ? 'true' : undefined}
+            onPointerEnter={() => setHovered(panelSpec(t).inert ? null : t)}
+            onPointerLeave={() => setHovered(null)}
             onPointerDown={(e) => startTab(e, t)}
             onClick={(e) => {
               if (ws.swallowClick() || panelSpec(t).inert) return;

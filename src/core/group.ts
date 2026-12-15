@@ -2,6 +2,7 @@
 // Comportamento como o original. Código puro e imutável.
 
 import { compose, IDENTITY, isIdentity, translation, type Matrix } from './affine';
+import { hasPixelBuffer, type ChainLevel } from './bitmapSampling';
 import { gridApply } from './fixedMatrix';
 import { frameContentAt, type Doc, type FrameContent, type FrameElement, type GroupElement } from './document';
 import { bitmapBox, bitmapTouchesRect, hitsBitmap } from './bitmap';
@@ -108,6 +109,33 @@ export interface PlacedFrame {
 }
 /** undefined = forma que não passou por bake (desenho solto, grupo sem matriz). Preenchido por placedElement. */
 export const placedFrame = (shape: Shape): PlacedFrame | undefined => frameCache.get(shape);
+
+/** Os níveis que levaram uma forma ou um bitmap para fora, de fora para dentro. Preenchido por placedElement. */
+const levelsCache = new WeakMap<object, readonly ChainLevel[]>();
+/**
+ * Os níveis que puseram uma forma ou um bitmap pelo placedElement, de fora para dentro, com a matriz como está no documento (antes de compor): quem amostra os pixels de
+ * um bitmap precisa da posição de cada nível à parte (a de cada instância vai para a grade de 1/4 de pixel do dispositivo), e o placedElement só guarda a composta.
+ * O nível é de grade (`snap`) quando o elemento é instância ou bitmap; grupo e Drawing Object só deslocam o que têm dentro. A instância com buffer de pixels (filtro ligado ou
+ * Cache as bitmap) traz também o canto da caixa do conteúdo dela (`buffer`), de onde o buffer anda num documento de telas, e é sempre de grade, mesmo sem matriz.
+ * Forma posta: os dos elementos donos dela, o do mais de dentro por último. Bitmap posto: os dos de fora e o dele por último.
+ * undefined = não passou por placedElement dentro de nada (forma solta; bitmap solto, cujo único nível é a matriz dele).
+ */
+export const placedLevels = (of: Shape | FrameElement): readonly ChainLevel[] | undefined => levelsCache.get(of);
+function levelOf(e: FrameElement): ChainLevel {
+  const matrix = e.matrix ?? IDENTITY;
+  if (hasPixelBuffer(e)) return { matrix, snap: true, buffer: bufferCorner(e) };
+  return { matrix, snap: !!e.matrix && !!(e.instance || e.bitmap) };
+}
+const cornerCache = new WeakMap<object, readonly [number, number]>();
+/** O canto de cima à esquerda da caixa do conteúdo da instância, nas coordenadas do símbolo (sem a matriz dela, sem traço nem margem de filtro); [0, 0] se não há caixa. */
+function bufferCorner(e: FrameElement): readonly [number, number] {
+  let corner = cornerCache.get(e);
+  if (!corner) {
+    const box = groupBounds(withoutMatrix(e));
+    cornerCache.set(e, (corner = box ? [box.minX, box.minY] : [0, 0]));
+  }
+  return corner;
+}
 const localBoundsCache = new WeakMap<GroupElement, Box | null>();
 /** A caixa dos cantos de uma instância posta: ela vale no lugar da caixa justa das curvas, também dentro de grupos e símbolos. */
 const cornerBoxCache = new WeakMap<GroupElement, Box | null>();
@@ -299,11 +327,18 @@ export function placedElement(e: FrameElement): FrameElement {
   if (!hasMatrix(e)) return e;
   let placed = placedCache.get(e);
   if (!placed) {
+    const own = levelsCache.get(e) ?? (e.matrix ? [levelOf(e)] : []);
     const baked = bakeElement(e);
     const inInstance = !!e.instance || inInstanceSet.has(e);
     if (inInstance) baked.elements.forEach((c) => inInstanceSet.add(c));
-    if (e.matrix) frameCache.set(baked.shape, { matrix: e.matrix, inInstance });
+    if (e.matrix) {
+      frameCache.set(baked.shape, { matrix: e.matrix, inInstance });
+      levelsCache.set(baked.shape, own);
+      // O bake cria filhos novos, um por filho de e (a matriz deles já é a composta): cada um leva os níveis de fora e a matriz que o filho tinha antes.
+      baked.elements.forEach((c, i) => levelsCache.set(c, [...own, levelOf(e.elements[i]!)]));
+    }
     placed = { ...baked, elements: baked.elements.map(placedElement) };
+    levelsCache.set(placed, own);
     if (e.instance && e.matrix) {
       cornerBoxCache.set(placed, cornerBoxOf(e.matrix, groupBounds(withoutMatrix(e))));
       cornerSource.set(placed, e);

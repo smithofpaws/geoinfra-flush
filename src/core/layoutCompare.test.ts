@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   compareLayout,
+  edgeGapProblem,
+  edgeValue,
   formatLayoutReport,
   layoutArea,
   layoutRule,
@@ -183,5 +185,44 @@ describe('formatLayoutReport', () => {
     expect(text).toContain('### p / color');
     expect(text).toContain('right +10');
     expect(text.indexOf('panel.a')).toBeGreaterThan(-1);
+  });
+});
+
+describe('edgeGapProblem', () => {
+  const box = (x: number, y: number, w: number, h: number) => ({ x, y, w, h });
+  const a = box(10, 20, 30, 24); // direita 40, base 44
+  const b = box(44, 22, 50, 20); // esquerda 44, topo 22
+
+  it('edgeGapProblem: distância exata com tolerância, mínimo e pedido sem px nem min', () => {
+    // d = borda de `to` menos borda de `from`
+    expect(edgeValue(a, 'right')).toBe(40);
+    expect(edgeGapProblem(a, 'right', b, 'left', { px: 4 })).toBeNull();
+    // a tolerância padrão é 0,5 px, nos dois sentidos
+    expect(edgeGapProblem(a, 'right', box(44.5, 0, 1, 1), 'left', { px: 4 })).toBeNull();
+    expect(edgeGapProblem(a, 'right', box(43.5, 0, 1, 1), 'left', { px: 4 })).toBeNull();
+    const far = edgeGapProblem(a, 'right', box(44.6, 0, 1, 1), 'left', { px: 4 });
+    expect(far).not.toBeNull();
+    expect(far).toContain('4,6');
+    expect(far).toContain('4');
+    // tolerância pedida
+    expect(edgeGapProblem(a, 'right', box(45, 0, 1, 1), 'left', { px: 4, tolerance: 1 })).toBeNull();
+    expect(edgeGapProblem(a, 'right', box(45.1, 0, 1, 1), 'left', { px: 4, tolerance: 1 })).not.toBeNull();
+    expect(edgeGapProblem(a, 'right', box(44.1, 0, 1, 1), 'left', { px: 4, tolerance: 0 })).not.toBeNull();
+    // o sinal conta: elementos que se sobrepõem dão distância negativa
+    expect(edgeGapProblem(a, 'right', box(36, 0, 1, 1), 'left', { px: 4 })).toContain('-4');
+    // mínimo
+    expect(edgeGapProblem(a, 'right', b, 'left', { min: 4 })).toBeNull();
+    expect(edgeGapProblem(a, 'right', b, 'left', { min: 0 })).toBeNull();
+    expect(edgeGapProblem(a, 'right', b, 'left', { min: 4.5 })).not.toBeNull();
+    expect(edgeGapProblem(a, 'right', box(38, 0, 1, 1), 'left', { min: 0 })).not.toBeNull();
+    // px e min juntos: os dois valem
+    expect(edgeGapProblem(a, 'right', b, 'left', { px: 4, min: 3 })).toBeNull();
+    expect(edgeGapProblem(a, 'right', b, 'left', { px: 4, min: 5 })).not.toBeNull();
+    // bordas verticais
+    expect(edgeGapProblem(a, 'top', b, 'top', { px: 2 })).toBeNull();
+    expect(edgeGapProblem(a, 'bottom', b, 'bottom', { px: -2 })).toBeNull();
+    // sem px nem min o pedido é inválido: mensagem, mesmo com a distância que for
+    expect(edgeGapProblem(a, 'right', b, 'left', {})).toMatch(/px|min/);
+    expect(edgeGapProblem(a, 'right', b, 'left', { tolerance: 1 })).not.toBeNull();
   });
 });

@@ -57,7 +57,8 @@ interface Args {
 }
 
 export interface ImportActions {
-  run: (target: 'stage' | 'library') => Promise<void>;
+  /** Resolve com os ids dos itens que a importação pôs na Library (vazio se nada entrou: cancelou, falhou ou o conflito foi cancelado); o Type Bitmap do Color escolhe entre eles. */
+  run: (target: 'stage' | 'library') => Promise<readonly string[]>;
   /**
    * Um arquivo solto. Lê e classifica como o menu (arquivo não aceito na Library → IMPORT_READ_PROBLEMS sem ler); sem janela de arquivo, sem sortImportPaths, sem a
    * pergunta da sequência; planImport com { drop: true }. Resolve quando termina, inclusive depois da resposta do Resolve Library Conflict e do OK do aviso.
@@ -156,18 +157,18 @@ export function useImport(args: Args): ImportActions {
 
   /** O plano, com a janela do Resolve Library Conflict se um nome já existe (uma vez para a importação inteira). */
   /** `drop` = o soltar (planImport com drop e, se criou o documento, origin; esse não grava passo). A promessa resolve depois do conflito e do OK do aviso. */
-  const plan = async (target: 'stage' | 'library', files: ImportedFile[], sequence: boolean, skipped: number, choice?: LibraryConflictChoice, drop?: { readonly origin: boolean }): Promise<void> => {
+  const plan = async (target: 'stage' | 'library', files: ImportedFile[], sequence: boolean, skipped: number, choice?: LibraryConflictChoice, drop?: { readonly origin: boolean }): Promise<readonly string[]> => {
     const a = latest.current;
     const dropOptions = drop ? { drop: true, ...(drop.origin ? { origin: true } : {}) } : {};
     const center = drop?.origin ? null : a.viewCenter();
     const out = planImport(a.state, files, { target, center, sequence, now: nowSeconds(), fps: a.fps, ...dropOptions, ...(choice ? { choice } : {}) });
     if (!out) {
       if (skipped > 0) await warn(IMPORT_READ_PROBLEMS);
-      return;
+      return [];
     }
     if (out.kind === 'conflict') {
       // Nada muda e nenhum passo é gravado até o OK; o Cancel não importa nada.
-      await new Promise<void>((resolve) => {
+      return await new Promise<readonly string[]>((resolve) => {
         a.showDialog({
           kind: 'conflict',
           text: IMPORT_CONFLICT_TEXT,
@@ -177,17 +178,18 @@ export function useImport(args: Args): ImportActions {
           },
           cancel: () => {
             a.showDialog(null);
-            resolve();
+            resolve([]);
           },
         });
       });
-      return;
     }
     a.endNudge();
     // Como no original, a reprodução continua com a janela aberta e para quando o Import to Library termina.
     if (target === 'library') a.haltPlayback();
+    const before = new Set((a.state.view.media ?? []).map((m) => m.id));
     a.apply(out, !drop?.origin);
     if (skipped > 0) await warn(IMPORT_READ_PROBLEMS);
+    return (out.doc.media ?? []).filter((m) => !before.has(m.id)).map((m) => m.id);
   };
 
   /** Decodifica um arquivo lido; as linhas do Output do .svg vão em `lines`. */
@@ -217,13 +219,15 @@ export function useImport(args: Args): ImportActions {
     return decode(f, latest.current.state.inScope, target);
   };
 
-  const run = async (target: 'stage' | 'library'): Promise<void> => {
-    if (busy.current) return;
-    if (target === 'stage' && !latest.current.stageEnabled()) return;
+  const run = async (target: 'stage' | 'library'): Promise<readonly string[]> => {
+    if (busy.current) return [];
+    if (target === 'stage' && !latest.current.stageEnabled()) return [];
     busy.current = true;
+    // O plano segue depois de soltar a trava (a janela do conflito e o aviso esperam o OK); quem pede os ids espera por ele.
+    let made: Promise<readonly string[]> = Promise.resolve([]);
     try {
       const picked = await window.host.showImportDialog(IMPORT_DIALOG_TITLES[target]);
-      if (!picked || picked.length === 0) return;
+      if (!picked || picked.length === 0) return [];
       let loaded = await Promise.all(sortImportPaths(picked).map(load));
       // Imagem ilegível em qualquer arquivo cancela a importação inteira; formato não aceito é pulado (diferença aceita do original).
       if (loaded.some((f) => f.cls.kind === 'unreadable')) throw new ImportFailure(IMPORT_UNKNOWN_ERROR);
@@ -238,7 +242,7 @@ export function useImport(args: Args): ImportActions {
         const names = sequenceOf(chosen.name, siblings);
         if (names) {
           const answer = await askSequence();
-          if (answer === 'cancel') return;
+          if (answer === 'cancel') return [];
           if (answer === 'yes') {
             const dir = dirOf(chosen.path);
             const rest = await Promise.all(names.slice(1).map((n) => load(`${dir}${chosen.path.includes('\\') ? '\\' : '/'}${n}`)));
@@ -257,13 +261,14 @@ export function useImport(args: Args): ImportActions {
       }
       latest.current.output(lines);
       if (decoded.length === 0) throw new ImportFailure(IMPORT_READ_PROBLEMS);
-      void plan(target, decoded, sequence, skipped);
+      made = plan(target, decoded, sequence, skipped);
     } catch (err) {
       // Nada muda e nenhuma linha vai para o History.
       void warn(err instanceof ImportFailure ? err.message : IMPORT_UNKNOWN_ERROR);
     } finally {
       busy.current = false;
     }
+    return made;
   };
 
   const dropped = async (path: string, target: 'stage' | 'library', create?: () => void): Promise<boolean> => {

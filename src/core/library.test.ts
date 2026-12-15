@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createDocument, frameContentAt, type Doc, type FrameElement } from './document';
+import { IDENTITY } from './affine';
+import { MISSING_BITMAP_FILL_COLOR } from './bitmapFill';
+import { createDocument, frameContentAt, setFrameContent, type Doc, type FrameElement, type GroupElement, type MediaItem, type SymbolItem } from './document';
+import { bitmapFill, mergeShapes, rectangleShape, type Fill, type Shape } from './shape';
 import {
   LIBRARY_COLUMNS,
   checkLibraryName,
@@ -29,6 +32,7 @@ import {
   setAllFoldersExpanded,
   setFoldersExpanded,
   setSymbolProperties,
+  solidifyMissingBitmapFills,
   suggestedCopyName,
   suggestedDuplicateName,
   suggestedFolderName,
@@ -594,5 +598,60 @@ describe('item de fonte na Library', () => {
     expect(cmds.has('edit')).toBe(false);
     expect(cmds.has('properties')).toBe(true);
     expect(cmds.has('rename')).toBe(true);
+  });
+});
+
+describe('apagar bitmap com preenchimentos usando', () => {
+  const item = (id: string, name: string): MediaItem => ({ kind: 'bitmap', id, name, width: 120, height: 80, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) } });
+  const withBitmap = (id: string, x = 0): Shape => rectangleShape({ left: x, top: 0, right: x + 50, bottom: 50 }, bitmapFill({ mediaId: id, matrix: IDENTITY }), { color: '#000000', thickness: 1 });
+  const fillsIn = (s: Shape) => s.edges.flatMap((e) => [e.left, e.right]).filter((f): f is Fill => !!f);
+
+  /** O azulejo (media-1) e as faixas (media-2) pintam o desenho solto, um grupo, um Drawing Object e um símbolo da Library. */
+  function scene(): Doc {
+    const base = createDocument();
+    const group: GroupElement = { kind: 'group', shape: withBitmap('media-1', 100), elements: [{ kind: 'group', shape: withBitmap('media-2', 200), elements: [] }] };
+    const object: GroupElement = { kind: 'group', shape: withBitmap('media-1', 300), elements: [], drawingObject: true };
+    const loose = mergeShapes(withBitmap('media-1'), withBitmap('media-2', 400));
+    const symbol: SymbolItem = { id: 'symbol-1', name: 'Sym', symbolType: 'graphic', timeline: { name: 'Sym', layers: [{ ...base.timelines[0]!.layers[0]!, keyframes: [{ ...base.timelines[0]!.layers[0]!.keyframes[0]!, shape: withBitmap('media-1', 500) }] }] } };
+    return { ...setFrameContent(base, 0, 0, { shape: loose, elements: [group, object] }), media: [item('media-1', 'azulejo.png'), item('media-2', 'faixas.png')], library: [symbol] };
+  }
+
+  it('apagar um bitmap troca os preenchimentos dele por sólido vermelho em cenas, símbolos e grupos', () => {
+    const doc = scene();
+    const before = JSON.stringify(doc);
+    const { doc: after } = deleteLibraryItems(doc, ['media-1'])!;
+    expect(JSON.stringify(doc)).toBe(before);
+    expect(after.media!.map((m) => m.id)).toEqual(['media-2']);
+    const content = frameContentAt(after, 0, 0)!;
+    // Desenho solto: o azulejo vira vermelho, as faixas ficam.
+    const kept = fillsIn(content.shape).filter((f) => f.bitmap);
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.every((f) => f.bitmap!.mediaId === 'media-2')).toBe(true);
+    expect(fillsIn(content.shape).some((f) => !f.bitmap && f.color === MISSING_BITMAP_FILL_COLOR)).toBe(true);
+    expect(fillsIn(content.shape).some((f) => f.bitmap?.mediaId === 'media-1')).toBe(false);
+    // Grupo, grupo dentro do grupo e Drawing Object.
+    const [group, object] = content.elements;
+    expect(fillsIn(group!.shape).every((f) => f.color === MISSING_BITMAP_FILL_COLOR && !f.bitmap)).toBe(true);
+    expect(fillsIn(group!.elements[0]!.shape).every((f) => f.bitmap?.mediaId === 'media-2')).toBe(true);
+    expect(object!.drawingObject).toBe(true);
+    expect(fillsIn(object!.shape).every((f) => f.color === MISSING_BITMAP_FILL_COLOR && !f.bitmap)).toBe(true);
+    // Símbolo da Library.
+    expect(fillsIn(after.library![0]!.timeline.layers[0]!.keyframes[0]!.shape).every((f) => f.color === MISSING_BITMAP_FILL_COLOR && !f.bitmap)).toBe(true);
+    // O traço e a geometria não mudam.
+    expect(content.shape.edges.map((e) => e.seg)).toEqual(frameContentAt(doc, 0, 0)!.shape.edges.map((e) => e.seg));
+    expect(content.shape.edges.map((e) => e.stroke)).toEqual(frameContentAt(doc, 0, 0)!.shape.edges.map((e) => e.stroke));
+  });
+
+  it('o mesmo documento quando nenhum preenchimento usa o bitmap apagado, e a Library vazia some', () => {
+    const doc = scene();
+    const unused: Doc = { ...doc, media: [...doc.media!, item('media-3', 'grade.png')] };
+    const out = deleteLibraryItems(unused, ['media-3'])!.doc;
+    expect(frameContentAt(out, 0, 0)!.shape).toBe(frameContentAt(unused, 0, 0)!.shape);
+    expect(solidifyMissingBitmapFills(doc, new Set())).toBe(doc);
+    expect(solidifyMissingBitmapFills(doc, new Set(['media-9']))).toBe(doc);
+    // Apagar os dois deixa tudo vermelho.
+    const gone = deleteLibraryItems(doc, ['media-1', 'media-2'])!.doc;
+    expect(gone.media).toBeUndefined();
+    expect(fillsIn(frameContentAt(gone, 0, 0)!.shape).every((f) => f.color === MISSING_BITMAP_FILL_COLOR && !f.bitmap)).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ACAD_VERSION, acad, arc, circle, dxfFile, ellipse, hatch, insert, line, lwpolyline, mtext, pair, polyline, seqend, solid, spline, style, text, withNormal, withPaint } from './dxfFixtures';
-import { DXF_ENTITY_LIMIT, DXF_FONT_NAME_LIMIT, DXF_NOTE_TYPE_LIMIT, DXF_SEGMENT_LIMIT, DXF_SPLINE_MAX_DEGREE, DXF_TEXT_CHARACTER_LIMIT, dxfHeaderEncoding, parseDxf, type DxfParsed } from './dxfParse';
+import { ACAD_VERSION, acad, arc, attdef, attrib, block, circle, dimension, dimstyle, dxfFile, ellipse, hatch, insert, leader, line, lwpolyline, mtext, pair, polyline, seqend, solid, spline, style, text, withNormal, withPaint } from './dxfFixtures';
+import { DXF_ENTITY_LIMIT, DXF_FONT_NAME_LIMIT, DXF_NOTE_TYPE_LIMIT, DXF_SEGMENT_LIMIT, DXF_SPLINE_MAX_DEGREE, DXF_TEXT_CHARACTER_LIMIT, dxfHeaderEncoding, parseDxf, type DxfEntity, type DxfParsed } from './dxfParse';
 
 function parsed(source: string): DxfParsed {
   const r = parseDxf(source);
@@ -105,30 +105,139 @@ describe('entidades', () => {
 });
 
 describe('INSERT', () => {
-  it('de bloco definido pára a leitura; o que vinha antes fica', () => {
-    const p = parsed(dxfFile(line(0, 0, 1, 1) + insert('B') + line(5, 5, 6, 6), [0, 0, 100, 100], ['B']));
-    expect(p.entities).toEqual([{ kind: 'line', color: null, a: [0, 0], b: [1, 1] }]);
+  it('a leitura segue depois do INSERT de bloco definido e guarda o que ele diz', () => {
+    const p = parsed(dxfFile(line(0, 0, 1, 1) + insert('B', { x: 5, y: 6, scaleX: 2, scaleY: -3, rotation: 30 }) + line(5, 5, 6, 6), [0, 0, 100, 100], ['B']));
+    expect(p.entities.map((e) => e.kind)).toEqual(['line', 'insert', 'line']);
+    expect(p.entities[1]).toMatchObject({ kind: 'insert', block: 'B', insert: [5, 6], scale: [2, -3], rotation: 30, columns: 1, rows: 1, attribs: [] });
   });
 
-  it('o bloco que não existe é pulado e a leitura segue; o nome vale sem maiúsculas', () => {
-    expect(parsed(dxfFile(insert('NADA') + line(5, 5, 6, 6))).entities).toHaveLength(1);
-    expect(parsed(dxfFile(insert('NADA') + line(5, 5, 6, 6), [0, 0, 100, 100], ['b'])).entities).toHaveLength(1);
-    expect(parsed(dxfFile(insert('B') + line(5, 5, 6, 6), [0, 0, 100, 100], ['b'])).entities).toEqual([]);
+  it('o INSERT sem escala vale 1, sem giro 0, e o nome é guardado como veio', () => {
+    const p = parsed(dxfFile(insert('Bloco A')));
+    expect(p.entities).toEqual([expect.objectContaining({ kind: 'insert', block: 'Bloco A', insert: [0, 0], scale: [1, 1], rotation: 0 })]);
   });
 
-  it('sem ponto, escala nem giro e seguido do SEQEND, a leitura continua', () => {
-    const p = parsed(dxfFile(insert('B') + seqend() + line(5, 5, 6, 6), [0, 0, 100, 100], ['B']));
+  it('a extrusão e a pintura do INSERT vão com ele', () => {
+    const p = parsed(dxfFile(insert('B', { normal: [0, 0, -1], color: 1, rgb: 0x112233, transparency: 0x02000080 })));
+    expect(p.entities[0]).toMatchObject({ kind: 'insert', normal: [0, 0, -1], color: 1, rgb: 0x112233, transparency: 0x02000080 });
+  });
+
+  it('o MINSERT guarda colunas, linhas e espaçamentos; o que é menor que 1 vale 1', () => {
+    const p = parsed(dxfFile(insert('B', { columns: 3, rows: 2, columnSpacing: 10, rowSpacing: 20 }) + insert('B', { columns: 0, rows: -4, columnSpacing: 5 })));
+    expect(p.entities[0]).toMatchObject({ columns: 3, rows: 2, columnSpacing: 10, rowSpacing: 20 });
+    expect(p.entities[1]).toMatchObject({ columns: 1, rows: 1, columnSpacing: 5, rowSpacing: 0 });
+  });
+
+  it('os ATTRIB depois do INSERT vão com ele até o SEQEND; ATTDEF do bloco não entra', () => {
+    const attribs = [attrib('um', 1, 2, 3, { tag: 'A' }), attrib('dois', 4, 5, 6, { tag: 'B', flags: 1 }), attrib('três', 7, 8, 9, { tag: 'C', valign: 3, multiline: true })];
+    const source = dxfFile(insert('B', { attribs }) + line(0, 0, 1, 1), [0, 0, 100, 100], [block('B', [0, 0], line(0, 0, 10, 0) + attdef('molde', 0, 0, 2))]);
+    const p = parsed(source);
+    expect(p.entities.map((e) => e.kind)).toEqual(['insert', 'line']);
+    const found = p.entities[0] as Extract<DxfEntity, { kind: 'insert' }>;
+    expect(found.attribs.map((a) => [a.text, a.invisible, a.multiline, a.height])).toEqual([['um', false, false, 3], ['dois', true, false, 6], ['três', false, true, 9]]);
+    expect(found.attribs[2]!.valign).toBe(3);
+    // O ATTDEF dentro do bloco é só o molde: nem entra no bloco nem dá nota.
+    expect(p.blocks.get('B')!.entities.map((e) => e.kind)).toEqual(['line']);
+    expect(p.notes).toEqual([]);
+  });
+
+  it('o ATTDEF solto no ENTITIES continua não lido', () => {
+    const p = parsed(dxfFile(attdef('molde', 0, 0, 2) + line(0, 0, 1, 1)));
+    expect(p.entities.map((e) => e.kind)).toEqual(['line']);
+    expect(p.notes).toEqual([{ kind: 'unread', type: 'ATTDEF', count: 1 }]);
+  });
+
+  it('o INSERT com o SEQEND sem ATTRIB e o sem SEQEND leem igual', () => {
+    const a = parsed(dxfFile(insert('B') + seqend() + line(5, 5, 6, 6))).entities.map((e) => e.kind);
+    const b = parsed(dxfFile(insert('B') + line(5, 5, 6, 6))).entities.map((e) => e.kind);
+    expect(a).toEqual(['insert', 'line']);
+    expect(b).toEqual(['insert', 'line']);
+  });
+
+  it('o bloco que insere a si mesmo é lido uma vez (o conteúdo é só dado)', () => {
+    const source = dxfFile(insert('A'), [0, 0, 100, 100], [block('A', [0, 0], insert('A') + line(0, 0, 1, 1))]);
+    const p = parsed(source);
+    expect(p.blocks.get('A')!.entities.map((e) => e.kind)).toEqual(['insert', 'line']);
+  });
+});
+
+describe('BLOCK', () => {
+  it('lê o conteúdo dos blocos, o ponto base e as flags', () => {
+    const blocks = [
+      block('Um', [10, 20], line(0, 0, 5, 5) + circle(1, 1, 2)),
+      block('*U1', [0, 0], line(1, 1, 2, 2), 1),
+      block('Ext', [0, 0], '', 4, pair(1, 'c:\\x.dwg')),
+    ];
+    const p = parsed(dxfFile(line(0, 0, 1, 1), [0, 0, 100, 100], blocks));
+    expect([...p.blocks.keys()]).toEqual(['UM', '*U1', 'EXT']);
+    const um = p.blocks.get('UM')!;
+    expect(um).toMatchObject({ name: 'Um', base: [10, 20], xref: false });
+    expect(um.entities.map((e) => e.kind)).toEqual(['line', 'circle']);
+    expect(p.blocks.get('*U1')!.entities).toHaveLength(1);
+    expect(p.blocks.get('EXT')).toMatchObject({ xref: true, entities: [] });
+  });
+
+  it('os blocos de layout não são guardados', () => {
+    const blocks = [block('*Model_Space', [0, 0], line(0, 0, 1, 1)), block('*Paper_Space', [0, 0], line(0, 0, 1, 1)), block('*PAPER_SPACE0', [0, 0], ''), block('$MODEL_SPACE', [0, 0], ''), block('A', [0, 0], line(0, 0, 1, 1))];
+    expect([...parsed(dxfFile('', [0, 0, 1, 1], blocks)).blocks.keys()]).toEqual(['A']);
+  });
+
+  it('o nome do bloco vale sem maiúsculas e com espaços nas pontas; o último de nome igual vale', () => {
+    const blocks = [block(' a ', [0, 0], line(0, 0, 1, 1)), block('A', [3, 3], line(0, 0, 2, 2) + line(1, 1, 3, 3))];
+    const p = parsed(dxfFile('', [0, 0, 5, 5], blocks));
+    expect(p.blocks.size).toBe(1);
+    expect(p.blocks.get('A')).toMatchObject({ base: [3, 3] });
+    expect(p.blocks.get('A')!.entities).toHaveLength(2);
+  });
+
+  it('o que o bloco não lê entra nas notas dele e só vale quando ele é alcançado', () => {
+    const p = parsed(dxfFile(line(0, 0, 1, 1), [0, 0, 5, 5], [block('A', [0, 0], pair(0, 'WIPEOUT') + line(0, 0, 1, 1))]));
+    expect(p.notes).toEqual([]);
+    expect(p.blocks.get('A')!.notes).toEqual([{ kind: 'unread', type: 'WIPEOUT', count: 1 }]);
+  });
+
+  it('o bloco sem ENDBLK termina no ENDSEC e o seguinte começa onde o BLOCK aparece', () => {
+    const cru = pair(0, 'SECTION') + pair(2, 'BLOCKS') + pair(0, 'BLOCK') + pair(2, 'A') + pair(10, 0) + pair(20, 0) + line(0, 0, 1, 1) + pair(0, 'BLOCK') + pair(2, 'B') + line(0, 0, 2, 2) + pair(0, 'ENDSEC');
+    const source = dxfFile(line(0, 0, 1, 1)).replace(pair(0, 'SECTION') + pair(2, 'ENTITIES'), cru + pair(0, 'SECTION') + pair(2, 'ENTITIES'));
+    const p = parsed(source);
+    expect([...p.blocks.keys()]).toEqual(['A', 'B']);
     expect(p.entities).toHaveLength(1);
-    // Com ponto, escala ou giro, ou sem o SEQEND, pára.
-    for (const stopped of [insert('B', { x: 5 }) + seqend() + line(5, 5, 6, 6), insert('B', { scale: 2 }) + seqend() + line(5, 5, 6, 6), insert('B', { rotation: 90 }) + seqend() + line(5, 5, 6, 6), insert('B') + line(5, 5, 6, 6)]) {
-      expect(parsed(dxfFile(stopped, [0, 0, 100, 100], ['B'])).entities).toEqual([]);
-    }
+  });
+});
+
+describe('DIMENSION, LEADER e DIMSTYLE', () => {
+  it('lê DIMENSION, ARC_DIMENSION e LEADER', () => {
+    const entities =
+      dimension('*D1', { offset: [3, 4] }) +
+      dimension('*D2', { type: 'ARC_DIMENSION', color: 1 }) +
+      dimension('*D3', { type: 'LARGE_RADIAL_DIMENSION' }) +
+      leader([[0, 0], [10, 0], [10, 5]], { dimstyle: 'Meu', arrow: true }) +
+      leader([[0, 0], [10, 0]], { arrow: false, spline: true });
+    const p = parsed(dxfFile(entities));
+    expect(p.entities).toEqual([
+      expect.objectContaining({ kind: 'dimension', type: 'DIMENSION', block: '*D1', offset: [3, 4] }),
+      expect.objectContaining({ kind: 'dimension', type: 'ARC_DIMENSION', block: '*D2', offset: [0, 0], color: 1 }),
+      expect.objectContaining({ kind: 'dimension', type: 'LARGE_RADIAL_DIMENSION', block: '*D3' }),
+      expect.objectContaining({ kind: 'leader', vertices: [[0, 0], [10, 0], [10, 5]], dimstyle: 'Meu', arrow: true, spline: false }),
+      expect.objectContaining({ kind: 'leader', vertices: [[0, 0], [10, 0]], dimstyle: 'Standard', arrow: false, spline: true }),
+    ]);
+    expect(p.notes).toEqual([]);
   });
 
-  it('o bloco que insere a si mesmo termina na hora (o conteúdo do bloco nunca é lido)', () => {
-    const blocks = pair(0, 'SECTION') + pair(2, 'BLOCKS') + pair(0, 'BLOCK') + pair(2, 'A') + insert('A') + pair(0, 'ENDBLK') + pair(0, 'ENDSEC');
-    const source = dxfFile(insert('A') + line(0, 0, 1, 1)).replace(pair(0, 'SECTION') + pair(2, 'ENTITIES'), blocks + pair(0, 'SECTION') + pair(2, 'ENTITIES'));
-    expect(parsed(source).entities).toEqual([]);
+  it('o vértice do LEADER conta no limite de pontos', () => {
+    const many: [number, number][] = [];
+    for (let i = 0; i < 20; i++) many.push([i, i]);
+    expect(parsed(dxfFile(leader(many))).entities).toHaveLength(1);
+  });
+
+  it('lê o DIMSTYLE: tamanho da seta e escala, com os padrões de 0,18 e 1; o nome vale sem maiúsculas', () => {
+    const p = parsed(dxfFile('', [0, 0, 1, 1], [], { dimStyles: [dimstyle('Meu', { arrowSize: 3, scale: 2 }), dimstyle('Nu')] }));
+    expect(p.dimStyles.get('MEU')).toEqual({ arrowSize: 3, scale: 2 });
+    expect(p.dimStyles.get('NU')).toEqual({ arrowSize: 0.18, scale: 1 });
+  });
+
+  it('o $DIMASZ e o $DIMSCALE do cabeçalho valem para quem não tem estilo; sem eles, 2,5 e 1', () => {
+    expect(parsed(dxfFile('', [0, 0, 1, 1], [], { dimasz: 4, dimscale: 3 })).dimDefaults).toEqual({ arrowSize: 4, scale: 3 });
+    expect(parsed(dxfFile('')).dimDefaults).toEqual({ arrowSize: 2.5, scale: 1 });
   });
 });
 
@@ -479,14 +588,7 @@ describe('notas da leitura', () => {
     expect(notes.at(-1)).toEqual({ kind: 'unread', type: 'other', count: 3 });
   });
 
-  it('INSERT: o de bloco definido é contado (e diz se parou a leitura), o de bloco que falta também; POLYLINE de malha vira mesh', () => {
-    const stopped = parsed(dxfFile(insert('B', { x: 5 }) + line(0, 0, 1, 1), [0, 0, 100, 100], ['B']));
-    expect(stopped.notes).toEqual([{ kind: 'insert', type: 'INSERT', count: 1, stopped: true }]);
-    const kept = parsed(dxfFile(insert('B') + seqend() + insert('B') + seqend() + insert('FALTA') + line(0, 0, 1, 1), [0, 0, 100, 100], ['B']));
-    expect(kept.notes).toEqual([
-      { kind: 'insert', type: 'INSERT', count: 2, stopped: false },
-      { kind: 'insertMissing', type: 'INSERT', count: 1 },
-    ]);
+  it('POLYLINE de malha vira mesh', () => {
     const mesh = dxfFile(polyline([[0, 0], [10, 0]])).replace(pair(70, 0) + pair(0, 'VERTEX'), pair(70, 16) + pair(0, 'VERTEX'));
     expect(parsed(mesh).notes).toEqual([{ kind: 'mesh', type: 'POLYLINE', count: 1 }]);
   });

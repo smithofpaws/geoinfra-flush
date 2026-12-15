@@ -60,7 +60,7 @@ export function importDxfTool(editor: DocumentEditorState, view: Doc, at: DrawTa
   if (!read.ok) return failOutcome(`Could not read "${name}": ${dxfFailureText(read.failure)}`);
   const made = dxfImportedFile(name, path, undefined, read, env.fonts);
   const file = made.file!;
-  if (file.group === null) {
+  if (file.placed === null) {
     // As notas dos tipos não lidos vêm antes; a última linha é a de nada desenhado (ou das extensões inválidas).
     const line = made.output.at(-1)!.slice(name.length + 2);
     return failOutcome(line === 'Nothing to draw.' ? 'Nothing to draw: the DXF has no drawn entities.' : `Nothing to draw: ${line}`);

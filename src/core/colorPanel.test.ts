@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { COLOR_MENU_COMMANDS, FACTORY_COLOR_PANEL_PREFS, colorMenuMarks, colorPanelPaint, gradientEditChange, gradientSwatchChange, paintTypeOf, parseColorPanelPrefs, pickerGradientChange, serializeColorPanelPrefs, typeChange } from './colorPanel';
+import { BITMAP_CELL_PX, BITMAP_THUMB_PX, COLOR_MENU_COMMANDS, FACTORY_COLOR_PANEL_PREFS, bitmapCellChange, bitmapThumbBox, bitmapTypeEnabled, bitmapTypeStep, chosenBitmap, colorBitmapList, colorMenuMarks, importedBitmapChange, colorPanelPaint, gradientEditChange, gradientSwatchChange, paintTypeOf, parseColorPanelPrefs, pickerGradientChange, serializeColorPanelPrefs, typeChange } from './colorPanel';
 import { DEFAULT_GRADIENT, gradientLook, withMatrix } from './gradient';
-import { DEFAULT_TOOLBAR, toolbarAfter, type ToolbarPaint } from './repaint';
-import { gradientFill } from './shape';
+import type { MediaItem } from './document';
+import { DEFAULT_TOOLBAR, toolbarAfter, toolbarStyle, type ToolbarPaint } from './repaint';
+import { bitmapFill, gradientFill } from './shape';
 import { GRADIENT_SWATCHES } from './swatches';
 import { IDENTITY } from './affine';
 
@@ -93,5 +94,88 @@ describe('menu e modo do Color', () => {
     expect(parseColorPanelPrefs('{"version":1,"mode":"cmyk"}')).toEqual({ mode: 'rgb' });
     for (const mode of ['rgb', 'hsb'] as const) expect(parseColorPanelPrefs(serializeColorPanelPrefs({ mode }))).toEqual({ mode });
     expect(JSON.parse(serializeColorPanelPrefs({ mode: 'hsb' }))).toEqual({ version: 1, mode: 'hsb' });
+  });
+});
+
+describe('Type Bitmap', () => {
+  const media = (id: string, name: string, kind: 'bitmap' | 'sound' = 'bitmap'): MediaItem =>
+    kind === 'bitmap'
+      ? { kind: 'bitmap', id, name, width: id === 'media-2' ? 48 : 120, height: id === 'media-2' ? 96 : 80, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) } }
+      : { kind: 'sound', id, name, rate: 3, bits: 16, stereo: false, sampleCount: 0, samples: new Uint8Array(0) };
+  const library = [media('media-3', 'som.wav', 'sound'), media('media-2', 'faixas.png'), media('media-1', 'Azulejo.png')];
+
+  it('a lista do Color tem só os bitmaps da Library, por nome', () => {
+    const list = colorBitmapList(library);
+    expect(list.map((b) => b.name)).toEqual(['Azulejo.png', 'faixas.png']);
+    expect(list[0]).toEqual({ mediaId: 'media-1', width: 120, height: 80, name: 'Azulejo.png' });
+    expect(list[1]).toEqual({ mediaId: 'media-2', width: 48, height: 96, name: 'faixas.png' });
+    // Nome igual: o id desempata; Library sem bitmap: lista vazia.
+    expect(colorBitmapList([media('media-9', 'a.png'), media('media-4', 'a.png')]).map((b) => b.mediaId)).toEqual(['media-4', 'media-9']);
+    expect(colorBitmapList([media('media-3', 'som.wav', 'sound')])).toEqual([]);
+    expect(colorBitmapList([])).toEqual([]);
+  });
+
+  it('Type Bitmap escolhe o último bitmap lembrado ou o primeiro da lista', () => {
+    const list = colorBitmapList(library);
+    expect(chosenBitmap(bar, list)).toBe(list[0]);
+    expect(chosenBitmap({ ...bar, lastBitmap: 'media-2' }, list)).toBe(list[1]);
+    // O lembrado que saiu da Library cai no primeiro.
+    expect(chosenBitmap({ ...bar, lastBitmap: 'media-7' }, list)).toBe(list[0]);
+    expect(chosenBitmap(bar, [])).toBeUndefined();
+    const step = bitmapTypeStep('fill', { color: '#ff0000' }, { ...bar, lastBitmap: 'media-2' }, list);
+    expect(step).toEqual({ kind: 'change', change: { kind: 'fillBitmap', bitmap: { mediaId: 'media-2', width: 48, height: 96 } } });
+    // Vindo de gradiente ou de None também escolhe; com o Bitmap já mostrado não muda nada.
+    expect(bitmapTypeStep('fill', gradientFill(DEFAULT_GRADIENT), bar, list)).toMatchObject({ kind: 'change' });
+    expect(bitmapTypeStep('fill', null, bar, list)).toMatchObject({ kind: 'change' });
+    expect(bitmapTypeStep('fill', bitmapFill({ mediaId: 'media-1', matrix: IDENTITY }), bar, list)).toBeNull();
+    // A barra com o bitmap escolhido dá a base 1:1 centrada na origem.
+    const change = (step as { change: Parameters<typeof toolbarAfter>[1] }).change;
+    const next = toolbarAfter(bar, change);
+    expect(toolbarStyle(next, 'rectangle').fill!.bitmap).toEqual({ mediaId: 'media-2', matrix: { a: 1, b: 0, c: 0, d: 1, tx: -24, ty: -48 } });
+    expect(paintTypeOf(toolbarStyle(next, 'rectangle').fill)).toBe('bitmap');
+    // A célula grava o bitmap dela.
+    expect(bitmapCellChange('fill', list[0]!)).toEqual({ kind: 'fillBitmap', bitmap: { mediaId: 'media-1', width: 120, height: 80 } });
+  });
+
+  it('Type Bitmap com a Library sem bitmaps pede o Import', () => {
+    expect(bitmapTypeStep('fill', { color: '#ff0000' }, bar, [])).toEqual({ kind: 'import' });
+    expect(bitmapTypeStep('fill', null, bar, [])).toEqual({ kind: 'import' });
+  });
+
+  it('a caixa do traço não oferece Bitmap', () => {
+    const list = colorBitmapList(library);
+    expect(bitmapTypeEnabled('fill')).toBe(true);
+    expect(bitmapTypeEnabled('stroke')).toBe(false);
+    expect(bitmapTypeStep('stroke', { color: '#ff0000' }, bar, list)).toBeNull();
+    expect(bitmapTypeStep('stroke', { color: '#ff0000' }, bar, [])).toBeNull();
+    expect(bitmapCellChange('stroke', list[0]!)).toBeNull();
+  });
+
+  it('o importado escolhido é o primeiro dos novos na ordem da lista', () => {
+    const list = colorBitmapList([...library, media('media-5', 'grade.png'), media('media-4', 'Barras.png')]);
+    expect(importedBitmapChange(list, ['media-5', 'media-4'])).toEqual({ kind: 'fillBitmap', bitmap: { mediaId: 'media-4', width: 120, height: 80 } });
+    expect(importedBitmapChange(list, ['media-9', 'media-5'])).toMatchObject({ bitmap: { mediaId: 'media-5' } });
+    // Nenhum é bitmap (um som, um símbolo): nada a escolher.
+    expect(importedBitmapChange(list, ['symbol-1', 'media-3'])).toBeNull();
+    expect(importedBitmapChange(list, [])).toBeNull();
+  });
+
+  it('a miniatura cabe em 26 por 26 com a proporção, centrada', () => {
+    expect(BITMAP_CELL_PX).toBe(28);
+    expect(BITMAP_THUMB_PX).toBe(26);
+    expect(bitmapThumbBox(120, 80)).toEqual({ x: 0, y: 4, w: 26, h: 17 });
+    expect(bitmapThumbBox(48, 96)).toEqual({ x: 6, y: 0, w: 13, h: 26 });
+    expect(bitmapThumbBox(40, 40)).toEqual({ x: 0, y: 0, w: 26, h: 26 });
+    // Um lado de 1 px não some.
+    expect(bitmapThumbBox(1000, 1)).toEqual({ x: 0, y: 12, w: 26, h: 1 });
+    expect(bitmapThumbBox(2, 2000)).toEqual({ x: 12, y: 0, w: 1, h: 26 });
+  });
+
+  it('Add Swatch fica cinza com Type Bitmap', () => {
+    const shown = bitmapFill({ mediaId: 'media-1', matrix: IDENTITY });
+    expect([...colorMenuMarks('rgb', shown).disabled]).toEqual(['Add Swatch']);
+    expect([...colorMenuMarks('rgb', shown).checked]).toEqual(['RGB']);
+    expect([...colorMenuMarks('hsb', { color: '#ff0000' }).disabled]).toEqual([]);
+    expect(paintTypeOf(shown)).toBe('bitmap');
   });
 });

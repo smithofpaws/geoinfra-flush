@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { NewFeaturesPage } from '../../core/newFeatures';
+import { Icon } from '../icons';
 
 interface Props {
   page: NewFeaturesPage;
@@ -37,7 +38,7 @@ export function NewFeaturesWindow({ page, nonce, front, onClose }: Props): React
     >
       <div className="help-window-title">
         <span data-nf-title>{page.title}</span>
-        <button className="help-close" title="Close" aria-label="Close" data-answer="close" onClick={onClose}>×</button>
+        <button className="help-close" title="Close" aria-label="Close" data-answer="close" onClick={onClose}>{Icon.close}</button>
       </div>
       <div className="help-window-body" ref={body}>
         <nav className="help-index" aria-label="Sections">

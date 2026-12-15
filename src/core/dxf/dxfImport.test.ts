@@ -3,9 +3,9 @@ import { IDENTITY } from '../affine';
 import { curveSeg, lineSeg, type Point } from '../geometry';
 import { fillAt, HAIRLINE_THICKNESS, shapeBounds, type Shape } from '../shape';
 import { dxfPaint } from './dxfColors';
-import { acad, arc, circle, dxfFile, ellipse, hatch, insert, line, lwpolyline, mtext, pair, polyline, solid, spline, style, text, withNormal, withPaint } from './dxfFixtures';
+import { acad, arc, attdef, attrib, block, circle, dimension, dimstyle, dxfFile, ellipse, hatch, insert, leader, line, lwpolyline, mtext, pair, polyline, solid, spline, style, text, withNormal, withPaint } from './dxfFixtures';
 import { DXF_NOTE_TYPE_LIMIT, type DxfNote } from './dxfParse';
-import { crossingPairsExceed, DXF_DRAWING_SIZE, DXF_FILL_SEGMENT_LIMIT, DXF_SEGMENT_LIMIT, dxfFailureText, dxfNoteText, dxfOutputLines, floor20, readDxf, readDxfBytes, type DxfDrawing, type DxfText } from './dxfImport';
+import { crossingPairsExceed, DXF_BLOCK_NESTING_LIMIT, DXF_DRAWING_SIZE, DXF_EXPANDED_LIMIT, DXF_FILL_SEGMENT_LIMIT, DXF_SEGMENT_LIMIT, dxfFailureText, dxfNoteText, dxfOutputLines, floor20, readDxf, readDxfBytes, type DxfDrawing, type DxfText } from './dxfImport';
 
 function drawingOf(source: string): DxfDrawing {
   const r = readDxf(source);
@@ -54,7 +54,7 @@ describe('o desenho do DXF', () => {
 
   it('sem extensões válidas nada é desenhado e o arquivo foi lido', () => {
     const r = readDxf(dxfFile(line(0, 0, 1, 1), null));
-    expect(r).toEqual({ ok: true, drawing: { extents: false, shape: { edges: [] }, texts: [], notes: [] } });
+    expect(r).toEqual({ ok: true, drawing: { extents: false, shape: { edges: [] }, texts: [], items: [], graphics: [], notes: [] } });
     expect(readDxf(dxfFile(line(0, 0, 1, 1), [0, 0, 0, 0])).ok).toBe(true);
   });
 
@@ -144,7 +144,7 @@ describe('o desenho do DXF', () => {
     expect(drawingOf(dxfFile(line(5, 5, 5.0001, 5), [0, 0, 100, 100])).shape.edges).toHaveLength(0);
     expect(dxfOutputLines('a.dxf', drawingOf(dxfFile(ignored, [0, 0, 100, 100])))).toEqual([
       'a.dxf: 1 POINT entity not imported.',
-      'a.dxf: 1 DIMENSION entity not imported.',
+      'a.dxf: 1 DIMENSION entity referring to a missing block not imported.',
       'a.dxf: 1 SPLINE entity with an invalid definition not imported.',
       'a.dxf: 1 ELLIPSE entity with an invalid definition not imported.',
       'a.dxf: Nothing to draw.',
@@ -165,8 +165,8 @@ describe('o desenho do DXF', () => {
     expect(d.shape.edges).toHaveLength(8);
   });
 
-  it('o INSERT de bloco definido pára a leitura e o de bloco inexistente é pulado', () => {
-    expect(drawingOf(dxfFile(line(0, 0, 50, 0) + insert('B') + line(0, 10, 50, 10), [0, 0, 100, 100], ['B'])).shape.edges).toHaveLength(1);
+  it('a leitura segue depois do INSERT, de bloco definido ou não', () => {
+    expect(drawingOf(dxfFile(line(0, 0, 50, 0) + insert('B') + line(0, 10, 50, 10), [0, 0, 100, 100], ['B'])).shape.edges.length).toBeGreaterThan(1);
     expect(drawingOf(dxfFile(line(0, 0, 50, 0) + insert('X') + line(0, 10, 50, 10), [0, 0, 100, 100])).shape.edges).toHaveLength(2);
   });
 });
@@ -885,16 +885,22 @@ describe('notas do Output', () => {
     expect(phrase({ kind: 'mesh', type: 'POLYLINE', count: 2 })).toBe('2 POLYLINE meshes not imported.');
     expect(phrase({ kind: 'fillBudget', type: 'FILL', count: 1 })).toBe(`1 fill beyond ${DXF_FILL_SEGMENT_LIMIT} boundary segments not imported.`);
     expect(phrase({ kind: 'fillBudget', type: 'FILL', count: 4 })).toBe(`4 fills beyond ${DXF_FILL_SEGMENT_LIMIT} boundary segments not imported.`);
-    expect(phrase({ kind: 'insert', type: 'INSERT', count: 2, stopped: false })).toBe('2 INSERT entities (block references) not drawn.');
-    expect(phrase({ kind: 'insert', type: 'INSERT', count: 1, stopped: true })).toBe('1 INSERT entity (block references) not drawn. The entities after the first block reference were not read.');
     expect(phrase({ kind: 'insertMissing', type: 'INSERT', count: 1 })).toBe('1 INSERT entity referring to a missing block not imported.');
+    expect(phrase({ kind: 'insertMissing', type: 'ARC_DIMENSION', count: 2 })).toBe('2 ARC_DIMENSION entities referring to a missing block not imported.');
+    expect(phrase({ kind: 'insertScale', type: 'INSERT', count: 1 })).toBe('1 INSERT entity with a zero scale not imported.');
+    expect(phrase({ kind: 'insertRange', type: 'INSERT', count: 2 })).toBe('2 INSERT entities too large to place not imported.');
+    expect(phrase({ kind: 'blockCycle', type: 'INSERT', count: 1 })).toBe('1 INSERT entity that insert their own block not imported.');
+    expect(phrase({ kind: 'blockDepth', type: 'DIMENSION', count: 1 })).toBe(`1 DIMENSION entity nested more than ${DXF_BLOCK_NESTING_LIMIT} levels deep not imported.`);
+    expect(phrase({ kind: 'blockLimit', type: 'INSERT', count: 3 })).toBe('3 INSERT entities beyond the drawing size limits not imported.');
+    expect(phrase({ kind: 'xref', type: 'INSERT', count: 1 })).toBe('1 INSERT entity of external references not imported.');
+    expect(phrase({ kind: 'attribMultiline', type: 'ATTRIB', count: 2 })).toBe('2 ATTRIB entities with several lines imported as one line.');
   });
 
-  it('Output do INSERT: bloco não desenhado, o resto não lido quando a leitura parou, bloco que falta', () => {
+  it('Output do INSERT: só o bloco que falta dá nota; o que desenha não dá nenhuma', () => {
     const lines = (source: string, blocks: string[] = ['B']): string[] => dxfOutputLines('b.dxf', drawingOf(dxfFile(source, EXT, blocks)));
-    expect(lines(line(0, 0, 10, 10) + insert('B', { x: 5 }) + line(0, 20, 10, 30))).toEqual(['b.dxf: 1 INSERT entity (block references) not drawn. The entities after the first block reference were not read.']);
-    expect(lines(line(0, 0, 10, 10) + insert('B') + seqendOf() + insert('FALTA'))).toEqual(['b.dxf: 1 INSERT entity (block references) not drawn.', 'b.dxf: 1 INSERT entity referring to a missing block not imported.']);
-    expect(lines(insert('B') + seqendOf())).toEqual(['b.dxf: 1 INSERT entity (block references) not drawn.', 'b.dxf: Nothing to draw.']);
+    expect(lines(line(0, 0, 10, 10) + insert('B', { x: 5 }) + line(0, 20, 10, 30))).toEqual([]);
+    expect(lines(line(0, 0, 10, 10) + insert('B') + seqendOf() + insert('FALTA'))).toEqual(['b.dxf: 1 INSERT entity referring to a missing block not imported.']);
+    expect(lines(insert('FALTA'))).toEqual(['b.dxf: 1 INSERT entity referring to a missing block not imported.', 'b.dxf: Nothing to draw.']);
   });
 
   it('nomes de tipo estranhos e além de DXF_NOTE_TYPE_LIMIT', () => {
@@ -906,5 +912,484 @@ describe('notas do Output', () => {
     expect(lines).toHaveLength(DXF_NOTE_TYPE_LIMIT + 2);
     expect(lines.at(-2)).toBe('m.dxf: 2 entities of other types not imported.');
     expect(lines.at(-1)).toBe('m.dxf: Nothing to draw.');
+  });
+});
+
+// ---- Blocos: BLOCK e INSERT viram Graphics e instâncias ----
+
+describe('blocos e INSERT', () => {
+  /** O desenho de um arquivo com `entities`, os blocos prontos de `block(...)` e o quadro de 288 (s = 1). */
+  const withBlocks = (entities: string, blocks: string[], vars = {}): DxfDrawing => drawingOf(dxfFile(entities, EXT, blocks, vars));
+  const instances = (d: DxfDrawing) => d.items.flatMap((i) => (i.kind === 'instance' ? [i] : []));
+  const lineBlock = (name: string, base: [number, number] = [0, 0], x = 20): string => block(name, base, line(base[0], base[1], base[0] + x, base[1]));
+  const matrixOf = (a: number, b: number, c: number, d: number, tx: number, ty: number) => ({ a, b, c, d, tx, ty });
+  const noteKinds = (d: DxfDrawing): string[] => d.notes.map((n) => `${n.kind}:${n.type}:${n.count}`);
+
+  it('bloco nomeado inserido vira um Graphic com o ponto base no registro e cada INSERT uma instância', () => {
+    const d = withBlocks(insert('B', { x: 50, y: 60 }) + insert('B', { x: 100, y: 10 }), [lineBlock('B')]);
+    expect(d.graphics).toHaveLength(1);
+    expect(d.graphics[0]!.name).toBe('B');
+    expect(box(d.graphics[0]!.shape)).toEqual([0, 0, 20, 0]);
+    expect(d.shape.edges).toEqual([]);
+    // A escala é 1 e o Y é invertido no quadro de 288: (50, 60) do desenho cai em (50, 228).
+    expect(d.items).toEqual([
+      { kind: 'instance', graphic: 0, matrix: matrixOf(1, 0, 0, 1, 50, 228) },
+      { kind: 'instance', graphic: 0, matrix: matrixOf(1, 0, 0, 1, 100, 278) },
+    ]);
+    expect(d.notes).toEqual([]);
+  });
+
+  it('ponto base fora da origem', () => {
+    const d = withBlocks(insert('B', { x: 50, y: 60 }), [block('B', [10, 20], line(10, 20, 30, 20) + line(10, 20, 10, 50))]);
+    // O ponto base é a origem do Graphic: (10, 20) vai a (0, 0), o Y para baixo.
+    expect(box(d.graphics[0]!.shape)).toEqual([0, -30, 20, 0]);
+    // O ponto base cai na inserção.
+    expect(instances(d)[0]!.matrix).toEqual(matrixOf(1, 0, 0, 1, 50, 228));
+  });
+
+  it('escala, giro e espelho entram na matriz da instância', () => {
+    const d = withBlocks(insert('B', { x: 100, y: 100, scaleX: 2, scaleY: 3, rotation: 90 }) + insert('B', { x: 100, y: 100, scaleX: -1, scaleY: 1 }) + insert('B', { x: 100, y: 100, scaleX: -1, scaleY: -1 }), [lineBlock('B')]);
+    const [a, b, c] = instances(d).map((i) => i.matrix);
+    // O eixo x do bloco com escala 2 e giro de 90° aponta para cima no desenho, e para cima na tela é y negativo.
+    expect(a).toEqual(matrixOf(0, -2, 3, 0, 100, 188));
+    // sx = −1 espelha em x.
+    expect(b).toEqual(matrixOf(-1, 0, 0, 1, 100, 188));
+    // sx = sy = −1 é o giro de 180°.
+    expect(c).toEqual(matrixOf(-1, 0, 0, -1, 100, 188));
+  });
+
+  it('a extrusão (0, 0, −1) espelha o x do INSERT: a inserção e o desenho', () => {
+    const d = withBlocks(withNormal(insert('B', { x: -100, y: 100 }), [0, 0, -1]), [lineBlock('B')]);
+    // A inserção (−100, 100) no OCS é (100, 100) no mundo; o bloco sai espelhado em x.
+    expect(instances(d)[0]!.matrix).toEqual(matrixOf(-1, 0, 0, 1, 100, 188));
+  });
+
+  it('mil INSERT do mesmo bloco dão um Graphic e mil instâncias', () => {
+    let inserts = '';
+    for (let i = 0; i < 1000; i++) inserts += insert('B', { x: i % 100, y: Math.floor(i / 100) * 10 });
+    const d = withBlocks(inserts, [lineBlock('B', [0, 0], 5)]);
+    expect(d.graphics).toHaveLength(1);
+    expect(instances(d)).toHaveLength(1000);
+  });
+
+  it('bloco sem INSERT não entra', () => {
+    const d = withBlocks(line(0, 0, 50, 0), [lineBlock('B'), lineBlock('C')]);
+    expect(d.graphics).toEqual([]);
+    expect(d.items).toEqual([]);
+    expect(d.notes).toEqual([]);
+  });
+
+  it('bloco vazio, ou só com o que não desenha, não vira Graphic nem instância', () => {
+    const d = withBlocks(insert('B') + insert('C'), [block('B', [0, 0], ''), block('C', [0, 0], line(5, 5, 5, 5))]);
+    expect(d.graphics).toEqual([]);
+    expect(d.items).toEqual([]);
+  });
+
+  it('a leitura segue depois do INSERT: o que vem depois entra na forma do arquivo', () => {
+    const d = withBlocks(insert('B', { x: 10, y: 10 }) + line(0, 100, 50, 100), [lineBlock('B')]);
+    expect(d.shape.edges).toHaveLength(1);
+    expect(instances(d)).toHaveLength(1);
+  });
+
+  it('escala 0 dá a nota e o resto entra', () => {
+    const d = withBlocks(insert('B', { scaleX: 0 }) + insert('B', { x: 5, y: 5 }) + line(0, 100, 50, 100), [lineBlock('B')]);
+    expect(instances(d)).toHaveLength(1);
+    expect(d.shape.edges).toHaveLength(1);
+    expect(noteKinds(d)).toEqual(['insertScale:INSERT:1']);
+    expect(dxfOutputLines('b.dxf', d)).toEqual(['b.dxf: 1 INSERT entity with a zero scale not imported.']);
+  });
+
+  it('o INSERT de bloco que falta dá a nota e o resto entra', () => {
+    const d = withBlocks(insert('NADA') + line(0, 100, 50, 100), []);
+    expect(d.shape.edges).toHaveLength(1);
+    expect(noteKinds(d)).toEqual(['insertMissing:INSERT:1']);
+  });
+
+  it('o nome do bloco vale sem maiúsculas e sem espaços nas pontas; o do Graphic é o do BLOCK', () => {
+    const d = withBlocks(insert('porta') + insert(' PORTA '), [block('Porta', [0, 0], line(0, 0, 10, 0))]);
+    expect(d.graphics.map((g) => g.name)).toEqual(['Porta']);
+    expect(instances(d)).toHaveLength(2);
+  });
+
+  it('o ponto fora de ±DXF_COORD_LIMIT depois da conta recusa o arquivo', () => {
+    const r = readDxf(dxfFile(insert('B', { x: 1e12, y: 0 }), EXT, [lineBlock('B')]));
+    expect(r).toEqual({ ok: false, failure: { kind: 'coordinates' } });
+  });
+
+  it('a escala que passa do que o documento guarda não entra e dá a nota', () => {
+    const d = withBlocks(insert('B', { scale: 1e9 }) + insert('B', { x: 5, y: 5 }), [lineBlock('B')]);
+    expect(instances(d)).toHaveLength(1);
+    expect(noteKinds(d)).toEqual(['insertRange:INSERT:1']);
+  });
+
+  it('a extrusão nula dá a nota de definição inválida', () => {
+    const d = withBlocks(withNormal(insert('B'), [0, 0, 0]) + insert('B', { x: 5, y: 5 }), [lineBlock('B')]);
+    expect(instances(d)).toHaveLength(1);
+    expect(noteKinds(d)).toEqual(['invalid:INSERT:1']);
+  });
+
+  it('as notas de leitura do bloco saem uma vez, só quando o bloco é alcançado', () => {
+    const odd = pair(0, 'WIPEOUT') + line(0, 0, 10, 0);
+    const d = withBlocks(insert('A') + insert('A', { x: 5 }) + insert('A', { x: 9 }), [block('A', [0, 0], odd), block('Solto', [0, 0], odd)]);
+    expect(noteKinds(d)).toEqual(['unread:WIPEOUT:1']);
+    expect(noteKinds(withBlocks(line(0, 0, 5, 5), [block('Solto', [0, 0], odd)]))).toEqual([]);
+  });
+
+  it('o texto do bloco vai no Graphic, com a âncora no espaço dele', () => {
+    const d = withBlocks(insert('B', { x: 100, y: 100 }), [block('B', [10, 10], text('oi', 20, 30, 5))]);
+    expect(d.texts).toEqual([]);
+    expect(d.graphics[0]!.texts).toHaveLength(1);
+    // A âncora (20, 30) com o ponto base (10, 10) e o Y para baixo: (10, −20).
+    expect(d.graphics[0]!.texts[0]!.anchor).toEqual([10, -20]);
+    expect(d.graphics[0]!.items).toEqual([{ kind: 'text', index: 0 }]);
+  });
+});
+
+describe('blocos dentro de blocos', () => {
+  const withBlocks = (entities: string, blocks: string[]): DxfDrawing => drawingOf(dxfFile(entities, EXT, blocks));
+  const noteKinds = (d: DxfDrawing): string[] => d.notes.map((n) => `${n.kind}:${n.type}:${n.count}`);
+
+  it('bloco dentro de bloco vira Graphic dentro de Graphic, o de dentro antes na lista', () => {
+    const d = withBlocks(insert('Fora', { x: 10, y: 10 }), [block('Fora', [0, 0], line(0, 0, 30, 0) + insert('Dentro', { x: 5, y: 5, scale: 2 })), block('Dentro', [0, 0], line(0, 0, 10, 0))]);
+    expect(d.graphics.map((g) => g.name)).toEqual(['Dentro', 'Fora']);
+    const fora = d.graphics[1]!;
+    expect(fora.items).toEqual([{ kind: 'instance', graphic: 0, matrix: { a: 2, b: 0, c: 0, d: 2, tx: 5, ty: -5 } }]);
+    expect(d.items).toEqual([{ kind: 'instance', graphic: 1, matrix: { a: 1, b: 0, c: 0, d: 1, tx: 10, ty: 278 } }]);
+  });
+
+  it('o bloco usado por dois blocos é um Graphic só', () => {
+    const d = withBlocks(insert('A') + insert('B'), [block('A', [0, 0], insert('Folha')), block('B', [0, 0], insert('Folha', { x: 3 })), block('Folha', [0, 0], line(0, 0, 4, 0))]);
+    expect(d.graphics.map((g) => g.name)).toEqual(['Folha', 'A', 'B']);
+  });
+
+  it('bloco que insere a si mesmo, direto ou por outro, não trava e dá a nota', () => {
+    const direct = withBlocks(insert('A') + line(0, 100, 50, 100), [block('A', [0, 0], line(0, 0, 10, 0) + insert('A', { x: 5 }))]);
+    expect(direct.graphics.map((g) => g.name)).toEqual(['A']);
+    expect(direct.shape.edges).toHaveLength(1);
+    expect(noteKinds(direct)).toEqual(['blockCycle:INSERT:1']);
+    const viaOther = withBlocks(insert('A'), [block('A', [0, 0], line(0, 0, 10, 0) + insert('B')), block('B', [0, 0], line(0, 5, 10, 5) + insert('A'))]);
+    expect(viaOther.graphics.map((g) => g.name)).toEqual(['B', 'A']);
+    expect(noteKinds(viaOther)).toEqual(['blockCycle:INSERT:1']);
+    expect(dxfOutputLines('c.dxf', viaOther)).toEqual(['c.dxf: 1 INSERT entity that insert their own block not imported.']);
+  });
+
+  it('cadeia além do limite de aninhamento dá a nota e o resto entra', () => {
+    const chain = (count: number): string[] => Array.from({ length: count }, (_, k) => block(`N${k + 1}`, [0, 0], line(0, k + 1, 5, k + 1) + (k + 1 < count ? insert(`N${k + 2}`) : '')));
+    const d = withBlocks(insert('N1') + line(0, 200, 50, 200), chain(DXF_BLOCK_NESTING_LIMIT + 4));
+    // Entram os blocos até o nível permitido; a referência seguinte dá a nota; o resto do arquivo entra.
+    expect(d.graphics).toHaveLength(DXF_BLOCK_NESTING_LIMIT);
+    expect(d.graphics[0]!.name).toBe(`N${DXF_BLOCK_NESTING_LIMIT}`);
+    expect(noteKinds(d)).toEqual(['blockDepth:INSERT:1']);
+    expect(d.shape.edges).toHaveLength(1);
+    // O que cabe no limite entra todo.
+    const fits = withBlocks(insert('N1'), chain(DXF_BLOCK_NESTING_LIMIT));
+    expect(fits.graphics).toHaveLength(DXF_BLOCK_NESTING_LIMIT);
+    expect(fits.notes).toEqual([]);
+  });
+});
+
+describe('MINSERT', () => {
+  const withBlocks = (entities: string, blocks: string[]): DxfDrawing => drawingOf(dxfFile(entities, EXT, blocks));
+  const instances = (d: DxfDrawing) => d.items.flatMap((i) => (i.kind === 'instance' ? [i] : []));
+
+  it('MINSERT de bloco nomeado dá uma instância por célula', () => {
+    const d = withBlocks(insert('B', { x: 10, y: 10, columns: 3, rows: 2, columnSpacing: 30, rowSpacing: 40 }), [block('B', [0, 0], line(0, 0, 5, 0))]);
+    expect(d.graphics).toHaveLength(1);
+    const cells = instances(d).map((i) => [i.matrix.tx, i.matrix.ty]);
+    // Linha a linha; o Y do desenho sobe e o da tela desce.
+    expect(cells).toEqual([[10, 278], [40, 278], [70, 278], [10, 238], [40, 238], [70, 238]]);
+  });
+
+  it('o MINSERT girado anda pelos espaçamentos girados e a escala não os multiplica', () => {
+    const d = withBlocks(insert('B', { x: 100, y: 100, rotation: 90, scale: 2, columns: 2, rows: 1, columnSpacing: 30 }), [block('B', [0, 0], line(0, 0, 5, 0))]);
+    const [first, second] = instances(d);
+    expect(first!.matrix.tx).toBe(100);
+    // O deslocamento (30, 0) gira 90° para (0, 30) no desenho: sobe 30 na tela.
+    expect(second!.matrix.tx).toBe(100);
+    expect(second!.matrix.ty).toBe(first!.matrix.ty - 30);
+  });
+
+  it('MINSERT de bloco anônimo desenha cada célula no lugar', () => {
+    const d = withBlocks(insert('*U1', { x: 10, y: 10, columns: 2, rows: 2, columnSpacing: 50, rowSpacing: 50 }), [block('*U1', [0, 0], line(0, 0, 20, 0), 1)]);
+    expect(d.graphics).toEqual([]);
+    expect(d.shape.edges).toHaveLength(4);
+    expect(box(d.shape)).toEqual([10, 228, 80, 278]);
+  });
+});
+
+describe('bloco anônimo, cota e LEADER', () => {
+  const withBlocks = (entities: string, blocks: string[], vars = {}): DxfDrawing => drawingOf(dxfFile(entities, EXT, blocks, vars));
+  const noteKinds = (d: DxfDrawing): string[] => d.notes.map((n) => `${n.kind}:${n.type}:${n.count}`);
+
+  it('bloco anônimo é desenhado no lugar e funde com o resto, sem Graphic', () => {
+    const d = withBlocks(line(50, 0, 50, 100) + insert('*U1', { x: 0, y: 50 }), [block('*U1', [0, 0], line(0, 0, 100, 0), 1)]);
+    expect(d.graphics).toEqual([]);
+    expect(d.items).toEqual([]);
+    // As duas retas se cruzam em (50, 50): quatro pedaços no lugar de duas.
+    expect(d.shape.edges).toHaveLength(4);
+  });
+
+  it('o bloco anônimo no lugar usa o giro, a escala e o ponto base do INSERT', () => {
+    const d = withBlocks(insert('*U1', { x: 100, y: 100, rotation: 90, scale: 2 }), [block('*U1', [10, 0], line(10, 0, 20, 0), 1)]);
+    // O ponto base (10, 0) vai a (100, 100); o eixo x do bloco com escala 2 e giro de 90° sobe: de (100, 100) a (100, 120).
+    expect(box(d.shape)).toEqual([100, 168, 100, 188]);
+  });
+
+  it('DIMENSION e ARC_DIMENSION desenham o bloco delas deslocado pelo 12/22', () => {
+    const blocks = [block('*D1', [0, 0], line(0, 0, 40, 0), 1), block('*D2', [0, 0], line(0, 0, 0, 40), 1)];
+    const d = withBlocks(dimension('*D1', { offset: [10, 20] }) + dimension('*D2', { type: 'ARC_DIMENSION' }), blocks);
+    expect(d.graphics).toEqual([]);
+    expect(d.shape.edges).toHaveLength(2);
+    const points = d.shape.edges.flatMap((e) => [e.seg.a, e.seg.b]);
+    // O bloco de x: de (10, 20) a (50, 20) no desenho.
+    expect(points.some((p) => p[0] === 10 && p[1] === 268)).toBe(true);
+    expect(points.some((p) => p[0] === 50 && p[1] === 268)).toBe(true);
+    // O outro sem 12/22 fica onde está: de (0, 0) a (0, 40).
+    expect(points.some((p) => p[0] === 0 && p[1] === 288)).toBe(true);
+    expect(points.some((p) => p[0] === 0 && p[1] === 248)).toBe(true);
+  });
+
+  it('o INSERT de bloco nomeado de dentro do bloco da cota vira Graphic', () => {
+    const d = withBlocks(dimension('*D1'), [block('*D1', [0, 0], line(0, 0, 40, 0) + insert('Seta', { x: 40 }), 1), block('Seta', [0, 0], line(0, 0, 4, 2))]);
+    expect(d.graphics.map((g) => g.name)).toEqual(['Seta']);
+    expect(d.shape.edges).toHaveLength(1);
+    expect(d.items).toHaveLength(1);
+  });
+
+  it('DIMENSION de bloco que falta dá a nota', () => {
+    const d = withBlocks(dimension('*D9') + dimension('*D8', { type: 'ARC_DIMENSION' }) + line(0, 0, 10, 0), []);
+    expect(noteKinds(d)).toEqual(['insertMissing:DIMENSION:1', 'insertMissing:ARC_DIMENSION:1']);
+    expect(dxfOutputLines('c.dxf', d)).toEqual(['c.dxf: 1 DIMENSION entity referring to a missing block not imported.', 'c.dxf: 1 ARC_DIMENSION entity referring to a missing block not imported.']);
+    expect(d.shape.edges).toHaveLength(1);
+  });
+
+  it('bloco de layout e XREF ficam de fora com nota', () => {
+    const blocks = [block('*Model_Space', [0, 0], line(0, 0, 50, 0)), block('Ext', [0, 0], line(0, 0, 50, 0), 4)];
+    const d = withBlocks(insert('*Model_Space') + insert('Ext') + insert('Ext'), blocks);
+    expect(d.graphics).toEqual([]);
+    expect(d.shape.edges).toEqual([]);
+    expect(noteKinds(d)).toEqual(['insertMissing:INSERT:1', 'xref:INSERT:2']);
+    expect(dxfOutputLines('x.dxf', d)).toEqual(['x.dxf: 1 INSERT entity referring to a missing block not imported.', 'x.dxf: 2 INSERT entities of external references not imported.', 'x.dxf: Nothing to draw.']);
+  });
+
+  it('LEADER desenha o caminho e a seta cheia pelo DIMSTYLE', () => {
+    const vars = { dimStyles: [dimstyle('Meu', { arrowSize: 10, scale: 2 })] };
+    const d = withBlocks(leader([[100, 100], [200, 100], [200, 150]], { dimstyle: 'Meu' }), [], vars);
+    // O caminho: 2 retas; a seta: um triângulo cheio de 20 (10 · 2) de comprimento.
+    const strokes = d.shape.edges.filter((e) => e.stroke !== null);
+    expect(strokes).toHaveLength(2);
+    expect(strokes.every((e) => e.stroke!.color === '#000000')).toBe(true);
+    expect(d.shape.edges.length).toBeGreaterThanOrEqual(5);
+    // A ponta fica no primeiro vértice (100, 188); o caminho sai da base da seta, a 20 dela.
+    const points = d.shape.edges.flatMap((e) => [e.seg.a, e.seg.b]);
+    expect(points.some((p) => p[0] === 100 && p[1] === 188)).toBe(true);
+    expect(strokes.some((e) => [e.seg.a, e.seg.b].some((p) => p[0] === 120 && p[1] === 188))).toBe(true);
+    // O preenchimento é da cor do LEADER.
+    expect(d.shape.edges.some((e) => e.left?.color === '#000000' || e.right?.color === '#000000')).toBe(true);
+  });
+
+  it('o LEADER sem estilo usa o tamanho e a escala do cabeçalho, e sem eles 2,5 por 1', () => {
+    const start = (vars: object): number => {
+      const d = withBlocks(leader([[100, 100], [200, 100]]), [], vars);
+      const strokes = d.shape.edges.filter((e) => e.stroke !== null);
+      return Math.min(...strokes.flatMap((e) => [e.seg.a[0], e.seg.b[0]]));
+    };
+    // O caminho começa na base da seta: a ponta em 100 mais o tamanho.
+    expect(start({})).toBe(102.5);
+    expect(start({ dimasz: 5, dimscale: 2 })).toBe(110);
+    // Escala 0 vale 1.
+    expect(start({ dimasz: 5, dimscale: 0 })).toBe(105);
+    // O estilo que existe manda sobre o cabeçalho.
+    expect(start({ dimasz: 5, dimStyles: [dimstyle('Standard', { arrowSize: 8 })] })).toBe(108);
+  });
+
+  it('o LEADER sem seta é só o caminho e o de spline é uma curva', () => {
+    const plain = withBlocks(leader([[100, 100], [200, 100], [200, 150]], { arrow: false }), []);
+    expect(plain.shape.edges.every((e) => e.stroke !== null)).toBe(true);
+    expect(plain.shape.edges).toHaveLength(2);
+    const curved = withBlocks(leader([[50, 50], [100, 100], [150, 60], [200, 120]], { arrow: false, spline: true }), []);
+    expect(curved.shape.edges.length).toBeGreaterThan(3);
+    expect(curved.shape.edges.some((e) => !e.seg.line)).toBe(true);
+  });
+
+  it('o LEADER de dentro de um bloco vai no Graphic dele', () => {
+    const d = withBlocks(insert('B', { x: 10, y: 10 }), [block('B', [0, 0], leader([[0, 0], [50, 0]], { arrow: true }))]);
+    expect(d.graphics).toHaveLength(1);
+    expect(d.graphics[0]!.shape.edges.some((e) => e.stroke === null)).toBe(true);
+  });
+});
+
+describe('ATTRIB', () => {
+  const withBlocks = (entities: string, blocks: string[]): DxfDrawing => drawingOf(dxfFile(entities, EXT, blocks));
+  const noteKinds = (d: DxfDrawing): string[] => d.notes.map((n) => `${n.kind}:${n.type}:${n.count}`);
+  const characters = (d: DxfDrawing, index: number): string => d.texts[index]!.runs.map((r) => r.characters).join('');
+
+  it('ATTRIB visível vira texto logo depois da instância, invisível não entra', () => {
+    const attribs = [attrib('visivel', 10, 20, 5, { tag: 'A' }), attrib('oculto', 10, 40, 5, { tag: 'B', flags: 1 })];
+    const d = withBlocks(insert('B', { x: 0, y: 0, attribs }) + text('depois', 5, 5, 3), [block('B', [0, 0], line(0, 0, 10, 0))]);
+    expect(d.items.map((i) => i.kind)).toEqual(['instance', 'text', 'text']);
+    expect(d.texts).toHaveLength(2);
+    expect(characters(d, 0)).toBe('visivel');
+    expect(characters(d, 1)).toBe('depois');
+    // A âncora já é a do desenho: (10, 20) → (10, 268).
+    expect(d.texts[0]!.anchor).toEqual([10, 268]);
+    expect(d.notes).toEqual([]);
+  });
+
+  it('o INSERT sem bloco que desenhe ainda mostra os ATTRIB', () => {
+    const d = withBlocks(insert('B', { attribs: [attrib('so texto', 10, 20, 5)] }), [block('B', [0, 0], '')]);
+    expect(d.graphics).toEqual([]);
+    expect(d.items.map((i) => i.kind)).toEqual(['text']);
+  });
+
+  it('ATTRIB usa o 74 como alinhamento vertical', () => {
+    const d = withBlocks(insert('B', { attribs: [attrib('a', 10, 20, 5, { valign: 3 }), attrib('b', 10, 30, 5, { valign: 1 }), attrib('c', 10, 40, 5)] }), [block('B', [0, 0], line(0, 0, 10, 0))]);
+    expect(d.texts.map((t) => t.valign)).toEqual(['top', 'bottom', 'baseline']);
+  });
+
+  it('ATTRIB de várias linhas entra numa linha com nota', () => {
+    const d = withBlocks(insert('B', { attribs: [attrib('linha', 10, 20, 5, { multiline: true })] }), [block('B', [0, 0], line(0, 0, 10, 0))]);
+    expect(d.texts).toHaveLength(1);
+    expect(noteKinds(d)).toEqual(['attribMultiline:ATTRIB:1']);
+    expect(dxfOutputLines('a.dxf', d)).toEqual(['a.dxf: 1 ATTRIB entity with several lines imported as one line.']);
+  });
+
+  it('ATTRIB de INSERT dentro de bloco fica no Graphic', () => {
+    const inner = insert('Folha', { x: 5, y: 5, attribs: [attrib('rotulo', 8, 9, 2)] });
+    const d = withBlocks(insert('Fora', { x: 50, y: 50 }), [block('Fora', [0, 0], inner), block('Folha', [0, 0], line(0, 0, 4, 0))]);
+    expect(d.texts).toEqual([]);
+    const fora = d.graphics.find((g) => g.name === 'Fora')!;
+    expect(fora.texts).toHaveLength(1);
+    expect(fora.items.map((i) => i.kind)).toEqual(['instance', 'text']);
+    expect(fora.texts[0]!.anchor).toEqual([8, -9]);
+  });
+
+  it('o ATTRIB de cada célula do MINSERT anda com a célula', () => {
+    const d = withBlocks(insert('B', { x: 0, y: 0, columns: 2, columnSpacing: 50, attribs: [attrib('t', 10, 10, 5)] }), [block('B', [0, 0], line(0, 0, 10, 0))]);
+    expect(d.items.map((i) => i.kind)).toEqual(['instance', 'text', 'instance', 'text']);
+    expect(d.texts.map((t) => t.anchor)).toEqual([[10, 278], [60, 278]]);
+  });
+
+  it('o ATTDEF do bloco não desenha e o solto no arquivo continua não lido', () => {
+    const d = withBlocks(insert('B') + attdef('molde', 0, 0, 2), [block('B', [0, 0], line(0, 0, 10, 0) + attdef('molde', 0, 0, 2))]);
+    expect(d.texts).toEqual([]);
+    expect(noteKinds(d)).toEqual(['unread:ATTDEF:1']);
+  });
+});
+
+describe('BYBLOCK', () => {
+  const withBlocks = (entities: string, blocks: string[]): DxfDrawing => drawingOf(dxfFile(entities, EXT, blocks));
+  const strokeColors = (g: { shape: Shape }): string[] => g.shape.edges.map((e) => e.stroke!.color);
+  const byBlock = (e: string): string => withPaint(e, { color: 0 });
+  const instances = (d: DxfDrawing) => d.items.flatMap((i) => (i.kind === 'instance' ? [i] : []));
+
+  it('bloco com BYBLOCK inserido em duas cores dá dois Graphics', () => {
+    const d = withBlocks(insert('B', { color: 1 }) + insert('B', { x: 10, color: 5 }) + insert('B', { x: 20, color: 1 }), [block('B', [0, 0], byBlock(line(0, 0, 10, 0)))]);
+    expect(d.graphics.map((g) => g.name)).toEqual(['B', 'B']);
+    expect(d.graphics.map((g) => strokeColors(g)[0])).toEqual(['#ff0000', '#0000ff']);
+    // O terceiro INSERT reusa o Graphic do primeiro.
+    expect(instances(d).map((i) => i.graphic)).toEqual([0, 1, 0]);
+  });
+
+  it('o INSERT sem cor passa o preto ao BYBLOCK de dentro', () => {
+    const d = withBlocks(insert('B'), [block('B', [0, 0], byBlock(line(0, 0, 10, 0)))]);
+    expect(strokeColors(d.graphics[0]!)).toEqual(['#000000']);
+  });
+
+  it('bloco sem BYBLOCK dá um Graphic qualquer que seja a cor do INSERT', () => {
+    const d = withBlocks(insert('B', { color: 1 }) + insert('B', { x: 10, color: 5 }), [block('B', [0, 0], withPaint(line(0, 0, 10, 0), { color: 3 }))]);
+    expect(d.graphics).toHaveLength(1);
+    expect(strokeColors(d.graphics[0]!)).toEqual(['#00ff00']);
+    expect(instances(d)).toHaveLength(2);
+  });
+
+  it('BYBLOCK passa por INSERT BYBLOCK de dentro', () => {
+    const d = withBlocks(insert('Fora', { color: 1 }) + insert('Fora', { x: 10, color: 5 }), [block('Fora', [0, 0], byBlock(insert('Dentro'))), block('Dentro', [0, 0], byBlock(line(0, 0, 10, 0)))]);
+    expect(d.graphics.map((g) => g.name)).toEqual(['Dentro', 'Fora', 'Dentro', 'Fora']);
+    expect([d.graphics[0], d.graphics[2]].map((g) => strokeColors(g!)[0])).toEqual(['#ff0000', '#0000ff']);
+    // O INSERT de cor própria de dentro corta a passagem: o de dentro vê a cor dele.
+    const own = withBlocks(insert('Fora', { color: 1 }) + insert('Fora', { x: 10, color: 5 }), [block('Fora', [0, 0], withPaint(insert('Dentro'), { color: 3 })), block('Dentro', [0, 0], byBlock(line(0, 0, 10, 0)))]);
+    expect(own.graphics.map((g) => g.name)).toEqual(['Dentro', 'Fora']);
+    expect(strokeColors(own.graphics[0]!)).toEqual(['#00ff00']);
+  });
+
+  it('preenchimento e texto BYBLOCK também tomam a cor do INSERT', () => {
+    const square = byBlock(hatch([{ polyline: [[0, 0], [10, 0], [10, 10], [0, 10]] }]));
+    const label = byBlock(text('x', 0, 0, 5));
+    const d = withBlocks(insert('B', { color: 1 }) + insert('B', { x: 30, color: 5 }), [block('B', [0, 0], square + label)]);
+    expect(d.graphics).toHaveLength(2);
+    const fillOf = (g: { shape: Shape }): string | undefined => g.shape.edges.map((e) => e.left?.color ?? e.right?.color).find((c) => c !== undefined);
+    expect(d.graphics.map(fillOf)).toEqual(['#ff0000', '#0000ff']);
+    expect(d.graphics.map((g) => g.texts[0]!.runs[0]!.color)).toEqual(['#ff0000', '#0000ff']);
+  });
+
+  it('a transparência BYBLOCK toma o alfa do INSERT', () => {
+    const half = { color: 1, transparency: 0x02000080 };
+    const d = withBlocks(withPaint(insert('B'), half), [block('B', [0, 0], withPaint(line(0, 0, 10, 0), { color: 1, transparency: 0x01000000 }))]);
+    expect(strokeColors(d.graphics[0]!)).toEqual(['#ff000080']);
+  });
+
+  it('o MTEXT com \\C0; dentro do bloco toma a cor do INSERT, e no arquivo guarda a da entidade', () => {
+    const d = withBlocks(insert('B', { color: 1 }) + insert('B', { x: 30, color: 5 }), [block('B', [0, 0], mtext('\\C0;oi', 0, 0, 5, { color: 3 }))]);
+    expect(d.graphics.map((g) => g.texts[0]!.runs[0]!.color)).toEqual(['#ff0000', '#0000ff']);
+    const top = drawingOf(dxfFile(mtext('\\C0;oi', 0, 0, 5, { color: 3 }), EXT));
+    expect(top.texts[0]!.runs[0]!.color).toBe('#00ff00');
+  });
+
+  it('o BYBLOCK da cota toma a cor da cota', () => {
+    const d = withBlocks(withPaint(dimension('*D1'), { color: 5 }), [block('*D1', [0, 0], byBlock(line(0, 0, 40, 0)), 1)]);
+    expect(d.shape.edges.map((e) => e.stroke!.color)).toEqual(['#0000ff']);
+  });
+
+  it('no arquivo o BYBLOCK é preto e opaco', () => {
+    const d = drawingOf(dxfFile(byBlock(line(0, 0, 10, 0)) + withPaint(line(0, 5, 10, 5), { color: 1, transparency: 0x01000000 }), EXT));
+    expect(d.shape.edges.map((e) => e.stroke!.color).sort()).toEqual(['#000000', '#ff0000']);
+  });
+});
+
+describe('os limites da conversão com blocos', () => {
+  const withBlocks = (entities: string, blocks: string[]): DxfDrawing => drawingOf(dxfFile(entities, EXT, blocks));
+  const noteKinds = (d: DxfDrawing): string[] => d.notes.map((n) => `${n.kind}:${n.type}:${n.count}`);
+  const instances = (d: DxfDrawing) => d.items.flatMap((i) => (i.kind === 'instance' ? [i] : []));
+
+  it('o MINSERT enorme de bloco nomeado para no peso expandido, com a nota, e o que vem antes fica', () => {
+    const d = withBlocks(line(0, 0, 10, 0) + insert('B', { columns: 400, rows: 400, columnSpacing: 0.5, rowSpacing: 0.5 }), [block('B', [0, 0], line(0, 0, 1, 0))]);
+    expect(d.shape.edges).toHaveLength(1);
+    expect(instances(d).length).toBeLessThanOrEqual(DXF_EXPANDED_LIMIT);
+    expect(noteKinds(d)).toContain('blockLimit:INSERT:1');
+  });
+
+  it('o peso do Graphic acompanha as arestas da forma: 5 arestas pesam 1, 25 pesam 5, e o peso soma pelas instâncias de dentro', () => {
+    const lines = (n: number): string => Array.from({ length: n }, (_, i) => line(0, i * 2, 1, i * 2)).join('');
+    const grid = { columns: 300, rows: 300, columnSpacing: 3, rowSpacing: 60 };
+    const light = withBlocks(insert('B', grid), [block('B', [0, 0], lines(5))]);
+    expect(light.graphics[0]!.shape.edges).toHaveLength(5);
+    expect(instances(light)).toHaveLength(90_000);
+    expect(noteKinds(light)).toEqual([]);
+    const heavy = withBlocks(insert('B', grid), [block('B', [0, 0], lines(25))]);
+    expect(heavy.graphics[0]!.shape.edges).toHaveLength(25);
+    expect(instances(heavy)).toHaveLength(DXF_EXPANDED_LIMIT / 5);
+    expect(noteKinds(heavy)).toEqual(['blockLimit:INSERT:1']);
+    // Três instâncias do bloco de peso 5 pesam 15, e as três de dentro do Graphic também são postas (uma vez): cabem (100 000 − 15) / 15 do bloco que as contém.
+    const nested = withBlocks(insert('Fora', { columns: 100, rows: 100, columnSpacing: 100, rowSpacing: 100 }), [
+      block('H', [0, 0], lines(25)),
+      block('Fora', [0, 0], insert('H') + insert('H', { x: 30 }) + insert('H', { x: 60 })),
+    ]);
+    expect(instances(nested)).toHaveLength(Math.floor((DXF_EXPANDED_LIMIT - 15) / 15));
+    expect(noteKinds(nested)).toEqual(['blockLimit:INSERT:1']);
+  });
+
+  it('o bloco que estoura o peso é descartado inteiro e a referência dá a nota', () => {
+    // Cada nível tem 10 instâncias do anterior: o peso explode com a profundidade.
+    const blocks: string[] = [block('L0', [0, 0], line(0, 0, 1, 0))];
+    for (let i = 1; i <= 8; i++) blocks.push(block(`L${i}`, [0, 0], Array.from({ length: 10 }, (_, k) => insert(`L${i - 1}`, { x: k })).join('')));
+    const start = performance.now();
+    const d = withBlocks(insert('L8') + line(0, 100, 50, 100), blocks);
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(d.notes.some((n) => n.kind === 'blockLimit' && n.type === 'INSERT')).toBe(true);
+    expect(d.shape.edges).toHaveLength(1);
+    // Os Graphics que couberam ficam; o que passou do peso não.
+    expect(d.graphics.length).toBeGreaterThan(0);
+    expect(d.graphics.every((g) => g.name !== 'L8')).toBe(true);
   });
 });

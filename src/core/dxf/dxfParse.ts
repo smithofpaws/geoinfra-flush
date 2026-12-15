@@ -1,12 +1,13 @@
-// A leitura do texto de um DXF: pares (código de grupo, valor) em uma passada, as extensões do cabeçalho, a versão e a página de código, os nomes dos blocos e as entidades que desenham
-// (LINE, ARC, CIRCLE, POLYLINE com VERTEX, TEXT e, além do original, MTEXT, LWPOLYLINE, ELLIPSE, SPLINE, HATCH sólido e SOLID, com a cor verdadeira e a transparência), mais os estilos de texto
-// (a tabela STYLE), o `$TEXTSIZE` e a página de código. Não há geometria aqui, só o que o arquivo diz. Como o original, o código ou o valor malformado só param a leitura (entra o que veio completo antes) e um INSERT de bloco definido corta o resto das entidades.
-// O que não é lido (outros tipos, HATCH de padrão ou de gradiente, bloco) vira nota, para o Output. Puro: nunca lança e não muta nada.
+// A leitura do texto de um DXF: pares (código de grupo, valor) em uma passada, as extensões do cabeçalho, a versão e a página de código, o conteúdo dos blocos e as entidades que desenham
+// (LINE, ARC, CIRCLE, POLYLINE com VERTEX, TEXT, INSERT com os ATTRIB e, além do original, MTEXT, LWPOLYLINE, ELLIPSE, SPLINE, HATCH sólido, SOLID, DIMENSION e LEADER, com a cor verdadeira e a
+// transparência), mais os estilos de texto (a tabela STYLE), os de cota (a DIMSTYLE), o `$TEXTSIZE` e a página de código. Não há geometria aqui, só o que o arquivo diz. Como o original, o código
+// ou o valor malformado só param a leitura (entra o que veio completo antes); ao contrário dele, o INSERT não corta a leitura e os blocos têm o conteúdo lido, uma vez por definição.
+// O que não é lido (outros tipos, HATCH de padrão ou de gradiente) vira nota, para o Output. Puro: nunca lança e não muta nada.
 import type { Point } from '../geometry';
 
-/** Entidades desenháveis lidas (LINE, ARC, CIRCLE, POLYLINE, TEXT e as de curva e preenchimento); acima disso o arquivo é recusado (`entities`). */
+/** Entidades desenháveis lidas (LINE, ARC, CIRCLE, POLYLINE, TEXT e as de curva e preenchimento); acima disso o arquivo é recusado (`entities`). O conteúdo dos blocos conta uma vez por definição. */
 export const DXF_ENTITY_LIMIT = 20_000;
-/** VERTEX, vértices de LWPOLYLINE e de contorno de HATCH, arestas de HATCH, pontos de controle e de ajuste de SPLINE, somados; acima disso o arquivo é recusado (`segments`). */
+/** VERTEX, vértices de LWPOLYLINE e de contorno de HATCH, arestas de HATCH, pontos de controle e de ajuste de SPLINE, vértices de LEADER, somados; acima disso o arquivo é recusado (`segments`). */
 export const DXF_SEGMENT_LIMIT = 10_000;
 /** Letras de TEXT e MTEXT somadas (o valor cru de cada um); acima disso o arquivo é recusado (`characters`). */
 export const DXF_TEXT_CHARACTER_LIMIT = 100_000;
@@ -80,6 +81,73 @@ export interface DxfTextStyle {
   readonly vertical: boolean;
 }
 
+/** O que o TEXT e o ATTRIB têm em comum (o formato é o mesmo; no ATTRIB a vertical vem do `74`). */
+interface DxfTextFields extends DxfPaintCodes {
+  /** O valor cru do `1` (a decodificação é da conversão). */
+  readonly text: string;
+  /** O `7` (o nome do estilo como veio; '' sem ele). */
+  readonly style: string;
+  readonly height: number;
+  readonly insert: Point;
+  /** O `11`/`21`; null sem nenhum dos dois. */
+  readonly align: Point | null;
+  readonly halign: number;
+  readonly valign: number;
+  readonly rotation: number;
+  readonly widthFactor: number;
+  /** O `51`, em graus. */
+  readonly oblique: number;
+  /** O `71`: bit 2 espelha em x, bit 4 em y. */
+  readonly flags: number;
+  readonly normal?: DxfNormal;
+}
+/** Um ATTRIB depois do INSERT: as coordenadas já são as do desenho (o programa que gravou já as transformou). `invisible` = o `70` bit 1; `multiline` = veio com o `101` (objeto embutido), e o que vem depois dele não vale. */
+export interface DxfAttrib extends DxfTextFields {
+  readonly invisible: boolean;
+  readonly multiline: boolean;
+}
+
+/** O INSERT (e o MINSERT) com os ATTRIB que vêm depois dele. */
+export type InsertEntity = {
+  readonly kind: 'insert';
+  /** O `2`, como veio. */
+  readonly block: string;
+  /** O `10`/`20`, no OCS. */
+  readonly insert: Point;
+  /** Os `41` e `42` (1 sem eles); o `43` não vale. */
+  readonly scale: readonly [number, number];
+  /** O `50`, em graus. */
+  readonly rotation: number;
+  readonly normal?: DxfNormal;
+  /** MINSERT: os `70` (colunas) e `71` (linhas), inteiros de 1 em diante, e os `44` e `45` (espaços entre colunas e entre linhas). Sem eles, 1 × 1. */
+  readonly columns: number;
+  readonly rows: number;
+  readonly columnSpacing: number;
+  readonly rowSpacing: number;
+  readonly attribs: readonly DxfAttrib[]
+} & DxfPaintCodes;
+/** A cota: o bloco anônimo dela com o desenho pronto. */
+export type DimensionEntity = {
+  readonly kind: 'dimension';
+  readonly type: 'DIMENSION' | 'ARC_DIMENSION' | 'LARGE_RADIAL_DIMENSION';
+  /** O `2`: o bloco anônimo com o desenho pronto. */
+  readonly block: string;
+  /** O `12`/`22` (0, 0 sem eles): o deslocamento do bloco. */
+  readonly offset: Point
+} & DxfPaintCodes;
+/** O LEADER: o caminho, com ou sem seta. */
+export type LeaderEntity = {
+  readonly kind: 'leader';
+  readonly vertices: readonly Point[];
+  /** O `72` = 1: o caminho é uma spline por ajuste. */
+  readonly spline: boolean;
+  /** O `71` = 1: tem seta. */
+  readonly arrow: boolean;
+  /** O `3`, o estilo de cota (o nome como veio). */
+  readonly dimstyle: string;
+  readonly normal?: DxfNormal
+} & DxfPaintCodes;
+
 /** Coordenadas do desenho (Y para cima); ângulos de ARC em graus, como o arquivo; os de ELLIPSE em radianos (o parâmetro). */
 export type DxfEntity =
   | ({ readonly kind: 'line'; readonly a: Point; readonly b: Point } & DxfPaintCodes)
@@ -91,26 +159,10 @@ export type DxfEntity =
   | ({ readonly kind: 'spline'; readonly spline: DxfSplineData } & DxfPaintCodes)
   | ({ readonly kind: 'hatch'; readonly style: 0 | 1 | 2; readonly elevation: number; readonly normal?: DxfNormal; readonly loops: readonly DxfHatchLoop[] } & DxfPaintCodes)
   | ({ readonly kind: 'solid'; readonly corners: readonly [Point, Point, Point, Point]; readonly elevation: number; readonly normal?: DxfNormal } & DxfPaintCodes)
-  | ({
-      readonly kind: 'text';
-      /** O valor cru do `1` (a decodificação é da conversão). */
-      readonly text: string;
-      /** O `7` (o nome do estilo como veio; '' sem ele). */
-      readonly style: string;
-      readonly height: number;
-      readonly insert: Point;
-      /** O `11`/`21`; null sem nenhum dos dois. */
-      readonly align: Point | null;
-      readonly halign: number;
-      readonly valign: number;
-      readonly rotation: number;
-      readonly widthFactor: number;
-      /** O `51`, em graus. */
-      readonly oblique: number;
-      /** O `71`: bit 2 espelha em x, bit 4 em y. */
-      readonly flags: number;
-      readonly normal?: DxfNormal;
-    } & DxfPaintCodes)
+  | ({ readonly kind: 'text' } & DxfTextFields)
+  | InsertEntity
+  | DimensionEntity
+  | LeaderEntity
   | ({
       readonly kind: 'mtext';
       /** Os `3` na ordem e o `1` por último, crus. */
@@ -138,16 +190,51 @@ export type DxfEntity =
     } & DxfPaintCodes);
 /**
  * O que a leitura ou a conversão não desenhou, somado por tipo, na ordem da primeira aparição. `unread`: o tipo (maiúsculas, [A-Z0-9_*$], até 32 letras, senão "?"; além de
- * DXF_NOTE_TYPE_LIMIT tipos, "other"). Nos outros o tipo é o da entidade (HATCH, SPLINE, POLYLINE, INSERT...). `insert`: `stopped` = a leitura parou num deles.
+ * DXF_NOTE_TYPE_LIMIT tipos, "other"). Nos outros o tipo é o da entidade (HATCH, SPLINE, POLYLINE, INSERT, DIMENSION...).
  */
 export type DxfNote =
   | { readonly kind: 'unread'; readonly type: string; readonly count: number }
-  | { readonly kind: 'insert'; readonly type: string; readonly count: number; readonly stopped: boolean }
   | {
-      readonly kind: 'hatchPattern' | 'hatchGradient' | 'hatchBoundary' | 'invalid' | 'degree' | 'mesh' | 'insertMissing' | 'fillBudget' | 'missingFont' | 'textCode' | 'textVertical' | 'textColumns' | 'text3d' | 'textBackground' | 'textField' | 'textRange';
+      readonly kind:
+        | 'hatchPattern'
+        | 'hatchGradient'
+        | 'hatchBoundary'
+        | 'invalid'
+        | 'degree'
+        | 'mesh'
+        | 'insertMissing'
+        | 'insertScale'
+        | 'insertRange'
+        | 'blockCycle'
+        | 'blockDepth'
+        | 'blockLimit'
+        | 'xref'
+        | 'attribMultiline'
+        | 'fillBudget'
+        | 'missingFont'
+        | 'textCode'
+        | 'textVertical'
+        | 'textColumns'
+        | 'text3d'
+        | 'textBackground'
+        | 'textField'
+        | 'textRange';
       readonly type: string;
       readonly count: number;
     };
+/** Um `BLOCK`: o ponto base (`10`/`20`), as entidades dele e as notas da leitura delas (as dos tipos não lidos…), que só valem quando o bloco é alcançado. `xref`: `70` bit 4 ou 8, sem conteúdo. */
+export interface DxfBlock {
+  readonly name: string;
+  readonly base: Point;
+  readonly xref: boolean;
+  readonly entities: readonly DxfEntity[];
+  readonly notes: readonly DxfNote[];
+}
+/** O que o LEADER usa de um estilo de cota: o tamanho da seta (`41`) e a escala geral (`40`). */
+export interface DxfDimStyle {
+  readonly arrowSize: number;
+  readonly scale: number;
+}
 export interface DxfParsed {
   /** null = ausentes, não finitas, mínimo acima do máximo em algum eixo, ou tamanho zero nos dois eixos. */
   readonly extents: DxfExtents | null;
@@ -159,6 +246,12 @@ export interface DxfParsed {
   readonly textSize: number | null;
   /** O rótulo do TextDecoder do `%%nnn`: o de `dxfHeaderEncoding`, com `utf-8` trocado por `windows-1252`. */
   readonly codepage: string;
+  /** Os blocos pelo nome em maiúsculas; o de nome repetido: o último vence. Os de layout (`*MODEL_SPACE`, `*PAPER_SPACE`…) não entram. */
+  readonly blocks: ReadonlyMap<string, DxfBlock>;
+  /** Os estilos de cota pelo nome em maiúsculas (`DIMSTYLE`, só o `40` e o `41`); o de nome repetido: o último vence. */
+  readonly dimStyles: ReadonlyMap<string, DxfDimStyle>;
+  /** `$DIMASZ` e `$DIMSCALE` do cabeçalho, senão 2,5 e 1: o estilo de cota que falta. */
+  readonly dimDefaults: DxfDimStyle;
 }
 export type DxfFailure =
   | { readonly kind: 'notDxf' }
@@ -228,6 +321,11 @@ class PairReader {
     return this.held;
   }
 
+  /** Devolve à fila o par que acabou de sair de `next` (nada está na fila). */
+  unread(pair: Pair): void {
+    if (!this.done) this.held = pair;
+  }
+
   /** A leitura acaba aqui (valor malformado): nada mais sai dela. */
   stop(): void {
     this.done = true;
@@ -244,6 +342,9 @@ function numberOf(value: string): number | null {
 }
 
 const upper = (value: string): string => value.trim().toUpperCase();
+
+/** O bloco de layout (o espaço do modelo e os do papel, `*` ou `$` na frente): não é bloco de desenho. */
+export const isLayoutBlock = (name: string): boolean => /^[*$](?:MODEL|PAPER)_SPACE\d*$/i.test(name.trim());
 
 /** A primeira versão do formato em UTF-8 (a de 2007); antes dela o texto é da página de código do cabeçalho. */
 const UTF8_FROM_VERSION = 1021;
@@ -308,7 +409,6 @@ interface Fields {
   r: number;
   scaleX: number;
   scaleY: number;
-  scaleZ: number;
   widthFactor: number;
   start: number;
   end: number;
@@ -334,7 +434,6 @@ const blankFields = (): Fields => ({
   r: 0,
   scaleX: 1,
   scaleY: 1,
-  scaleZ: 1,
   widthFactor: 1,
   start: 0,
   end: 0,
@@ -384,36 +483,38 @@ const splineData = (s: SplineParts, closed: boolean, periodic: boolean, rational
 
 /**
  * O texto de um DXF em entidades. O primeiro par (fora os `999`) tem de ser `0`/`SECTION`; senão `notDxf` (arquivo binário, vazio, lixo, texto qualquer ou entidades sem seção). Depois,
- * HEADER dá as extensões, BLOCKS os nomes dos blocos e ENTITIES as entidades; as outras seções são puladas. `0 EOF` ou o fim do texto encerram. Ver o cabeçalho do arquivo.
+ * HEADER dá as extensões, BLOCKS os blocos com o conteúdo, TABLES os estilos de texto e de cota e ENTITIES as entidades; as outras seções são puladas. `0 EOF` ou o fim do texto encerram. Ver o cabeçalho do arquivo.
  */
 export function parseDxf(text: string): DxfParse {
   const reader = new PairReader(text);
   const first = reader.next();
   if (!first || first.code !== 0 || upper(first.value) !== 'SECTION') return { ok: false, failure: { kind: 'notDxf' } };
 
-  const blocks = new Set<string>();
+  const blocks = new Map<string, DxfBlock>();
   const styles = new Map<string, DxfTextStyle>();
+  const dimStyles = new Map<string, DxfDimStyle>();
   const entities: DxfEntity[] = [];
   const header: Record<'min' | 'max', { x: number; y: number }> = { min: { x: NaN, y: NaN }, max: { x: NaN, y: NaN } };
-  const notes = new Map<string, DxfNote>();
+  /** As notas da leitura do que está sendo lido: as do ENTITIES e do resto do arquivo, ou as de um bloco (trocadas enquanto o bloco é lido). */
+  let notes = new Map<string, DxfNote>();
+  /** Para onde `add` põe as entidades: o ENTITIES ou o bloco em leitura. */
+  let target: DxfEntity[] = entities;
   const unreadTypes = new Set<string>();
   let drawable = 0;
   let points = 0;
   let characters = 0;
   let textSize: number | null = null;
+  let dimAsz: number | null = null;
+  let dimScale: number | null = null;
   let version = 0;
   let codepageName = '';
   let eof = false;
   let failure: DxfFailure | null = null;
 
-  const note = (kind: Exclude<DxfNote['kind'], 'insert'>, type: string): void => {
+  const note = (kind: DxfNote['kind'], type: string): void => {
     const key = `${kind}|${type}`;
     const old = notes.get(key);
-    notes.set(key, old ? { ...old, count: old.count + 1 } : { kind, type, count: 1 });
-  };
-  const noteInsert = (stopped: boolean): void => {
-    const old = notes.get('insert|INSERT');
-    notes.set('insert|INSERT', { kind: 'insert', type: 'INSERT', count: (old?.count ?? 0) + 1, stopped: stopped || (old?.kind === 'insert' && old.stopped) });
+    notes.set(key, old ? { ...old, count: old.count + 1 } : ({ kind, type, count: 1 } as DxfNote));
   };
   const noteUnread = (name: string): void => {
     let type = upper(name);
@@ -443,9 +544,14 @@ export function parseDxf(text: string): DxfParse {
     set(n);
     return true;
   };
+  /** Reserva um lugar entre as entidades lidas (o ATTRIB também conta); false = passou do limite e a recusa `entities` já está marcada. */
+  const reserve = (): boolean => {
+    if (++drawable <= DXF_ENTITY_LIMIT) return true;
+    failure ??= { kind: 'entities' };
+    return false;
+  };
   const add = (entity: DxfEntity): void => {
-    if (++drawable > DXF_ENTITY_LIMIT) failure ??= { kind: 'entities' };
-    else entities.push(entity);
+    if (reserve()) target.push(entity);
   };
   /** Conta um ponto (vértice, aresta, controle, ajuste); passou do limite, a leitura acaba na hora com a recusa. */
   const count = (): boolean => {
@@ -898,13 +1004,20 @@ export function parseDxf(text: string): DxfParse {
     return false;
   };
 
-  const textEntity = (): void => {
+  /**
+   * Os campos de um TEXT ou de um ATTRIB (o mesmo formato). No ATTRIB a vertical é o `74` (o `73` é o comprimento do campo), o `70` bit 1 é invisível e o `101` (objeto embutido, o ATTRIB de várias
+   * linhas) abre códigos que são de outra entidade: o que vem depois dele não vale. null = valor malformado ou além do limite de letras (a recusa já está marcada).
+   */
+  const textFields = (attrib: boolean): DxfAttrib | null => {
     const f = blankFields();
     let style = '';
     let valign = 0;
     let oblique = 0;
     let alignSeen = false;
+    let invisible = false;
+    let multiline = false;
     const ok = body((q) => {
+      if (multiline) return true;
       switch (q.code) {
         case 1:
           f.text = q.value;
@@ -916,12 +1029,19 @@ export function parseDxf(text: string): DxfParse {
           return num(q, (n) => (f.widthFactor = n));
         case 51:
           return num(q, (n) => (oblique = n));
+        case 70:
+          return attrib ? num(q, (n) => (invisible = (Math.trunc(n) & 1) !== 0)) : true;
         case 71:
           return num(q, (n) => (f.flags = Math.trunc(n)));
         case 72:
           return num(q, (n) => (f.halign = n));
         case 73:
-          return num(q, (n) => (valign = n));
+          return attrib ? true : num(q, (n) => (valign = n));
+        case 74:
+          return attrib ? num(q, (n) => (valign = n)) : true;
+        case 101:
+          if (attrib) multiline = true;
+          return true;
         case 11:
         case 21:
           alignSeen = true;
@@ -930,9 +1050,8 @@ export function parseDxf(text: string): DxfParse {
           return normalCode(f, q) ?? common(f, q);
       }
     });
-    if (!ok || !countCharacters(f.text.length)) return;
-    add({
-      kind: 'text',
+    if (!ok || !countCharacters(f.text.length)) return null;
+    return {
       ...paintOf(f),
       text: f.text,
       style,
@@ -946,7 +1065,17 @@ export function parseDxf(text: string): DxfParse {
       oblique,
       flags: f.flags,
       ...normalOf(f),
-    });
+      invisible,
+      multiline,
+    };
+  };
+
+  const textEntity = (): void => {
+    const fields = textFields(false);
+    if (!fields) return;
+    // O TEXT não tem as marcas do ATTRIB.
+    const { invisible: _invisible, multiline: _multiline, ...text } = fields;
+    add({ kind: 'text', ...text });
   };
 
   const mtextEntity = (): void => {
@@ -1083,8 +1212,16 @@ export function parseDxf(text: string): DxfParse {
     });
   };
 
-  const insert = (): boolean => {
+  /** O inteiro de 1 em diante de um valor (truncado); o que é menor que 1 vale 1. */
+  const countOf = (n: number): number => Math.max(1, Math.trunc(n));
+
+  /** O INSERT (e o MINSERT, que é o mesmo com `70`, `71`, `44` e `45`) com os ATTRIB que vêm depois dele e o SEQEND que os fecha. */
+  const insertEntity = (): void => {
     const f = blankFields();
+    let columns = 1;
+    let rows = 1;
+    let columnSpacing = 0;
+    let rowSpacing = 0;
     const ok = body((p) => {
       switch (p.code) {
         case 2:
@@ -1098,41 +1235,107 @@ export function parseDxf(text: string): DxfParse {
           return num(p, (n) => (f.scaleX = n));
         case 42:
           return num(p, (n) => (f.scaleY = n));
-        case 43:
-          return num(p, (n) => (f.scaleZ = n));
         case 50:
           return num(p, (n) => (f.start = n));
+        case 70:
+          return num(p, (n) => (columns = countOf(n)));
+        case 71:
+          return num(p, (n) => (rows = countOf(n)));
+        case 44:
+          return num(p, (n) => (columnSpacing = n));
+        case 45:
+          return num(p, (n) => (rowSpacing = n));
         default:
-          return true;
+          return paintCode(f, p) ?? normalCode(f, p) ?? true;
       }
     });
-    if (!ok) return false;
-    // O bloco que não existe é pulado e a leitura segue.
-    if (!blocks.has(upper(f.name))) {
-      note('insertMissing', 'INSERT');
-      return true;
-    }
-    // Bloco definido: o original não desenha o conteúdo e perde o que vem depois, salvo o INSERT sem ponto, escala nem giro seguido do SEQEND dele.
-    const identity = f.x === 0 && f.y === 0 && f.scaleX === 1 && f.scaleY === 1 && f.scaleZ === 1 && f.start === 0;
-    const next = reader.peek();
-    if (identity && next && next.code === 0 && upper(next.value) === 'SEQEND') {
-      noteInsert(false);
+    if (!ok || failure) return;
+    const attribs: DxfAttrib[] = [];
+    for (let q = reader.peek(); q && q.code === 0 && upper(q.value) === 'ATTRIB'; q = reader.peek()) {
       reader.next();
-      return body(() => true);
+      if (!reserve()) return;
+      const attrib = textFields(true);
+      if (!attrib) return;
+      attribs.push(attrib);
     }
-    noteInsert(true);
-    reader.stop();
-    return false;
+    const end = reader.peek();
+    if (end && end.code === 0 && upper(end.value) === 'SEQEND') {
+      reader.next();
+      if (!body(() => true)) return;
+    }
+    add({ kind: 'insert', ...paintOf(f), block: f.name, insert: [f.x, f.y], scale: [f.scaleX, f.scaleY], rotation: f.start, ...normalOf(f), columns, rows, columnSpacing, rowSpacing, attribs });
   };
 
-  const readEntities = (): void => {
+  /** DIMENSION, ARC_DIMENSION e LARGE_RADIAL_DIMENSION: o que se desenha é o bloco anônimo do `2`, deslocado pelo `12`/`22`. */
+  const dimensionEntity = (type: 'DIMENSION' | 'ARC_DIMENSION' | 'LARGE_RADIAL_DIMENSION'): void => {
+    const f = blankFields();
+    let block = '';
+    let offset: Point = [0, 0];
+    const ok = body((p) => {
+      switch (p.code) {
+        case 2:
+          block = p.value;
+          return true;
+        case 12:
+          return num(p, (n) => (offset = [n, offset[1]]));
+        case 22:
+          return num(p, (n) => (offset = [offset[0], n]));
+        default:
+          return paintCode(f, p) ?? true;
+      }
+    });
+    if (ok) add({ kind: 'dimension', type, ...paintOf(f), block, offset });
+  };
+
+  /** O LEADER: os vértices (`10`/`20` repetidos), o caminho (`72`), a seta (`71`) e o estilo de cota (`3`). Os vértices contam no limite de pontos. */
+  const leaderEntity = (): void => {
+    const f = blankFields();
+    const vertices: [number, number][] = [];
+    let spline = false;
+    let arrow = false;
+    let dimstyle = '';
+    const ok = body((p) => {
+      switch (p.code) {
+        case 3:
+          dimstyle = p.value;
+          return true;
+        case 71:
+          return num(p, (n) => (arrow = n === 1));
+        case 72:
+          return num(p, (n) => (spline = n === 1));
+        case 10:
+          return num(p, (n) => count() && vertices.push([n, 0])) && !failure;
+        case 20:
+          return num(p, (n) => {
+            if (vertices.length > 0) vertices[vertices.length - 1]![1] = n;
+          });
+        default:
+          return paintCode(f, p) ?? normalCode(f, p) ?? true;
+      }
+    });
+    if (ok && !failure) add({ kind: 'leader', ...paintOf(f), vertices, spline, arrow, dimstyle, ...normalOf(f) });
+  };
+
+  /**
+   * As entidades até o fim da lista: `ENDSEC` ou `EOF` (no ENTITIES, que os consome) ou `ENDBLK` (num bloco, que o consome; o `ENDSEC`, o `EOF` e o `BLOCK` do bloco seguinte ficam na fila para quem
+   * lê a seção). No bloco o ATTDEF é o molde dos atributos e não desenha, sem nota.
+   */
+  const readEntities = (inBlock: boolean): void => {
     let p = reader.next();
     while (p && !failure) {
       if (p.code === 0) {
         const kind = upper(p.value);
-        if (kind === 'ENDSEC') return;
-        if (kind === 'EOF') {
-          eof = true;
+        if (kind === 'ENDSEC' || kind === 'EOF') {
+          if (inBlock) reader.unread(p);
+          else if (kind === 'EOF') eof = true;
+          return;
+        }
+        if (inBlock && kind === 'ENDBLK') {
+          body(() => true);
+          return;
+        }
+        if (inBlock && kind === 'BLOCK') {
+          reader.unread(p);
           return;
         }
         if (kind === 'LINE' || kind === 'CIRCLE' || kind === 'ARC') {
@@ -1159,10 +1362,14 @@ export function parseDxf(text: string): DxfParse {
         } else if (kind === 'HATCH') {
           hatch();
         } else if (kind === 'INSERT') {
-          insert();
+          insertEntity();
+        } else if (kind === 'DIMENSION' || kind === 'ARC_DIMENSION' || kind === 'LARGE_RADIAL_DIMENSION') {
+          dimensionEntity(kind);
+        } else if (kind === 'LEADER') {
+          leaderEntity();
         } else {
-          // O SEQEND solto (o de um INSERT com atributos) fecha uma sequência, não é uma entidade.
-          if (kind !== 'SEQEND') noteUnread(p.value);
+          // O SEQEND solto (o de um INSERT sem ATTRIB que o consumiu) fecha uma sequência, não é uma entidade; o ATTDEF de dentro do bloco é o molde.
+          if (kind !== 'SEQEND' && !(inBlock && kind === 'ATTDEF')) noteUnread(p.value);
           body(() => true);
         }
       }
@@ -1170,7 +1377,105 @@ export function parseDxf(text: string): DxfParse {
     }
   };
 
-  /** A seção TABLES: só a tabela STYLE é lida. */
+  /** Pula o corpo de um bloco sem ler nada (de layout ou externo), até o `ENDBLK`; o `ENDSEC`, o `EOF` e o `BLOCK` seguinte ficam na fila. */
+  const skipBlock = (): void => {
+    for (let p = reader.next(); p; p = reader.next()) {
+      if (p.code !== 0) continue;
+      const kind = upper(p.value);
+      if (kind === 'ENDBLK') {
+        body(() => true);
+        return;
+      }
+      if (kind === 'BLOCK' || kind === 'ENDSEC' || kind === 'EOF') {
+        reader.unread(p);
+        return;
+      }
+    }
+  };
+
+  /**
+   * Um `0 BLOCK`: o cabeçalho (`2` nome, `70` marcas, `10`/`20` ponto base) e o conteúdo, lido como o ENTITIES mas guardado no bloco, com as notas da leitura dele à parte. O bloco de layout não é guardado e
+   * o externo (`70` bit 4 ou 8) fica sem conteúdo. Nome repetido: o último vence.
+   */
+  const readBlock = (): void => {
+    let name = '';
+    let flags = 0;
+    let base: Point = [0, 0];
+    const ok = body((p) => {
+      switch (p.code) {
+        case 2:
+          name = p.value;
+          return true;
+        case 70:
+          return num(p, (n) => (flags = Math.trunc(n)));
+        case 10:
+          return num(p, (n) => (base = [n, base[1]]));
+        case 20:
+          return num(p, (n) => (base = [base[0], n]));
+        default:
+          return true;
+      }
+    });
+    if (!ok) return;
+    const xref = (flags & 12) !== 0;
+    if (isLayoutBlock(name)) {
+      skipBlock();
+      return;
+    }
+    const key = upper(name);
+    if (xref) {
+      skipBlock();
+      blocks.set(key, { name, base, xref: true, entities: [], notes: [] });
+      return;
+    }
+    const content: DxfEntity[] = [];
+    const [outerTarget, outerNotes] = [target, notes];
+    target = content;
+    notes = new Map();
+    readEntities(true);
+    const found = [...notes.values()];
+    [target, notes] = [outerTarget, outerNotes];
+    if (!failure) blocks.set(key, { name, base, xref: false, entities: content, notes: found });
+  };
+
+  /** A seção BLOCKS: cada `0 BLOCK` até o `ENDSEC`. */
+  const readBlocks = (): void => {
+    for (let p = reader.next(); p && !failure; p = reader.next()) {
+      if (p.code !== 0) continue;
+      const kind = upper(p.value);
+      if (kind === 'ENDSEC') return;
+      if (kind === 'EOF') {
+        eof = true;
+        return;
+      }
+      if (kind === 'BLOCK') readBlock();
+    }
+  };
+
+  /** Um `0 DIMSTYLE` da tabela DIMSTYLE: o nome (`2`), a escala geral (`40`) e o tamanho da seta (`41`); o que falta vale o padrão do formato (1 e 0,18). */
+  const dimStyle = (): void => {
+    let name = '';
+    let scale = 1;
+    let size = 0.18;
+    body((q) => {
+      switch (q.code) {
+        case 2:
+          name = q.value;
+          break;
+        case 40:
+          scale = numberOf(q.value) ?? scale;
+          break;
+        case 41:
+          size = numberOf(q.value) ?? size;
+          break;
+      }
+      return true;
+    });
+    const key = upper(name);
+    if (key !== '') dimStyles.set(key, { arrowSize: size, scale });
+  };
+
+  /** A seção TABLES: só as tabelas STYLE e DIMSTYLE são lidas. */
   const readTables = (): void => {
     let table = '';
     let expectName = false;
@@ -1194,19 +1499,23 @@ export function parseDxf(text: string): DxfParse {
         expectName = true;
       } else if (kind === 'ENDTAB') table = '';
       else if (kind === 'STYLE' && table === 'STYLE') textStyle();
+      else if (kind === 'DIMSTYLE' && table === 'DIMSTYLE') dimStyle();
     }
   };
 
   const readSection = (name: string): void => {
     if (name === 'ENTITIES') {
-      readEntities();
+      readEntities(false);
       return;
     }
     if (name === 'TABLES') {
       readTables();
       return;
     }
-    let inBlock = false;
+    if (name === 'BLOCKS') {
+      readBlocks();
+      return;
+    }
     let hereName = '';
     for (let p = reader.next(); p; p = reader.next()) {
       if (p.code === 0) {
@@ -1216,15 +1525,11 @@ export function parseDxf(text: string): DxfParse {
           eof = true;
           return;
         }
-        inBlock = name === 'BLOCKS' && kind === 'BLOCK';
         // Os campos (FIELD) guardam o valor que o programa de origem calculou: só são contados.
         if (name === 'OBJECTS' && kind === 'FIELD') note('textField', 'FIELD');
         continue;
       }
-      if (name === 'BLOCKS' && inBlock && p.code === 2) {
-        blocks.add(upper(p.value));
-        inBlock = false;
-      } else if (name === 'HEADER') {
+      if (name === 'HEADER') {
         if (p.code === 9) hereName = upper(p.value);
         else if ((hereName === '$EXTMIN' || hereName === '$EXTMAX') && (p.code === 10 || p.code === 20)) {
           const target = hereName === '$EXTMIN' ? header.min : header.max;
@@ -1234,6 +1539,10 @@ export function parseDxf(text: string): DxfParse {
         } else if (hereName === '$TEXTSIZE' && p.code === 40) {
           const n = numberOf(p.value);
           textSize = n !== null && n > 0 ? n : null;
+        } else if (hereName === '$DIMASZ' && p.code === 40) {
+          dimAsz = numberOf(p.value);
+        } else if (hereName === '$DIMSCALE' && p.code === 40) {
+          dimScale = numberOf(p.value);
         } else if (hereName === '$ACADVER' && p.code === 1) {
           const m = /^AC(\d{4})$/.exec(upper(p.value));
           version = m ? Number(m[1]) : 0;
@@ -1242,7 +1551,7 @@ export function parseDxf(text: string): DxfParse {
     }
   };
 
-  // As entidades vêm depois das extensões e dos blocos, mas o arquivo pode trazer as seções em qualquer ordem: o INSERT só vê os blocos já lidos, como o original.
+  // As seções podem vir em qualquer ordem: quem usa os blocos (o INSERT, a cota) só os procura depois da leitura toda.
   let current: Pair | null = first;
   while (current && !eof && !failure) {
     if (current.code === 0) {
@@ -1275,6 +1584,9 @@ export function parseDxf(text: string): DxfParse {
       styles,
       textSize,
       codepage: label === 'utf-8' ? 'windows-1252' : label,
+      blocks,
+      dimStyles,
+      dimDefaults: { arrowSize: dimAsz ?? 2.5, scale: dimScale ?? 1 },
     },
   };
 }

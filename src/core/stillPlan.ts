@@ -7,6 +7,7 @@ import { keyframeAt } from './document';
 import type { EditBackdrop } from './editInPlace';
 import { maskRoles } from './mask';
 import { selectionChanged, stageParts, stagePartFrame, type PlacedSelection } from './selection';
+import { isTextField } from './text/element';
 
 /** O que o palco desenhou num quadro, do ponto de vista do que pode andar. */
 export interface StillFrame {
@@ -219,16 +220,16 @@ export function stepRuns(s: RunState, moving: boolean, max: number = MAX_STILL_I
 }
 
 /**
- * Algum elemento (em grupos, Drawing Objects e símbolos da Library, qualquer quadro) tem Blending ≠ normal e ≠ layer: ele lê o que está embaixo e numa
- * imagem transparente daria outra cor. Dentro de uma instância Layer não conta: ali o fundo é o do próprio Layer.
+ * A varredura dos elementos (em grupos, Drawing Objects e símbolos da Library, todas as camadas e keyframes do símbolo; símbolo já visto não repete): `visit` diz
+ * 'hit' (achou), 'skip' (não olha dentro dele) ou nada (segue para dentro).
  */
-export function readsBackdrop(elements: readonly FrameElement[], library: readonly SymbolItem[]): boolean {
+function scanElements(elements: readonly FrameElement[], library: readonly SymbolItem[], visit: (el: FrameElement) => 'hit' | 'skip' | undefined): boolean {
   const seen = new Set<string>();
   const scan = (list: readonly FrameElement[]): boolean => {
     for (const el of list) {
-      const mode = el.instance?.blendMode;
-      if (mode === 'layer') continue;
-      if (mode !== undefined) return true;
+      const verdict = visit(el);
+      if (verdict === 'skip') continue;
+      if (verdict === 'hit') return true;
       if (scan(el.elements)) return true;
       const id = el.instance?.symbolId;
       if (id === undefined || seen.has(id)) continue;
@@ -239,6 +240,25 @@ export function readsBackdrop(elements: readonly FrameElement[], library: readon
     return false;
   };
   return scan(elements);
+}
+
+/**
+ * Algum elemento (em grupos, Drawing Objects e símbolos da Library, qualquer quadro) tem Blending ≠ normal e ≠ layer: ele lê o que está embaixo e numa
+ * imagem transparente daria outra cor. Dentro de uma instância Layer não conta: ali o fundo é o do próprio Layer.
+ */
+export function readsBackdrop(elements: readonly FrameElement[], library: readonly SymbolItem[]): boolean {
+  return scanElements(elements, library, (el) => {
+    const mode = el.instance?.blendMode;
+    return mode === 'layer' ? 'skip' : mode !== undefined ? 'hit' : undefined;
+  });
+}
+
+/**
+ * Algum campo de texto entre os elementos (em grupos, Drawing Objects e símbolos da Library, qualquer quadro): o desenho dele mistura canal a canal com o que
+ * está embaixo, o que uma imagem transparente não guarda. Instância com filtro ou Blending também conta (conservador).
+ */
+export function drawsText(elements: readonly FrameElement[], library: readonly SymbolItem[]): boolean {
+  return scanElements(elements, library, (el) => (isTextField(el) ? 'hit' : undefined));
 }
 
 const backdropMemo = new WeakMap<Doc, Map<number, boolean>>();
@@ -270,4 +290,23 @@ export function sameBackdrop(a: EditBackdrop, b: EditBackdrop): boolean {
       return sameShape && c.outline === d.outline && (Object.is(c.elements, d.elements) || (c.elements.length === d.elements.length && c.elements.every((e, j) => Object.is(e, d.elements[j]))));
     });
   return same(a.below, b.below) && same(a.above, b.above);
+}
+
+const textMemo = new WeakMap<Doc, Map<number, boolean>>();
+
+/**
+ * Há texto no que o palco desenha depois do primeiro pedaço que anda: alguma camada visível da timeline 0 com índice ≤ o da camada mais de baixo do plano (ela e as de
+ * cima) tem texto em algum keyframe (o Onion Skin, o Edit Multiple Frames e o quadro de Classic Tween saem deles). Conservador: texto abaixo do pedaço na mesma camada
+ * também conta. Guardado por documento e camada mais de baixo.
+ */
+export function textAbove(doc: Doc, plan: StillPlan): boolean {
+  const lowest = Math.max(...plan.parts.map((p) => p.layer));
+  let byLayer = textMemo.get(doc);
+  if (!byLayer) textMemo.set(doc, (byLayer = new Map()));
+  const known = byLayer.get(lowest);
+  if (known !== undefined) return known;
+  const library = doc.library ?? [];
+  const found = doc.timelines[0]!.layers.some((layer, i) => i <= lowest && layer.visible && layer.keyframes.some((k) => drawsText(k.elements, library)));
+  byLayer.set(lowest, found);
+  return found;
 }

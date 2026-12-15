@@ -29,7 +29,6 @@ const GRAY_WHEN_RECEIVING: Partial<Record<ToolId, GrayPress>> = {
   hand: 'view',
   lasso: 'view',
   pen: 'view',
-  text: 'ignore',
 };
 
 export function grayPress(tool: ToolId, v: PasteboardInput): GrayPress {

@@ -1,6 +1,7 @@
 // A árvore de telas sem dependência de desenho: caminho, matriz composta, timelines guardadas e troca de tela. Folha do núcleo: os percursos do
 // documento (símbolos, Library, camadas, texto) a importam sem puxar o desenho do palco, que mora em screens.ts.
 import { compose, IDENTITY, type Matrix } from './affine';
+import type { ScreenChain } from './bitmapSampling';
 import type { Doc, Screen, Timeline } from './document';
 
 export const SCREEN_ID_PREFIX = 'screen-';
@@ -70,6 +71,16 @@ export function screenMatrix(doc: Doc, id?: string): Matrix {
   const target = id ?? currentScreen(doc)?.id;
   if (target === undefined) return IDENTITY;
   return screenPath(doc, target).reduce<Matrix>((m, s) => compose(m, s.matrix), IDENTITY);
+}
+
+/**
+ * As translações de cada tela da raiz até `id` (padrão: a atual), por eixo: o que a amostragem do bitmap precisa, porque o original arredonda a da raiz e a de cada tela filha à parte
+ * e a soma (screenMatrix) não basta. Vale para telas de escala 1, as dos arquivos; uma tela com escala deixaria a origem errada pela diferença. Vazia sem telas ou com id inexistente.
+ */
+export function screenChain(doc: Doc, id?: string): ScreenChain {
+  const target = id ?? currentScreen(doc)?.id;
+  const path = target === undefined ? [] : screenPath(doc, target);
+  return { x: path.map((s) => s.matrix.tx), y: path.map((s) => s.matrix.ty) };
 }
 
 /**
