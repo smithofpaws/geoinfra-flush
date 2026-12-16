@@ -1,7 +1,7 @@
 // Janela do Test Movie: a regra dos menus View e Control agindo no filme. Puro: a página do filme só executa os
 // `PlayerEffect` no Ruffle (movieDriver.ts) e o main só traduz o menu descrito aqui para o Electron.
 
-import { shortcutText, type ShortcutSet } from './shortcuts';
+import { shortcutText, type ShortcutSet, type TestMovieKeys } from './shortcuts';
 import type { SwfMovie } from './swfMovie';
 import { DEVICE_FONTS, faceInFamily } from './text/fonts';
 import type { FontFaceInfo } from './text/sfnt';
@@ -296,6 +296,25 @@ export function testMovieCommandOf(shortcutId: string): TestMovieCommand | null 
 export function testMovieKeyRoute(name: string, textFocused: boolean): 'shortcut' | 'movie' {
   if (!textFocused) return 'shortcut';
   return name.split('+').some((part) => part === 'Ctrl' || part === 'Alt' || part === 'Cmd') ? 'shortcut' : 'movie';
+}
+
+export type SlidesWindowAction = 'close' | 'exit' | 'fullscreen';
+
+/**
+ * As teclas que a janela da apresentação trata antes da página, além das de Close e Exit do conjunto de atalhos: a tela cheia. O Ctrl+F não entra nas teclas da página (num navegador ele é
+ * o Find); o F sozinho, sim, e a página o trata. A janela não tem menu, então as teclas de View e Control do Test Movie não valem nela.
+ */
+export const SLIDES_WINDOW_KEYS: Readonly<Record<string, 'fullscreen'>> = { 'Ctrl+F': 'fullscreen' };
+
+/**
+ * A tecla (keyName) na janela da apresentação: o Close e o Exit pelo conjunto de atalhos (TestMovieKeys), depois SLIDES_WINDOW_KEYS; o resto é da página (null). O Close e o Exit vencem a
+ * tabela se o conjunto os der à mesma tecla.
+ */
+export function slidesWindowKey(name: string | null, keys: Pick<TestMovieKeys, 'close' | 'exit'>): SlidesWindowAction | null {
+  if (name === null) return null;
+  if (keys.close.includes(name)) return 'close';
+  if (keys.exit.includes(name)) return 'exit';
+  return SLIDES_WINDOW_KEYS[name] ?? null;
 }
 
 /** O endereço que o clique num link do filme entrega ao navegador do sistema: http, https e mailto absolutos; o resto (javascript:, file:, relativo, vazio) = null. */

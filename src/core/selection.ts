@@ -9,6 +9,7 @@ import type { EnvelopeSession } from './envelope';
 import type { FrameEnvelopeBase, FrameSelection, StageEnvelopeBase } from './group';
 import { windingNumber } from './planar';
 import {
+  buildEdgeIndex,
   cleanupShape,
   fillAt,
   mergeShapes,
@@ -522,9 +523,11 @@ export function cutSelect(shape: Shape, contour: readonly Segment[], grid: (p: P
       if (e.stroke && stroke) strokes.add(k);
     }
   });
+  // Cada pedaço do contorno pergunta o preenchimento da forma no ponto médio: com o índice de faixas o raio não varre a forma inteira (a hachura em vetor tem centenas de milhares de arestas).
+  const index = pieces.length > 8 ? buildEdgeIndex(shape) : undefined;
   for (const seg of pieces) {
     if (seg.line && samePoint(seg.a, seg.b)) continue;
-    const fill = fillAt(shape, pointAt(seg, 0.5));
+    const fill = fillAt(shape, pointAt(seg, 0.5), index);
     if (!fill || edges.some((e) => sameGeometryLoose(e, seg))) continue;
     const sides = sideSamples(seg);
     const [inLeft, inRight] = [windAt(sides.left) !== 0, windAt(sides.right) !== 0];

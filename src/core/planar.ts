@@ -2,8 +2,9 @@
 // precisa estar no modelo do original, com as arestas divididas nos cruzamentos e um preenchimento
 // coerente de cada lado.
 
-import { areaTerm, crossingsAtY, hullBox, type Box, intersect, pointAt, quantize, reverse, samePoint, sameGeometry, snappedOnto, splitMany, tangentAt, type Point, type Segment } from './geometry';
+import { CURVE_PAIR_WORK, areaTerm, crossingsAtY, hullBox, type Box, intersect, pointAt, quantize, reverse, samePoint, sameGeometry, snappedOnto, splitMany, tangentAt, type Point, type Segment } from './geometry';
 import { closeSlivers } from './sliverRepair';
+import { spendWork } from './workBudget';
 import { joinCollinear, mergeShapes, sameFill, sideSamples, type Edge, type Fill, type Shape, type Stroke } from './shape';
 
 type Cut = { t: number; point: Point };
@@ -16,10 +17,12 @@ export function splitAtCrossings(segs: readonly Segment[], grid: (p: Point) => P
   const cuts: Cut[][] = segs.map(() => []);
   const boxes = segs.map(hullBox);
   for (let i = 0; i < segs.length; i++) {
+    spendWork(segs.length - i - 1);
     for (let j = i + 1; j < segs.length; j++) {
       const p = boxes[i]!;
       const q = boxes[j]!;
       if (p.maxX < q.minX || q.maxX < p.minX || p.maxY < q.minY || q.maxY < p.minY) continue;
+      spendWork(segs[i]!.line && segs[j]!.line ? 1 : CURVE_PAIR_WORK);
       for (const hit of intersect(segs[i]!, segs[j]!)) {
         const point = grid(hit.point);
         cuts[i]!.push({ t: hit.t1, point });
@@ -69,6 +72,8 @@ function snapToCuts(segs: readonly Segment[], boxes: readonly Box[], cuts: Cut[]
       const on = snappedOnto(s, p, snap);
       if (on) cuts[k]!.push({ t: on.t, point: p });
     };
+    // O que o segmento vai olhar: todos os pontos, ou as nove células de cada passo da amostra.
+    spendWork(1 + Math.min(steps * 9, points.size));
     // Segmento mais longo que o número de pontos (curva de 100.000 px): olhar todos os pontos custa menos que andar nele de ponta a ponta.
     if (steps * 9 >= points.size) {
       for (const [key, p] of points) test(key, p);

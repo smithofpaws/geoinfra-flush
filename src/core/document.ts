@@ -183,6 +183,8 @@ export interface SymbolItem {
   readonly folder?: string;
   /** Date Modified em segundos desde 1970 (UTC); ausente = desconhecida (arquivos): coluna em branco. */
   readonly modified?: number;
+  /** Símbolo Hatch (do Flush): um Graphic que a lista do Color oferece como hachura. Só com symbolType 'graphic'. Ausente = não; nunca `false`. */
+  readonly hatch?: true;
 }
 
 /** Uma pasta da Library. O nome é único na pasta que a contém, entre símbolos e pastas, sem diferenciar maiúsculas. */

@@ -39,10 +39,17 @@ export function lockFillAfterPaint(s: LockFillState, painted: Fill | null): Lock
 /** Um gradiente ou bitmap escolhido para a barra de preenchimento (Swatches, Type, célula da lista, amostra do seletor): M = identidade. */
 export const lockFillAfterBarGradient = (s: LockFillState): LockFillState => ({ ...s, matrix: IDENTITY });
 
-/** Eyedropper: preenchimento com gradiente → ligado e M = a matriz da origem; preenchimento sólido → desligado (M fica); traço → nada muda. */
+/**
+ * Eyedropper, como o original: todo preenchimento pego (cor sólida, gradiente, bitmap, hachura) liga o Lock Fill. O gradiente põe M = a matriz da origem; o bitmap
+ * põe M = a matriz da origem nas unidades do gradiente (a..d × 20: o balde a divide de volta e pinta com a da origem exata); sólido e hachura deixam M. Traço e
+ * pixel de um bitmap não separado não mexem em nada (o mesmo objeto).
+ */
 export function lockFillAfterEyedropper(s: LockFillState, picked: PickedStyle): LockFillState {
-  if (picked.kind === 'stroke') return s;
-  return picked.fill.gradient ? { on: true, matrix: picked.fill.gradient.matrix } : { ...s, on: false };
+  if (picked.kind !== 'fill') return s;
+  const { fill } = picked;
+  if (fill.gradient) return { on: true, matrix: fill.gradient.matrix };
+  if (fill.bitmap) return { on: true, matrix: bitmapLockMatrix(fill.bitmap.matrix) };
+  return { ...s, on: true };
 }
 
 /**

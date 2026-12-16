@@ -29,6 +29,7 @@ import { slotShows, toolInfo, toolsPanelRows, type ToolsPanelState } from '../..
 import { Icon, TOOL_ICONS, brushShapeIcon } from '../icons';
 import { pickerGradientChange } from '../../core/colorPanel';
 import type { Gradient } from '../../core/gradient';
+import type { Fill } from '../../core/shape';
 import { ColorChip } from './SidePanels';
 import { toolsColumnsFor } from '../../core/dockGeometry';
 
@@ -54,6 +55,8 @@ interface Props {
   fillGradient?: Gradient;
   /** O id do bitmap da Library que preenche a barra: a caixa de preenchimento mostra a miniatura dele. */
   fillBitmap?: string;
+  /** A hachura que preenche a barra: a caixa de preenchimento mostra o ladrilho. */
+  fillHatch?: Fill;
   /** O alfa guardado na barra (0–255), que a faixa do seletor mostra mesmo com "sem cor". */
   strokeAlpha: number;
   fillAlpha: number;
@@ -356,7 +359,7 @@ export function ToolsPanel(props: Props) {
       <ColorChip
         layoutIcon="tools.fillIcon" layoutSwatch="tools.fillColor"
         className="color-well" target="fill" title="Fill color" color={props.fillColor} alpha={props.fillAlpha} noColorEnabled={!FILL_ONLY_TOOLS.has(props.activeTool)}
-        gradient={props.fillGradient} bitmap={props.fillBitmap} onPickGradient={(g) => props.onPaint(pickerGradientChange('fill', g))}
+        gradient={props.fillGradient} bitmap={props.fillBitmap} hatch={props.fillHatch} onPickGradient={(g) => props.onPaint(pickerGradientChange('fill', g))}
         onPick={(hex) => props.onPaint(hex === null ? { kind: 'noFill' } : { kind: 'fillColor', color: hex })}
       >
         {Icon.fillColor12}

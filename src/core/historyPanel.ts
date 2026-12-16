@@ -10,6 +10,7 @@ import type { Fill } from './shape';
 import type { AdjustMode } from './smoothStraighten';
 import type { StepRecord } from './history';
 import type { SceneStepKind } from './scenes';
+import type { ScreenStepAction } from './screenEdit';
 import type { ToolId } from './tools';
 
 /** Os nomes que o painel do original dá aos passos que o Flush grava. */
@@ -21,6 +22,8 @@ export type StepName =
   | 'Fill Gradient'
   // Bitmap no preenchimento (Color, célula da lista, balde).
   | 'Fill Bitmap'
+  // Hachura no preenchimento (função do Flush: Color, célula da lista, balde).
+  | 'Fill Hatch'
   // Soltar um item de outra Library na lista.
   | 'Modify Library Item'
   // OK da Bitmap Properties e da Sound Properties.
@@ -62,6 +65,8 @@ export type StepName =
   | 'Modify FLA Document'
   // Cenas.
   | 'New Scene' | 'Duplicate Scene' | 'Delete Scene' | 'Rename Scene' | 'Move Scene'
+  // Telas de uma apresentação: o + e o Insert, o −, o renomear e o arraste do Screen Outline.
+  | 'Insert Screen' | 'Insert Nested Screen' | 'Delete Screen' | 'Rename Screen' | 'Move Screen'
   // File > Import (1 linha por importação).
   | 'Import' | 'Import to Library'
   // Modify > Shape > Optimize... e Convert Lines to Fills (› ac4.historyNames).
@@ -101,6 +106,8 @@ export type StepAction =
   | 'document.modify'
   // Insert > Scene e os botões do painel Scene, renomear e arrastar uma linha.
   | 'scene.new' | 'scene.duplicate' | 'scene.delete' | 'scene.rename' | 'scene.move'
+  // O Screen Outline (screenEdit.ts): uma linha por ação.
+  | ScreenStepAction
   | 'combine.union' | 'combine.intersect' | 'combine.punch' | 'combine.crop'
   | 'freeTransform.move' | 'freeTransform.scale' | 'freeTransform.rotate' | 'freeTransform.skew' | 'freeTransform.distort' | 'freeTransform.envelope' | 'modify.deleteEnvelope'
   | 'freeTransform.pivotMove' | 'freeTransform.pivotReset' | 'freeTransform.nudge'
@@ -109,7 +116,7 @@ export type StepAction =
   | 'anchor.add' | 'anchor.delete' | 'anchor.convertClick' | 'anchor.convertDrag'
   | 'paint.fillColor' | 'paint.noFill' | 'paint.strokeColor' | 'paint.noStroke' | 'paint.thickness'
   | 'paint.strokeStyle' | 'paint.hairline' | 'paint.strokeDialog' | 'paint.scale' | 'paint.hinting'
-  | 'paint.cap' | 'paint.join' | 'paint.miter' | 'paint.fillGradient' | 'paint.strokeGradient' | 'paintBucket.gradient' | 'paint.fillBitmap' | 'paintBucket.bitmap' | 'gradientTransform.drag'
+  | 'paint.cap' | 'paint.join' | 'paint.miter' | 'paint.fillGradient' | 'paint.strokeGradient' | 'paintBucket.gradient' | 'paint.fillBitmap' | 'paintBucket.bitmap' | 'paint.fillHatch' | 'paintBucket.hatch' | 'gradientTransform.drag'
   | 'layer.insert' | 'layer.insertFolder' | 'layer.delete' | 'layer.rename' | 'layer.move' | 'layer.expand' | 'layer.expandAll'
   | 'layer.visibility' | 'layer.lock' | 'layer.outline' | 'layer.showAll' | 'layer.properties' | 'layer.alertYes' | 'layer.mask' | 'layer.showMasking' | 'layer.guide' | 'layer.motionGuide'
   | 'frames.insert' | 'frames.convertKeyframes' | 'frames.convertBlankKeyframes' | 'frames.insertKeyframe'
@@ -218,6 +225,12 @@ export const STEP_ACTIONS: Readonly<Record<StepAction, StepName>> = {
   'scene.delete': 'Delete Scene',
   'scene.rename': 'Rename Scene',
   'scene.move': 'Move Scene',
+  // O + e Insert > Screen com a raiz atual também dizem Insert Nested Screen.
+  'screen.insert': 'Insert Screen',
+  'screen.insertNested': 'Insert Nested Screen',
+  'screen.delete': 'Delete Screen',
+  'screen.rename': 'Rename Screen',
+  'screen.move': 'Move Screen',
   'combine.union': 'Union',
   'combine.intersect': 'Intersect',
   'combine.punch': 'Punch',
@@ -235,6 +248,7 @@ export const STEP_ACTIONS: Readonly<Record<StepAction, StepName>> = {
   paintBucket: 'Fill Color',
   'paintBucket.gradient': 'Fill Gradient',
   'paintBucket.bitmap': 'Fill Bitmap',
+  'paintBucket.hatch': 'Fill Hatch',
   'gradientTransform.drag': 'Fill Transform',
   inkBottle: 'Stroke',
   'eraser.stroke': 'Eraser',
@@ -253,6 +267,7 @@ export const STEP_ACTIONS: Readonly<Record<StepAction, StepName>> = {
   'paint.strokeColor': 'Stroke Color',
   'paint.fillGradient': 'Fill Gradient',
   'paint.fillBitmap': 'Fill Bitmap',
+  'paint.fillHatch': 'Fill Hatch',
   'paint.strokeGradient': 'Stroke Color',
   'paint.noStroke': 'Edit Stroke',
   'paint.thickness': 'Stroke Size',
@@ -449,6 +464,8 @@ export type StepIcon =
   | 'command'
   // O ícone do botão das Options da Selection, sem ×.
   | 'smooth' | 'straighten'
+  // As telas: o desenho de uma tela (Screen Outline), sem ×.
+  | 'screen'
   // Fill Transform: documento com uma seta dupla em cima, com ×.
   | 'fillTransform'
   // Cut, Copy e Paste do Edit: documento de comando próprio, sem ×.
@@ -479,6 +496,7 @@ const LOOKS = new Map<string, StepLook>([
   // O ícone de comando com ×: o Color mexe na seleção, não é o balde.
   ['Fill Gradient', { icon: 'command', noReplay: true }],
   ['Fill Bitmap', { icon: 'command', noReplay: true }],
+  ['Fill Hatch', { icon: 'command', noReplay: true }],
   ['Fill Transform', { icon: 'fillTransform', noReplay: true }],
   ['Stroke', { icon: 'inkBottle', noReplay: false }],
   ['Stroke Color', { icon: 'inkBottle', noReplay: false }],
@@ -514,6 +532,12 @@ const LOOKS = new Map<string, StepLook>([
   ['Set Motion Tween Attributes', { icon: 'command', noReplay: true }],
   // Só o Rename Scene vem com o ×; os outros são documento de comando sem ×.
   ['Rename Scene', { icon: 'command', noReplay: true }],
+  // Telas: o ícone de tela, sem ×; Rename e Move têm o mesmo.
+  ['Insert Screen', { icon: 'screen', noReplay: false }],
+  ['Insert Nested Screen', { icon: 'screen', noReplay: false }],
+  ['Delete Screen', { icon: 'screen', noReplay: false }],
+  ['Rename Screen', { icon: 'screen', noReplay: false }],
+  ['Move Screen', { icon: 'screen', noReplay: false }],
   // O documento de comando com × nas duas linhas do Import.
   ['Import', { icon: 'command', noReplay: true }],
   ['Import to Library', { icon: 'command', noReplay: true }],
@@ -600,6 +624,8 @@ export function paintStepAction(change: PaintChange): StepAction {
       return 'paint.fillGradient';
     case 'fillBitmap':
       return 'paint.fillBitmap';
+    case 'fillHatch':
+      return 'paint.fillHatch';
     case 'strokeGradient':
       return 'paint.strokeGradient';
     case 'strokePattern':
@@ -645,8 +671,9 @@ export const STROKE_GRADIENT_LINES: Readonly<Record<GradientGesture, number>> = 
 /** Quantas linhas a mudança grava com seleção: a tabela do gesto no traço em gradiente, uma em todo o resto. */
 export const paintStepLines = (change: PaintChange): number => paintStepActions(change).length;
 
-/** O passo do Paint Bucket: "Fill Bitmap" com bitmap, "Fill Gradient" com gradiente, "Fill Color" sem. */
-export const bucketStepAction = (fill: Fill): StepAction => (fill.bitmap ? 'paintBucket.bitmap' : fill.gradient ? 'paintBucket.gradient' : 'paintBucket');
+/** O passo do Paint Bucket: "Fill Bitmap" com bitmap, "Fill Hatch" com hachura, "Fill Gradient" com gradiente, "Fill Color" sem. */
+export const bucketStepAction = (fill: Fill): StepAction =>
+  fill.bitmap ? 'paintBucket.bitmap' : fill.hatch ? 'paintBucket.hatch' : fill.gradient ? 'paintBucket.gradient' : 'paintBucket';
 
 /**
  * Um aperto no palco com esta ferramenta encerra a soma das setas: o original grava uma mudança de seleção a cada clique, mesmo na

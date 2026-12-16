@@ -5,7 +5,7 @@
 // (`// doc-color`). Nada daqui lê token do :root (`uiColor`): a página do HTML Canvas e o Worker não têm `document`.
 import { bitmapQuad } from '../core/bitmap';
 import { bitmapFillPlan, MISSING_BITMAP_FILL_COLOR, type BitmapPatch } from '../core/bitmapFill';
-import { bitmapSamplePlan, fillSamplePlan, sampleBitmap, stageSampleScale, type BitmapSamplePlan, type SampleOutcome, type SampleView, type SampleView2, type ScreenChain } from '../core/bitmapSampling';
+import { bitmapSamplePlan, fillSamplePlan, sampleBitmap, screenSampleView, stageSampleScale, type BitmapSamplePlan, type SampleOutcome, type SampleView, type SampleView2, type ScreenChain } from '../core/bitmapSampling';
 import { activeBitmap, bitmapImage, bitmapShownRgba } from './bitmapStore';
 import { applyColorEffects, colorTransformOf, recolorShape, composeColorTransforms, isIdentityTransform, transformColor, type ColorTransform } from '../core/colorEffect';
 import { childInsideLayer, rasterOf } from '../core/filterRaster';
@@ -18,6 +18,9 @@ import { compositeText, framePixels, textFrame, type DotPhase, type TextRaster }
 import { rasterBaseOf, textLayoutOf, textRasterOf } from './fontStore';
 import { contentBounds, instanceRegistration, isEmptyInstance, isLoopBlank, placedElement, placedFrame, placedLevels, type PlacedFrame } from '../core/group';
 import { pixelMemo } from '../core/drawCache';
+import { HATCH_DOT_RADIUS_PX, HATCH_LINE_PX, hatchFillPlan, hatchThumbMatrix, hatchTileFor, hatchTileMatrix, hatchCornerMatrix, type HatchTile, type PresetHatch } from '../core/hatch';
+import { shownHatchTile } from '../core/hatchShown';
+import { activeHatchLookup, hatchLibraryOpen, withHatchEntered } from './hatchStore';
 import { canSkipElement, fillGroupBox, outsideView, strokeBatchBox, viewBoxOf, viewBoxOfRect, type PaintBox } from '../core/viewCull';
 import { batchesOf, loopsOf, type DeviceRect } from '../core/stillEdit';
 import { type Box, type Point, type Segment } from '../core/geometry';
@@ -254,6 +257,172 @@ function drawBitmapFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, item: F
   ctx.restore();
 }
 
+// ---- Hachura ----
+
+/** O ladrilho de uma pronta como caminho (as linhas e os pontos), no espaço do ladrilho: uma vez por pronta, o que os ladrilhos à vista somam com a posição de cada um. */
+interface PresetPaths {
+  readonly lines: Path2D;
+  readonly dots: Path2D;
+}
+const presetPaths = new WeakMap<PresetHatch, PresetPaths>();
+function presetPathsOf(preset: PresetHatch): PresetPaths {
+  let paths = presetPaths.get(preset);
+  if (!paths) {
+    const lines = new Path2D();
+    for (const [a, b] of preset.lines) {
+      lines.moveTo(a[0], a[1]);
+      lines.lineTo(b[0], b[1]);
+    }
+    const dots = new Path2D();
+    for (const d of preset.dots) {
+      dots.moveTo(d[0] + HATCH_DOT_RADIUS_PX, d[1]);
+      dots.arc(d[0], d[1], HATCH_DOT_RADIUS_PX, 0, Math.PI * 2);
+    }
+    presetPaths.set(preset, (paths = { lines, dots }));
+  }
+  return paths;
+}
+
+/**
+ * A área que se pinta de uma região: a caixa dela e o que a tela do contexto mostra (com um pixel de folga); null = nada à vista. Fora do efeito do palco (cull null) a tela é a de exportação
+ * ou de miniatura: o que passa dela não conta ladrilho.
+ */
+function visibleArea(ctx: CanvasRenderingContext2D, box: Box, cull: Cull): Box | null {
+  if (cull === 'all') return null;
+  let sight = cull;
+  if (!sight) {
+    const t = ctx.getTransform();
+    const view = viewBoxOf({ a: t.a, b: t.b, c: t.c, d: t.d, tx: t.e, ty: t.f }, ctx.canvas.width, ctx.canvas.height);
+    const scale = Math.hypot(t.a, t.b);
+    sight = view && scale > 0 ? { view, pixel: 1 / scale } : null;
+  }
+  if (!sight) return box;
+  const { view, pixel } = sight;
+  const area = { minX: Math.max(box.minX, view.minX - pixel), minY: Math.max(box.minY, view.minY - pixel), maxX: Math.min(box.maxX, view.maxX + pixel), maxY: Math.min(box.maxY, view.maxY + pixel) };
+  return area.minX < area.maxX && area.minY < area.maxY ? area : null;
+}
+
+/** As linhas e os pontos da pronta nos ladrilhos das colunas `cols` e linhas `rows`, no espaço da matriz da hachura: um traço de HATCH_LINE_PX, ponta reta, e os discos. */
+function paintPresetTiles(ctx: CanvasRenderingContext2D, tile: HatchTile & { kind: 'preset' }, cols: readonly [number, number], rows: readonly [number, number]): void {
+  const w = tile.period.maxX - tile.period.minX;
+  const h = tile.period.maxY - tile.period.minY;
+  const { lines, dots } = presetPathsOf(tile.preset);
+  const allLines = new Path2D();
+  const allDots = new Path2D();
+  for (let r = rows[0]; r <= rows[1]; r++) {
+    for (let c = cols[0]; c <= cols[1]; c++) {
+      const at = new DOMMatrix([1, 0, 0, 1, c * w, r * h]);
+      if (tile.preset.lines.length) allLines.addPath(lines, at);
+      if (tile.preset.dots.length) allDots.addPath(dots, at);
+    }
+  }
+  ctx.setLineDash([]);
+  ctx.lineWidth = HATCH_LINE_PX;
+  ctx.lineCap = 'butt';
+  ctx.strokeStyle = tile.color;
+  ctx.fillStyle = tile.color;
+  if (tile.preset.lines.length) ctx.stroke(allLines);
+  if (tile.preset.dots.length) ctx.fill(allDots);
+}
+
+/** O maior lado, em pixels, da tela de um ladrilho que vira padrão. */
+const PATTERN_MAX_SIDE = 2048;
+const patternCanvases = new WeakMap<HatchTile, Map<string, ScratchCanvas>>();
+
+/**
+ * Acima de HATCH_MAX_TILES o ladrilho é uma tela só, repetida pelo padrão do canvas: nessa conta cada ladrilho tem poucos pixels. A tela é a do período, na escala em que ele cai na tela (o
+ * que passa do período não entra); a pronta guarda a dela por tamanho.
+ */
+function paintHatchPattern(ctx: CanvasRenderingContext2D, matrix: Matrix, tile: HatchTile, path: Path2D, rule: CanvasFillRule): void {
+  const w = tile.period.maxX - tile.period.minX;
+  const h = tile.period.maxY - tile.period.minY;
+  const t = ctx.getTransform();
+  const device = Math.sqrt(Math.abs((t.a * t.d - t.b * t.c) * (matrix.a * matrix.d - matrix.b * matrix.c)));
+  const k = Math.min(Math.max(device, 1), PATTERN_MAX_SIDE / Math.max(w, h));
+  const [tw, th] = [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))];
+  const key = `${tw},${th}`;
+  let canvas = tile.kind === 'preset' ? patternCanvases.get(tile)?.get(key) : undefined;
+  if (!canvas) {
+    canvas = newCanvas(tw, th);
+    const c = context2d(canvas);
+    const [kx, ky] = [tw / w, th / h];
+    c.setTransform(kx, 0, 0, ky, -tile.period.minX * kx, -tile.period.minY * ky);
+    if (tile.kind === 'preset') {
+      paintPresetTiles(c, tile, [0, 0], [0, 0]);
+      let per = patternCanvases.get(tile);
+      if (!per) patternCanvases.set(tile, (per = new Map()));
+      per.set(key, canvas);
+    } else drawShown(c, tile.content, 1 / Math.min(kx, ky));
+  }
+  const pattern = ctx.createPattern(canvas, 'repeat');
+  if (!pattern) return;
+  const corner = hatchCornerMatrix(matrix, tile.period);
+  pattern.setTransform(new DOMMatrix([corner.a / (tw / w), corner.b / (tw / w), corner.c / (th / h), corner.d / (th / h), corner.tx, corner.ty]));
+  ctx.fillStyle = pattern;
+  ctx.fill(path, rule);
+}
+
+/**
+ * A hachura de um grupo de preenchimento, recortada pela região: o ladrilho (pronta ou o quadro 1 do símbolo) repetido pela matriz nos ladrilhos que a vista alcança (hatchFillPlan). As prontas saem num
+ * caminho só (traço e discos de uma vez); as de símbolo ladrilho a ladrilho, pelo mesmo desenho do palco. O símbolo que não está na Library é o vermelho do bitmap que falta; o ciclo e o fundo
+ * demais não desenham; um ladrilho vazio ou sem área também não. Sem Library aberta (a página do HTML Canvas) a de símbolo não desenha.
+ */
+function drawHatchFill(ctx: CanvasRenderingContext2D, fill: Fill, path: Path2D, box: Box | null, rule: CanvasFillRule, cull: Cull): void {
+  const hatch = fill.hatch!;
+  const found = hatchTileFor(hatch, activeHatchLookup());
+  if (found === 'missing') {
+    if (hatchLibraryOpen()) {
+      ctx.fillStyle = MISSING_BITMAP_FILL_COLOR;
+      ctx.fill(path, rule);
+    }
+    return;
+  }
+  const area = found && box ? visibleArea(ctx, box, cull) : null;
+  if (!found || !area) return;
+  const tile = shownHatchTile(hatch, found);
+  const plan = hatchFillPlan(hatch.matrix, tile, area);
+  if (plan.kind === 'none') return;
+  const m = hatch.matrix;
+  ctx.save();
+  ctx.clip(path, rule);
+  if (plan.kind === 'pattern') {
+    if (tile.kind === 'preset') paintHatchPattern(ctx, m, tile, path, rule);
+    else withHatchEntered(hatch.source, () => paintHatchPattern(ctx, m, tile, path, rule));
+  } else if (tile.kind === 'preset') {
+    ctx.transform(m.a, m.b, m.c, m.d, m.tx, m.ty);
+    paintPresetTiles(ctx, tile, plan.cols, plan.rows);
+  } else {
+    // Um pixel do dispositivo nas unidades do ladrilho: a matriz escala, o zoom já está no contexto.
+    const t = ctx.getTransform();
+    const pixel = 1 / Math.max(Math.sqrt(Math.abs((t.a * t.d - t.b * t.c) * (m.a * m.d - m.b * m.c))), 1e-9);
+    withHatchEntered(hatch.source, () => {
+      for (let r = plan.rows[0]; r <= plan.rows[1]; r++) {
+        for (let c = plan.cols[0]; c <= plan.cols[1]; c++) {
+          const tm = hatchTileMatrix(m, tile.period, c, r);
+          ctx.save();
+          ctx.transform(tm.a, tm.b, tm.c, tm.d, tm.tx, tm.ty);
+          drawShown(ctx, tile.content, pixel);
+          ctx.restore();
+        }
+      }
+    });
+  }
+  ctx.restore();
+}
+
+/**
+ * A miniatura de uma hachura (a lista do Color e as caixas de cor): o retângulo de `w` por `h` ladrilhado na escala da miniatura (hatchThumbMatrix), que ignora a matriz da hachura.
+ * Sem o ladrilho (símbolo que a Library aberta não tem, ou vazio) nada é desenhado.
+ */
+export function drawHatchThumb(ctx: CanvasRenderingContext2D, fill: Fill, w: number, h: number): void {
+  const hatch = fill.hatch;
+  const found = hatch && hatchTileFor(hatch, activeHatchLookup());
+  if (!hatch || !found || found === 'missing') return;
+  const path = new Path2D();
+  path.rect(0, 0, w, h);
+  drawHatchFill(ctx, { ...fill, hatch: { ...hatch, matrix: hatchThumbMatrix(found.period) } }, path, { minX: 0, minY: 0, maxX: w, maxY: h }, 'nonzero', null);
+}
+
 function drawFillsIn(ctx: CanvasRenderingContext2D, shape: Shape, cull: Cull) {
   const items = fillItemsOf(shape);
   items.forEach((item, i) => {
@@ -270,6 +439,10 @@ function drawFillsIn(ctx: CanvasRenderingContext2D, shape: Shape, cull: Cull) {
     }
     if (fill.bitmap) {
       drawBitmapFill(ctx, fill.bitmap, item, shape);
+      return;
+    }
+    if (fill.hatch) {
+      drawHatchFill(ctx, fill, fillPathOf(item), item.box, 'nonzero', cull);
       return;
     }
     // Com gradiente, a caixa dos laços decide o intervalo do Overflow; a elipse (radial deformado) é pintada à parte.
@@ -294,6 +467,10 @@ export function drawTweenFrame(ctx: CanvasRenderingContext2D, frame: TweenFrame,
   for (const { fill, loops } of frame.fills) {
     const path = new Path2D();
     loops.forEach((loop) => tracePath(path, loop));
+    if (fill.hatch) {
+      drawHatchFill(ctx, fill, path, boxOfSegments(loops.flat() as Segment[]), 'evenodd', cullOf(ctx));
+      continue;
+    }
     const box = fill.gradient ? boxOfSegments(loops.flat() as Segment[]) : null;
     const paint = box ? canvasPaint(ctx, fill, box) : fill.color;
     if (paint === null) {
@@ -706,7 +883,8 @@ export function withStageSampling<T>(draw: () => T, offset?: readonly [number, n
 
 /**
  * O documento de telas: a tela atual no palco (e a exportação dela) segue outra conta de posição (bitmapSampling.ts, `SampleView.screens`): as translações das telas da raiz até a
- * atual, a escala exata da vista e o buffer do filtro no pixel inteiro. null = documento comum, a regra de sempre.
+ * atual e a escala exata da vista. O buffer do filtro (e o do Cache as bitmap) vai ao pixel inteiro mais próximo no palco; na imagem exportada (`ScreenChain.exported`) fica na posição
+ * exata e o bitmap sai misturado com o pixel vizinho, 1 nível mais escuro (a mistura vem no plano e sai em sampleBitmap: o desenho não mistura nada). null = documento comum, a regra de sempre.
  */
 let screenSampling: ScreenChain | null = null;
 
@@ -751,10 +929,10 @@ export function withRasterShift<T>(dx: number, dy: number, draw: () => T): T {
 
 /**
  * O que muda o desenho dos bitmaps além da transformação: a chave do raster de uma instância com filtro leva isto, para a tela guardada não valer em outra conta. Os buffers
- * (e os níveis deles) são fixos por elemento, então só as telas e o deslocamento da tela à parte entram.
+ * (e os níveis deles) são fixos por elemento, então só as telas, se a conta é a da imagem exportada (o raster do palco não vale nela) e o deslocamento da tela à parte entram.
  */
 export function samplingKey(): string {
-  const screens = screenSampling ? `|t${screenSampling.x.join(',')};${screenSampling.y.join(',')}` : '';
+  const screens = screenSampling ? `|t${screenSampling.x.join(',')};${screenSampling.y.join(',')}${screenSampling.exported ? '|e' : ''}` : '';
   return rasterShift[0] !== 0 || rasterShift[1] !== 0 ? `${screens}|s${rasterShift[0]},${rasterShift[1]}` : screens;
 }
 
@@ -770,11 +948,11 @@ function sampleSpace(ctx: CanvasRenderingContext2D): SampleSpace | null {
   if (t.b !== 0 || t.c !== 0 || !(t.a > 0) || !(t.d > 0)) return null;
   const base = stageSampling?.offset ?? NO_OFFSET;
   const offset: readonly [number, number] = rasterShift === NO_OFFSET ? base : [base[0] + rasterShift[0], base[1] + rasterShift[1]];
-  // Num documento de telas a escala é a exata do contexto, sem os 61 ppm da vista do palco comum, e o contexto traz as telas somadas na origem.
-  const axis = (device: number, origin: number, screens: readonly number[] | undefined): SampleView =>
-    screens ? { scale: device, origin, screens } : { scale: stageSampling ? stageSampleScale(device) : device, origin };
+  // Num documento de telas a escala é a exata do contexto, sem os 61 ppm da vista do palco comum, e o contexto traz as telas somadas na origem; a vista leva também se é a da imagem exportada.
+  const axis = (device: number, origin: number, name: 'x' | 'y'): SampleView =>
+    screenSampling ? screenSampleView(screenSampling, name, device, origin) : { scale: stageSampling ? stageSampleScale(device) : device, origin };
   return {
-    view: { x: axis(t.a, t.e + offset[0], screenSampling?.x), y: axis(t.d, t.f + offset[1], screenSampling?.y) },
+    view: { x: axis(t.a, t.e + offset[0], 'x'), y: axis(t.d, t.f + offset[1], 'y') },
     visible: { x: offset[0], y: offset[1], w: ctx.canvas.width, h: ctx.canvas.height },
     offset,
   };

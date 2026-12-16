@@ -9,7 +9,7 @@ import { withDecodedMp3 } from './importDecode';
 import { collectEmbeddedFonts, ensureFonts, hiddenFontMappings, refreshFontCatalog, setFontMapping } from './fontCache';
 import { editFontMappingPlan, fontMappingRows, missingFonts, openFontMappingAction, rememberFontMapping, replaceFontMapping, withTrueFamilies, type FontMappingDialogPlan, type FontMappingRow } from '../core/text/fonts';
 import { resolveFontItems } from '../core/text/fontSymbol';
-import { cancelLoadedRows, fontsToStore, revertRowsOf, type FontFilePick } from '../core/text/userFonts';
+import { cancelLoadedRows, fontStoreFailureText, fontsToStore, revertRowsOf, type FontFilePick } from '../core/text/userFonts';
 import { resolveTexts } from '../core/text/layout';
 import type { FontFaceInfo } from '../core/text/sfnt';
 import { useEffect, useRef, useState } from 'react';
@@ -18,7 +18,7 @@ import { MCP_FILE_BUSY_TEXT, mcpUnsavedText, writeFailureText, type McpFileDone 
 import { failOutcome, okOutcome, type McpOutcome } from '../core/mcp/world';
 import type { DocumentPropertiesChange } from '../core/documentProperties';
 import { createDocument, FACTORY_DOCUMENT_DEFAULTS, type DocumentDefaults, type Doc } from '../core/document';
-import { directNewRequest, FACTORY_NEW_DOCUMENT_MEMORY, newDocumentFrom, openNewDocumentDialog, type NewDocumentDialogState, type NewDocumentMemory, type NewDocumentRequest, type NewDocumentStep } from '../core/newDocument';
+import { directNewRequest, FACTORY_NEW_DOCUMENT_MEMORY, newDocumentFrom, newDocumentOpening, openNewDocumentDialog, type NewDocumentDialogState, type NewDocumentOpening, type NewDocumentMemory, type NewDocumentRequest, type NewDocumentStep } from '../core/newDocument';
 import { importFla, type FlaImportResult, type FlaOpenView } from '../core/fla/import';
 import { flaFailureText } from '../core/fla/tree';
 import { openArgumentFiles, type OpenRequest } from '../core/launchFiles';
@@ -27,6 +27,7 @@ import { primitiveOutputLines } from '../core/fla/primitives';
 import { importXflFolder, xflContainerFailure } from '../core/xfl/import';
 import { flaSaveNotice } from '../core/fla/write/omissions';
 import { flaTreeFromDocument } from '../core/fla/write/fromDocument';
+import { hatchOutputLines, type HatchConversionReport } from '../core/hatchConvert';
 import { writeFlaTree } from '../core/fla/write/writeFla';
 import { parseDocument, serializeDocument } from '../core/nfl';
 import { closeAllDocuments, revertEnabled, saveAllDocuments, type SaveOutcome } from '../core/fileCommands';
@@ -48,8 +49,8 @@ export interface DocumentTarget {
 export interface FileActionsDeps {
   /** A opção efetiva da pasta do Open (null = como o original: o sistema escolhe). */
   openFolder?(): FolderPref | null;
-  /** Abre uma aba nova no fim, que vira a da frente; `view` (o .fla aberto) começa na camada e no quadro atuais do arquivo. */
-  openDocument(doc: Doc, file: DocumentFile, view?: FlaOpenView): void;
+  /** Abre uma aba nova no fim, que vira a da frente; `view` (o .fla aberto) começa na camada e no quadro atuais do arquivo; `opening` (o New da apresentação) pede Fit in Window e o painel "Screen". */
+  openDocument(doc: Doc, file: DocumentFile, view?: FlaOpenView, opening?: NewDocumentOpening): void;
   /** Traz o documento `id` para a frente (o já aberto). */
   activate(id: number, via: SwitchVia): void;
   target(id: number): DocumentTarget;
@@ -95,6 +96,14 @@ export interface FileActionsDeps {
   startupHold?(): boolean;
   /** O contador do Untitled (restorePlan o lê e devolve o novo). */
   untitledCounter?: { get(): number; set(n: number): void };
+}
+
+/** O arquivo lido sem janela e sem aba (a linha de comando): o documento pronto, o que o .fla deixou de fora, as fontes que faltam e as linhas do Output da abertura. */
+export interface QuietFile {
+  readonly doc: Doc;
+  readonly notice: OmittedNotice | null;
+  readonly missingFonts: readonly string[];
+  readonly output: readonly string[];
 }
 
 export type Prompt =
@@ -161,6 +170,8 @@ export interface FileActions {
   openDropped(path: string): Promise<boolean>;
   /** Soltar mídia sem documento: um Untitled novo (padrões da General lembrada) dentro de flushSync, para a aba nova já ser a da frente quando o import roda. */
   newForDrop(): void;
+  /** O mesmo Open sem janela, sem aba e sem Open Recent (a linha de comando): a falha volta em `failed`; a Font Mapping não abre. */
+  loadQuiet(path: string): Promise<QuietFile | { failed: string }>;
   /** O que o MCP pede, sem janela. Nenhum é passo de Desfazer. */
   mcp: {
     /** Uma ação de arquivo rodando (busy) ou um aviso, pergunta ou janela do sistema aberta (prompt). */
@@ -307,7 +318,7 @@ export function useFileActions(deps: FileActionsDeps): FileActions {
     const stored = await window.host?.storeUserFonts?.(paths);
     const failed = stored ? stored.failed : paths.map((path) => ({ path, message: 'The font folder is not available.' }));
     await refreshFontCatalog([...(stored?.stored ?? []), ...(stored?.removed ?? [])]);
-    const warnings = failed.map((f) => `Could not save the font file "${fileNameOf(f.path)}". ${f.message}`);
+    const warnings = failed.map((f) => fontStoreFailureText(fileNameOf(f.path), f.message));
     return { rows: failed.length > 0 ? revertRowsOf(initial, rows, failed.map((f) => f.path)) : rows, env: await ensureFonts(doc), warnings };
   }
 
@@ -416,11 +427,13 @@ export function useFileActions(deps: FileActionsDeps): FileActions {
     // Com Embed fonts ligado o Save junta o arquivo de cada face usada (o que a regra de core/text/embeddedFonts.ts manda embutir).
     const saved = t.saved();
     let result;
+    let hatch: HatchConversionReport | undefined;
     if (saveFormatOf(path) === 'fla') {
-      // O .fla do original não leva tudo (bitmap, texto, filtros...): o aviso diz o que fica de fora e Cancel não grava.
+      // O .fla do original não leva tudo (bitmap, texto, filtros...): o aviso diz o que fica de fora e Cancel não grava. A hachura vira formas (a conversão é uma cópia: o documento aberto não muda).
       let bytes: Uint8Array;
       try {
-        const { tree, omissions } = flaTreeFromDocument(saved);
+        const { tree, omissions, hatch: converted } = flaTreeFromDocument(saved);
+        hatch = converted;
         const notice = flaSaveNotice(fileNameOf(path), omissions);
         if (notice && !(await askSaveNotice(notice))) return 'failed';
         bytes = writeFlaTree(tree, saved.name);
@@ -437,6 +450,8 @@ export function useFileActions(deps: FileActionsDeps): FileActions {
     }
     t.setFile(markSaved(t.file(), path));
     updateRecent((list) => addRecent(list, path, ignoreCase));
+    // A hachura que passou do teto de densidade ficou vazia no arquivo: o Output diz.
+    if (hatch) d().output?.(hatchOutputLines(fileNameOf(path), hatch));
     return 'saved';
   }
   const writeTo = async (t: DocumentTarget, path: string): Promise<boolean> => (await writeOutcome(t, path)) === 'saved';
@@ -590,7 +605,9 @@ export function useFileActions(deps: FileActionsDeps): FileActions {
     // O New do MCP junta os campos dados (já conferidos como o Document Properties) ao padrão do documento.
     const fresh = newDocumentFrom(request, untitledName(n), { ...(d().newDocumentDefaults?.() ?? FACTORY_DOCUMENT_DEFAULTS), ...documentDefaultsOf(change) });
     const view = d().newDocumentView;
-    d().openDocument(view ? view(fresh) : fresh, untitledFile(n));
+    // A apresentação nasce alterada (asterisco), em Fit in Window e com o painel "Screen"; os outros tipos, como sempre.
+    const opening = newDocumentOpening(request);
+    d().openDocument(view ? view(fresh) : fresh, opening.dirty ? { ...untitledFile(n), dirty: true } : untitledFile(n), undefined, opening);
   }
 
   /** As perguntas e o fechamento dos documentos: o nome na pergunta é o do documento (a aba da frente não muda), o Save grava o dele. */
@@ -708,10 +725,12 @@ export function useFileActions(deps: FileActionsDeps): FileActions {
         const saved = d().target(id).saved();
         let data: string | Uint8Array;
         let omitted: OmittedNotice | null = null;
+        let hatch: HatchConversionReport | undefined;
         if (saveFormatOf(path) === 'fla') {
           // Sem janela; o que o .fla leva de fora volta no resultado.
           try {
-            const { tree, omissions } = flaTreeFromDocument(saved);
+            const { tree, omissions, hatch: converted } = flaTreeFromDocument(saved);
+            hatch = converted;
             omitted = flaSaveNotice(fileNameOf(path), omissions);
             data = writeFlaTree(tree, saved.name);
           } catch (e) {
@@ -723,6 +742,7 @@ export function useFileActions(deps: FileActionsDeps): FileActions {
         const t = d().target(id);
         flushSync(() => t.setFile(markSaved(t.file(), path)));
         updateRecent((list) => addRecent(list, path, ignoreCase));
+        if (hatch) d().output?.(hatchOutputLines(fileNameOf(path), hatch));
         return okOutcome({ document: id, bytes: typeof data === 'string' ? new TextEncoder().encode(data).length : data.length, ...(saveFormatOf(path) === 'fla' ? { omitted } : {}) });
       } finally {
         busy.current = false;
@@ -747,6 +767,7 @@ export function useFileActions(deps: FileActionsDeps): FileActions {
   }
 
   const actions: FileActions = {
+    loadQuiet,
     mcp,
     restoreRecovered,
     prompt,

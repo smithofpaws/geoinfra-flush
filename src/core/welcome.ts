@@ -5,6 +5,7 @@
 import {
   directNewRequest,
   NEW_DOCUMENT_TYPES,
+  requestOfType,
   templatesIn,
   type NewDocumentMemory,
   type NewDocumentRequest,
@@ -43,6 +44,8 @@ export interface LaunchInfo {
   readonly theme?: UiTheme;
   /** Lote e e2e sem startup.honorHideUnavailable: as caixas "Hide features unavailable", "Show theme switcher" e "Stroke hinting on by default" partem desmarcadas nesta execução. */
   readonly originalInterface?: true;
+  /** Exportação pela linha de comando: a janela nasce escondida, com o Untitled-1 e sem On launch nem tela de boas-vindas (vale também `automation`). */
+  readonly cli?: true;
 }
 export const LAUNCH_ARG_PREFIX = '--flush-launch=';
 /** Só grava o que está presente: as strings de antes do totalMemory e do tema não mudam. */
@@ -53,6 +56,7 @@ export const launchArgument = (info: LaunchInfo): string =>
     ...(info.totalMemory === undefined ? {} : { totalMemory: info.totalMemory }),
     ...(info.theme === undefined ? {} : { theme: info.theme }),
     ...(info.originalInterface === true ? { originalInterface: true } : {}),
+    ...(info.cli === true ? { cli: true } : {}),
   });
 
 /** Ausente ou inválido → a partida de verdade (`automation: false`). */
@@ -61,12 +65,13 @@ export function parseLaunchArgument(argv: readonly string[]): LaunchInfo {
   if (arg === undefined) return { automation: false };
   try {
     const raw: unknown = JSON.parse(arg.slice(LAUNCH_ARG_PREFIX.length));
-    const { automation, totalMemory, theme, originalInterface } = (raw as { automation?: unknown; totalMemory?: unknown; theme?: unknown; originalInterface?: unknown } | null) ?? {};
+    const { automation, totalMemory, theme, originalInterface, cli } = (raw as { automation?: unknown; totalMemory?: unknown; theme?: unknown; originalInterface?: unknown; cli?: unknown } | null) ?? {};
     return {
-      automation: automation === true,
+      automation: automation === true || cli === true,
       ...(typeof totalMemory === 'number' && Number.isFinite(totalMemory) && totalMemory > 0 ? { totalMemory } : {}),
       ...(theme === 'dark' || theme === 'light' ? { theme } : {}),
       ...(originalInterface === true ? { originalInterface: true as const } : {}),
+      ...(cli === true ? { cli: true as const } : {}),
     };
   } catch {
     return { automation: false };
@@ -137,13 +142,11 @@ export function welcomeRecentItems(recent: readonly string[], exists: (path: str
 
 // ---- Create New e Create from Template ----
 
-/** O Create New: os mesmos 2 tipos da General, na mesma ordem (o original lista 8). */
+/** O Create New: os mesmos 3 tipos da General, na mesma ordem (o original lista 8 e não tem a apresentação: ela é uma decisão do Flush). */
 export const WELCOME_CREATE_NEW: readonly NewDocumentType[] = NEW_DOCUMENT_TYPES;
 
 /** O pedido do clique: igual ao da General. */
-export function welcomeCreateRequest(id: NewDocumentTypeId): NewDocumentRequest {
-  return { kind: 'general', script: WELCOME_CREATE_NEW.find((x) => x.id === id)!.script };
-}
+export const welcomeCreateRequest = (id: NewDocumentTypeId): NewDocumentRequest => requestOfType(id);
 
 export type WelcomeTemplateItem = { readonly kind: 'category'; readonly category: string } | { readonly kind: 'more' };
 

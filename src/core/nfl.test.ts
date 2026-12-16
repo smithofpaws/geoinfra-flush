@@ -106,7 +106,7 @@ describe('formato do arquivo', () => {
     expect(raw.format).toBe('flush-document');
     expect(raw.version).toBe(1);
     expect(NFL_FORMAT).toBe('flush-document');
-    expect(NFL_VERSION).toBe(3);
+    expect(NFL_VERSION).toBe(4);
     expect(raw.name).toBeUndefined();
     expect(raw.timelines[0].layers[0].keyframes[0].edges).toEqual([]);
   });
@@ -190,7 +190,7 @@ describe('arquivos ruins', () => {
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.error.code).toBe('newer-version');
-      expect(r.error.message).toBe('This document was saved in format version 7, newer than this Flush can read (version 3).');
+      expect(r.error.message).toBe('This document was saved in format version 7, newer than this Flush can read (version 4).');
     }
   });
 
@@ -397,7 +397,7 @@ describe('grupos', () => {
     const json = JSON.parse(text).timelines[0].layers[0].keyframes[0];
     expect(json.elements[0].type).toBe('group');
     expect(json.elements[0].elements[0].elements[0].type).toBe('group');
-    expect(NFL_VERSION).toBe(3);
+    expect(NFL_VERSION).toBe(4);
   });
 
   it('trechos (runs) dentro do grupo: mesmo objeto nas arestas do trecho depois de ler', () => {
@@ -484,7 +484,7 @@ describe('Drawing Objects', () => {
     expect(r.doc).toEqual(doc);
     expect(keyOf(r.doc).elements[1]!.drawingObject).toBe(true);
     expect(keyOf(r.doc).elements[2]).not.toHaveProperty('drawingObject');
-    expect(NFL_VERSION).toBe(3);
+    expect(NFL_VERSION).toBe(4);
   });
 
   it('grupo sem a chave drawingObject continua grupo (arquivo antigo abre igual)', () => {
@@ -537,7 +537,7 @@ describe('matriz de grupos e Drawing Objects', () => {
     expect(keyOf(r.doc).elements[0]!.matrix).toEqual(turn);
     expect('matrix' in keyOf(r.doc).elements[2]!).toBe(false);
     // O formato continua o 1: um Flush anterior ignora a chave e mostra o conteúdo sem a transformação.
-    expect(NFL_VERSION).toBe(3);
+    expect(NFL_VERSION).toBe(4);
   });
 
   it('na matriz vira 0 no arquivo', () => {
@@ -894,7 +894,7 @@ describe('elemento travado', () => {
     expect(r.doc).toEqual(doc);
     expect(keyOf(r.doc).elements[2]!.locked).toBe(true);
     expect('locked' in keyOf(r.doc).elements[3]!).toBe(false);
-    expect(NFL_VERSION).toBe(3);
+    expect(NFL_VERSION).toBe(4);
     for (const g of [{ type: 'group' }, { type: 'group', locked: false }]) {
       const o = parseDocument(file([g]), 'x');
       expect(o.ok && keyOf(o.doc).elements).toEqual([{ kind: 'group', shape: { edges: [] }, elements: [] }]);
@@ -2341,8 +2341,8 @@ describe('item de fonte e fontes embutidas', () => {
     expect(r.ok && r.doc.embeddedFonts?.[0]!.bytes.length).toBe(12 * 1024 * 1024);
   });
 
-  it('arquivo com fontes grava version 2 (o Flush de versão 1 avisa: newer-version; a versão 4 ainda não existe)', () => {
-    const r = parseDocument(JSON.stringify({ format: NFL_FORMAT, version: 4 }), 'x');
+  it('arquivo com fontes grava version 2 (o Flush de versão 1 avisa: newer-version; a versão 5 ainda não existe)', () => {
+    const r = parseDocument(JSON.stringify({ format: NFL_FORMAT, version: 5 }), 'x');
     expect(!r.ok && r.error.code).toBe('newer-version');
   });
 });
@@ -2515,7 +2515,7 @@ describe('.nfl com telas', () => {
     expect(doc.screens!.screens[1]!.params).toHaveLength(5);
   });
   it('versão 3 só com telas', () => {
-    expect(NFL_VERSION).toBe(3);
+    expect(NFL_VERSION).toBe(4);
     expect(JSON.parse(serializeDocument(screensDocument(1))).version).toBe(3);
     expect(JSON.parse(serializeDocument(createDocument('x'))).version).toBe(1);
   });
@@ -2539,7 +2539,7 @@ describe('.nfl com telas', () => {
   });
   it('um Flush de versão 2 recusa o arquivo de telas como versão mais nova', () => {
     const json = JSON.parse(serializeDocument(screensDocument(1)));
-    json.version = 4;
+    json.version = 5;
     expect(parseDocument(JSON.stringify(json), 'x')).toMatchObject({ ok: false, error: { code: 'newer-version' } });
   });
 });

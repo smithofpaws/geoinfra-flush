@@ -5,6 +5,7 @@
 // (o estado delas é de src/core/exportJob.ts); o arquivo só é gravado no fim, de uma vez.
 // O SWF (Export Movie, Publish, Test Movie, Test Scene e a Publish Preview) também sai do Worker, todos pela mesma janela (exportProgress.ts: "Exporting SWF Movie",
 // "Publishing"); o arquivo é gravado dentro da janela e, no Test Movie, a janela do filme só abre depois que ela fecha.
+// O Test Movie de uma apresentação de telas não faz SWF: a página do Export HTML Canvas (o mesmo job `html`, "Exporting HTML Canvas") sai da memória direto para a janela do filme.
 
 import { useRef, useState } from 'react';
 import type { Doc } from '../core/document';
@@ -22,7 +23,9 @@ import {
 } from '../core/exportDialog';
 import { exportTooLarge } from '../core/exportImage';
 import { exportProgressTitle, exportStepsTotal, type ExportJob } from '../core/exportJob';
+import { HTML_PROGRESS_TITLE, htmlStepsTotal, htmlTestMovieLines, testMovieHtmlOptions } from '../core/htmlCanvas/exportHtml';
 import { gifAreas, gifMovieOf } from '../core/gifExport';
+import { hatchOutputLines, type HatchConversionReport } from '../core/hatchConvert';
 import {
   ALL_MOVIE_FORMATS,
   exportMovieFilters,
@@ -41,6 +44,8 @@ import {
 import { publishHtml } from '../core/publishHtml';
 import { previewCopyPaths, previewHtml, publishPreviewOpens, type PublishPreviewItem } from '../core/publishPreview';
 import { publishPlan, runPublish } from '../core/publishRun';
+import { currentScreen } from '../core/screenTree';
+import { slideShowPlan, slideStopFrom, testMovieKind } from '../core/slideshow';
 import { fileNameOf, type DocumentFile } from '../core/session';
 import type { ExportOptionsRequest } from './exportActions';
 import { folderStartDirs, type FolderPref } from '../core/extraOptions';
@@ -49,6 +54,7 @@ import { PUBLISH_PROGRESS_TITLE, SWF_PROGRESS_TITLE, swfStepsTotal } from '../co
 import { ruffleDefaultFonts } from '../core/testMovieControl';
 import { singleFaceFont, type FontFaceInfo } from '../core/text/sfnt';
 import { loadedFontCatalog } from './fontCache';
+import { loadPlayerSource } from './htmlCanvas/playerSource';
 import { setTestMovieOpen } from './framePrefetch';
 import { withExportProgress, type ExportProgress } from './exportProgress';
 import { videoFormatsAvailable } from './videoEncode';
@@ -72,12 +78,16 @@ export interface PublishActionsDeps {
   tell(text: string): Promise<void>;
   /** Traz o Output para a frente (ws.showInFront('output')). */
   showOutput(): void;
+  /** Soma linhas ao Output (a hachura que passou do teto de densidade ficou vazia no arquivo). */
+  output?(lines: readonly string[]): void;
   /** Com Open test movie in tabs marcada, a caixa da área do palco (px de conteúdo da janela principal) onde o filme abre como aba; null = janela própria. */
   testMovieTab?(): { x: number; y: number; width: number; height: number } | null;
   /** O id de sessão do documento da frente (a pasta da cópia da prévia). */
   docKey(): string;
   /** O filme abriu em aba: o App mostra a aba `<nome>.swf` na frente. */
   onTestMovieTab?(title: string): void;
+  /** O número "n / total" da página de uma apresentação (a opção do Flush, só com as opções ligadas). */
+  slideNumber?(): boolean;
 }
 
 export interface PublishSettingsRequest {
@@ -111,7 +121,11 @@ export interface PublishActions {
   openSettings(): void;
   exportMovie(): Promise<void>;
   publish(): Promise<void>;
-  testMovie(): Promise<void>;
+  /**
+   * Control > Test Movie (Ctrl+Enter). Numa apresentação de telas abre a página da apresentação na janela do Test Movie, começando na primeira parada ('first') ou na da tela atual ('current', o
+   * item Test Movie from Current Slide do Flush); sem apresentação, o SWF de sempre (o `from` não conta); formulário e documento sem tela de Test Movie: nada.
+   */
+  testMovie(from?: 'first' | 'current'): Promise<void>;
   /** Control > Test Scene: como testMovie, com testSceneDoc() e testScenePath; o título da janela e da aba = o nome do arquivo. */
   testScene(): Promise<void>;
   /** File > Publish Preview e F12 (item 'default'): publica todos os formatos marcados (o mesmo do Publish) e abre o pedido; desabilitado não faz nada. */
@@ -182,7 +196,10 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
       const out = await r.run(job);
       // O GIF sempre grava: bytes null aqui seria erro do Worker, não um Yes antes da 1ª imagem.
       if (job.kind === 'gif' && !out?.bytes) throw new Error('A exportação do GIF não devolveu bytes');
-      if (out?.bytes) await writeOut(target, out.bytes);
+      if (out?.bytes) {
+        await writeOut(target, out.bytes);
+        if (out.hatch) latest.current.output?.(hatchOutputLines(fileNameOf(target), out.hatch));
+      }
     });
   }
 
@@ -259,6 +276,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
       let bytes: Uint8Array | null = null;
       let htmlText: string | null = null;
       let faces: readonly FontFaceInfo[] | undefined;
+      let hatch: HatchConversionReport | undefined;
       // Nada marcado: nada a gravar, sem janela (como hoje).
       if (plan.total === 0) return { swfPath: null, swfBytes: null, htmlText, doc };
       const written = await withExportProgress(setProgress, PUBLISH_PROGRESS_TITLE, plan.total, (r) =>
@@ -268,6 +286,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
             const out = await r.run({ kind: 'swf', doc, settings: s, deviceFaces });
             bytes = out?.bytes ?? null;
             faces = out?.deviceFaces;
+            hatch = out?.hatch;
             return bytes;
           },
           write: async (path, data) => {
@@ -292,6 +311,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
       );
       // Um Yes: o que ficou gravado fica (o .swf novo e o .html antigo, ou nada), e a prévia não abre.
       if (written.length < plan.steps.length) return null;
+      if (hatch && targets.swf) latest.current.output?.(hatchOutputLines(fileNameOf(targets.swf), hatch));
       return { swfPath: targets.swf, swfBytes: bytes, htmlText, doc, ...(faces ? { deviceFaces: faces } : {}) };
     } catch (err) {
       await failed(fileNameOf(current), err);
@@ -401,6 +421,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
         const out = await r.run({ kind: 'swf', doc, settings: s, deviceFaces: true });
         if (!out?.bytes) return null;
         await writeOut(target, out.bytes);
+        if (out.hatch) latest.current.output?.(hatchOutputLines(fileNameOf(target), out.hatch));
         return { bytes: out.bytes, faces: out.deviceFaces };
       });
       if (made) await openMovie(made.bytes, fileNameOf(target), doc, made.faces);
@@ -411,7 +432,51 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
     }
   }
 
-  const testMovie = (): Promise<void> => runTest((full, tempDir) => ({ doc: full, target: testMoviePath(latest.current.file, publishSettingsOf(full), tempDir) }));
+  /**
+   * O Test Movie de uma apresentação: a página (o job `html` do Export HTML Canvas, com Fit to window e o número pela opção do Flush) vai da memória para a janela do filme, sem gravar arquivo. O Yes do
+   * Cancel não abre nada. O Output leva só o que a página não faz (as aproximações) e a hachura que ficou vazia.
+   */
+  async function runSlides(from: 'first' | 'current'): Promise<void> {
+    if (busy.current) return;
+    busy.current = true;
+    const api = window.host;
+    const { file } = latest.current;
+    let title = file.name;
+    try {
+      const tempDir = await api.getTempDir();
+      const doc = latest.current.doc();
+      const s = publishSettingsOf(doc);
+      title = fileNameOf(testMoviePath(file, s, tempDir));
+      const plan = slideShowPlan(doc);
+      const start = from === 'current' && plan ? slideStopFrom(plan, currentScreen(doc)?.id ?? null) : 0;
+      const tab = latest.current.testMovieTab?.() ?? null;
+      const player = await loadPlayerSource();
+      const options = testMovieHtmlOptions(title, latest.current.slideNumber?.() ?? false, start);
+      const made = await withExportProgress(setProgress, HTML_PROGRESS_TITLE, htmlStepsTotal(doc), async (r) => {
+        const out = await r.run({ kind: 'html', doc, options, player });
+        if (!out?.bytes || !out.html) return null;
+        return { page: out.bytes, html: out.html, hatch: out.hatch };
+      });
+      if (!made) return;
+      await api.openTestMovie({ page: made.page, title, width: doc.width, height: doc.height, background: doc.backgroundColor, ...(tab ? { tab } : {}) });
+      // Como o filme do Ruffle: com a apresentação tocando, o adiantamento dos quadros do palco espera.
+      setTestMovieOpen(true);
+      if (tab) latest.current.onTestMovieTab?.(title);
+      latest.current.output?.([...htmlTestMovieLines(title, made.html), ...(made.hatch ? hatchOutputLines(title, made.hatch) : [])]);
+      latest.current.showOutput();
+    } catch (err) {
+      await failed(title, err);
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  const testMovie = (from: 'first' | 'current' = 'first'): Promise<void> => {
+    const kind = testMovieKind(latest.current.doc());
+    if (kind === null) return Promise.resolve();
+    if (kind === 'slides') return runSlides(from);
+    return runTest((full, tempDir) => ({ doc: full, target: testMoviePath(latest.current.file, publishSettingsOf(full), tempDir) }));
+  };
   const testScene = (): Promise<void> =>
     runTest((_full, tempDir) => {
       const test = latest.current.testSceneDoc();

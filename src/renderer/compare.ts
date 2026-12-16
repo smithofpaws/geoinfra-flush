@@ -32,6 +32,8 @@ import { importFla } from '../core/fla/import';
 import { libraryPath } from '../core/library';
 import { fadeContent, type BackdropContent } from '../core/editInPlace';
 import { screenStage, switchScreen } from '../core/screens';
+import { slideExportFrame, slideShowPlan } from '../core/slideshow';
+import { htmlCanvasPlan } from '../core/htmlCanvas/layout';
 import { exportSvg } from '../core/svgExport';
 import { composeGifFrames, readGif } from '../core/gif';
 import { gifTimelineFrames, overBackground } from '../core/gifCompare';
@@ -39,6 +41,7 @@ import { gifOptionsOf, gifSceneOf, type GifEntryJson } from '../core/gifScenario
 import { encodeJpeg } from '../core/jpeg';
 import { quantizeWebPalette, WEB_PALETTE, type RgbaImage } from '../core/png';
 import { renderExportImage } from './exportImage';
+import { paintSlideFrame } from './framePaint';
 import { gifBytes } from './gifBytes';
 import { drawElements, drawFrame, drawOnionFrame, drawShape, drawShown, withScreenSampling, withStageSampling, withTextAuthoring } from './drawShape';
 import { fontEnvironment, installFonts } from './fontCache';
@@ -120,8 +123,8 @@ export interface CompareInput {
    * O palco de um .fla (bytes em base64): abre com importFla e desenha o quadro atual pelo caminho do Export Image (exportSource, exportPlan 'full' a 72 dpi,
    * renderExportImage com fundo transparente), como o exportPNG do original que gerou `refPng`.
    */
-  /** `frame`: o quadro a partir de 0; ausente = o de abertura do .fla. */
-  flaScene?: { fla: string; name: string; frame?: number };
+  /** `frame`: o quadro a partir de 0; ausente = o de abertura do .fla. `screen`: o nome da tela de um documento de telas que vira a atual antes da exportação (a imagem exportada dela). */
+  flaScene?: { fla: string; name: string; frame?: number; screen?: string };
   /**
    * O palco de um .fla com Library, instâncias e bitmaps (bytes em base64) desenhado pelo caminho do palco (drawFrame com a Library, depois de decodificar
    * as mídias): `frame` a partir de 0 (ausente = o quadro de abertura). O Export Image não desenha bitmap, por isso o palco tem a sua entrada.
@@ -130,6 +133,11 @@ export interface CompareInput {
    * Um DXF (bytes em base64) importado como o Import to Stage (grupo no centro do palco de 550 x 400, fundo branco) e desenhado como o palco: `fonts` são as faces dos textos (como as do flaStage).
    */
   dxfStage?: { dxf: string; name: string; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] } };
+  /**
+   * O slide de uma apresentação (.fla em base64) na parada `stop` (índice nas paradas) e no tique `tick`, como o pintor da página o monta (slideShowPlan, slideExportFrame, paintSlideFrame a 100%), sobre o fundo do documento;
+   * `fonts` são as faces dos textos (como as do flaStage).
+   */
+  flaSlide?: { fla: string; name: string; stop: number; tick: number; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] } };
   flaStage?: { fla: string; name: string; /** o PNG de referência é o palco do original (e não o Export Image): os bitmaps sem suavização saem pela regra do palco; `origin` = o canto do palco na área de desenho do original. */ sampling?: { readonly origin: readonly [number, number] }; /** o nome da tela a escolher antes de desenhar (o palco dela: as mães esmaecidas e a tela no deslocamento dela). */ screen?: string; asExport?: boolean; size?: readonly [number, number]; frame?: number; zoom?: number; crop?: readonly [number, number, number, number]; dotPhase?: readonly [number, number]; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] };
     /** A cena (índice em doc.timelines; ausente = 0). */
     scene?: number;
@@ -338,23 +346,41 @@ function dxfStageImage(f: NonNullable<CompareInput['dxfStage']>): ImageData {
 let sharedFiles: readonly string[] = [];
 const flaBase64 = (fla: string): string => (fla.startsWith('@') ? (sharedFiles[Number(fla.slice(1))] ?? '') : fla);
 
+/** O texto: as fontes que o main leu, a família verdadeira e a área dos Static como ao abrir (sem a janela Font Mapping: a que falta vai para a padrão). */
+function withCompareFonts(doc: Doc, fonts: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] } | undefined): Doc {
+  if (!fonts) return doc;
+  const parsed = new Map<string, FontFile>();
+  for (const file of fonts.files) {
+    const font = parseFontFile(Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0)), file.index, file.file);
+    if (font) parsed.set(faceKey(file), font);
+  }
+  installFonts(fonts.catalog, parsed);
+  return resolveTexts(withTrueFamilies(doc, fonts.catalog), fontEnvironment());
+}
+
+/** O slide da parada e do tique pedidos, pelo mesmo pintor da página (a 100%, o fundo do documento). */
+async function flaSlideImage(f: NonNullable<CompareInput['flaSlide']>): Promise<ImageData> {
+  const opened = importFla(Uint8Array.from(atob(f.fla), (c) => c.charCodeAt(0)), f.name);
+  if (!opened.ok) throw new Error(`${f.name}: ${opened.error.message}`);
+  await ensureBitmaps(opened.doc);
+  const doc = withCompareFonts(opened.doc, f.fonts);
+  const plan = slideShowPlan(doc);
+  if (!plan) throw new Error(`${f.name}: não é uma apresentação`);
+  if (f.stop < 0 || f.stop >= plan.stops.length) throw new Error(`${f.name}: a parada ${f.stop} não existe (são ${plan.stops.length})`);
+  const pixels = htmlCanvasPlan({ width: doc.width, height: doc.height }, 1);
+  const canvas = Object.assign(document.createElement('canvas'), { width: pixels.width, height: pixels.height });
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  paintSlideFrame(ctx, slideExportFrame(doc, plan, f.stop, f.tick), pixels, doc.backgroundColor);
+  return ctx.getImageData(0, 0, pixels.width, pixels.height);
+}
+
 /** O .fla aberto pelo importFla, os bitmaps decodificados e o quadro desenhado como o palco (fundo do documento, sem seleção). */
 async function flaStageImage(f: NonNullable<CompareInput['flaStage']>): Promise<ImageData> {
   const bytes = Uint8Array.from(atob(flaBase64(f.fla)), (c) => c.charCodeAt(0));
   const opened = importFla(bytes, f.name);
   if (!opened.ok) throw new Error(`${f.name}: ${opened.error.message}`);
-  let doc = opened.doc;
-  await ensureBitmaps(doc);
-  // O texto: as fontes que o main leu, a família verdadeira e a área dos Static como ao abrir (sem a janela Font Mapping: a que falta vai para a padrão).
-  if (f.fonts) {
-    const parsed = new Map<string, FontFile>();
-    for (const file of f.fonts.files) {
-      const font = parseFontFile(Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0)), file.index, file.file);
-      if (font) parsed.set(faceKey(file), font);
-    }
-    installFonts(f.fonts.catalog, parsed);
-    doc = resolveTexts(withTrueFamilies(doc, f.fonts.catalog), fontEnvironment());
-  }
+  await ensureBitmaps(opened.doc);
+  const doc = withCompareFonts(opened.doc, f.fonts);
   const zoom = f.zoom ?? 1;
   // size: o exportPNG do original dos arquivos do usuário dá 1736 × 659 ao palco de 1735,45 × 658,75 mas 319 × 200 ao de 319,45 × 199,55 (regra não medida); o tamanho do PNG de referência vale, como compareOne exige.
 
@@ -435,7 +461,11 @@ async function flaVideoImage(f: NonNullable<CompareInput['flaVideo']>): Promise<
 /** O .fla aberto pelo importFla e exportado como o Export Image (PNG Full, 72 dpi, fundo transparente). */
 async function flaSceneImage(f: NonNullable<CompareInput['flaScene']>): Promise<ImageData> {
   const opened = await openedFla(f);
-  const source = exportSource(opened.doc, null, f.frame ?? opened.view.frame, opened.view.scene);
+  // Com `screen`, a tela escolhida pelo nome vira a atual antes da fonte: a imagem exportada de cada tela sem passar pelo menu de exportação (desligado num documento de telas).
+  const picked = f.screen !== undefined ? opened.doc.screens?.screens.find((t) => t.name === f.screen) : undefined;
+  if (f.screen !== undefined && !picked) throw new Error(`${f.name}: a tela "${f.screen}" não existe`);
+  const doc = picked ? switchScreen(opened.doc, picked.id) : opened.doc;
+  const source = exportSource(doc, null, f.frame ?? opened.view.frame, opened.view.scene);
   const image = renderExportImage(source, exportPlan(source, 'full', 72), null);
   return new ImageData(new Uint8ClampedArray(image.data), image.width, image.height);
 }
@@ -445,6 +475,7 @@ async function exportedImage(input: CompareInput): Promise<ImageData> {
   if (input.flaGif) return flaGifImage(input.flaGif);
   if (input.flaVideo) return flaVideoImage(input.flaVideo);
   if (input.flaStage) return flaStageImage(input.flaStage);
+  if (input.flaSlide) return flaSlideImage(input.flaSlide);
   if (input.dxfStage) return dxfStageImage(input.dxfStage);
   if (input.gifScene) return gifFrameImage(input.gifScene);
   if (input.ours) return rawOf(await loadImage(input.ours));
@@ -501,7 +532,7 @@ async function compareOne(input: CompareInput): Promise<CompareResult> {
   // O Export Image; um tamanho diferente do do original conta como tudo diferente.
   let oursRaw: ImageData | null = null;
   let ourSize: [number, number] | undefined;
-  if (input.exportScene || input.ours || input.gifScene || input.flaScene || input.flaStage || input.dxfStage || input.flaGif || input.flaVideo) {
+  if (input.exportScene || input.ours || input.gifScene || input.flaScene || input.flaStage || input.flaSlide || input.dxfStage || input.flaGif || input.flaVideo) {
     oursRaw = await exportedImage(input);
     if (oursRaw.width !== width || oursRaw.height !== height) ourSize = [oursRaw.width, oursRaw.height];
     else {

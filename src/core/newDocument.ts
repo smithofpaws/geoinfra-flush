@@ -5,9 +5,10 @@
 import { createDocument, type DocumentDefaults, type Doc } from './document';
 import { pageSetupOf, setPageSetup, type PrintOrientation } from './pageSetup';
 import { FACTORY_PUBLISH, setPublishSettings } from './publish';
+import { newPresentation } from './screenEdit';
 
 export type NewDocumentTab = 'general' | 'templates';
-export type NewDocumentTypeId = 'as3' | 'as2';
+export type NewDocumentTypeId = 'as3' | 'as2' | 'slides';
 export type NewDocumentFocus = 'type' | 'category' | 'template' | 'ok' | 'cancel' | 'tabs';
 
 export interface NewDocumentType {
@@ -20,10 +21,12 @@ export interface NewDocumentType {
 }
 
 const flaDescription = (v: string): string => `Starts a new FLA document (*.fla) with the Publish Settings set to ActionScript ${v}. An FLA document holds the media and structure of the SWF files you publish.`;
-/** Os 2 tipos que criam documento, na ordem do original (o original lista 10). */
+const SLIDES_DESCRIPTION = 'Starts a new slide presentation: a document of screens shown one slide after another, for a slide show or a talk. New screens are slides, each with its own timeline.';
+/** Os 3 tipos que criam documento, na ordem do original (o original lista 10; a apresentação é o 5º dele). */
 export const NEW_DOCUMENT_TYPES: readonly NewDocumentType[] = [
   { id: 'as3', label: 'Flush File (ActionScript 3.0)', description: flaDescription('3.0'), script: 3 },
   { id: 'as2', label: 'Flush File (ActionScript 2.0)', description: flaDescription('2.0'), script: 2 },
+  { id: 'slides', label: 'Flush Slide Presentation', description: SLIDES_DESCRIPTION, script: 2 },
 ];
 
 const typeById = (id: NewDocumentTypeId): NewDocumentType => NEW_DOCUMENT_TYPES.find((t) => t.id === id)!;
@@ -98,7 +101,24 @@ export const newDocumentTitle = (tab: NewDocumentTab): string => (tab === 'gener
 
 export type NewDocumentRequest =
   | { readonly kind: 'general'; readonly script: 2 | 3 }
+  | { readonly kind: 'presentation' }
   | { readonly kind: 'template'; readonly template: string };
+
+/** O pedido de um tipo da General: a apresentação pede o documento de telas; os outros, o documento comum com o script do tipo. */
+export function requestOfType(id: NewDocumentTypeId): NewDocumentRequest {
+  return id === 'slides' ? { kind: 'presentation' } : { kind: 'general', script: typeById(id).script };
+}
+
+/** O que a aba nova tem ao nascer: só a apresentação nasce com asterisco (o original a abre já alterada), em Fit in Window e com o painel "Screen" no Properties. */
+export interface NewDocumentOpening {
+  readonly dirty: boolean;
+  readonly fitInWindow: boolean;
+  readonly screenPicked: boolean;
+}
+export function newDocumentOpening(request: NewDocumentRequest): NewDocumentOpening {
+  const presentation = request.kind === 'presentation';
+  return { dirty: presentation, fitInWindow: presentation, screenPicked: presentation };
+}
 
 export type NewDocumentStep =
   | { readonly kind: 'state'; readonly state: NewDocumentDialogState }
@@ -116,13 +136,12 @@ export interface NewDocumentKey {
 /** O pedido e a memória de criar pela aba da frente (capricho: Templates sem a General mostrada → a General volta a as3). */
 export function createFromDialog(state: NewDocumentDialogState): { readonly request: NewDocumentRequest; readonly memory: NewDocumentMemory } {
   const chosen = typeById(state.type);
-  const generalType: NewDocumentTypeId = chosen.script === 2 ? 'as2' : 'as3';
   if (state.tab === 'general') {
-    return { request: { kind: 'general', script: chosen.script }, memory: { tab: 'general', type: generalType, category: state.category, template: state.template } };
+    return { request: requestOfType(chosen.id), memory: { tab: 'general', type: chosen.id, category: state.category, template: state.template } };
   }
   return {
     request: { kind: 'template', template: state.template },
-    memory: { tab: 'templates', type: state.generalShown ? generalType : 'as3', category: state.category, template: state.template },
+    memory: { tab: 'templates', type: state.generalShown ? chosen.id : 'as3', category: state.category, template: state.template },
   };
 }
 
@@ -234,10 +253,11 @@ export function newDocumentClick(state: NewDocumentDialogState, target: NewDocum
 }
 
 /** Barra Main > New: o tipo da General lembrado, sem janela. */
-export const directNewRequest = (memory: NewDocumentMemory): NewDocumentRequest => ({ kind: 'general', script: memory.type === 'as2' ? 2 : 3 });
+export const directNewRequest = (memory: NewDocumentMemory): NewDocumentRequest => requestOfType(memory.type);
 
-/** O documento novo: createDocument(name, defaults); AS 2.0 → script 2 nas Publish Settings; template → tamanho do template e Page Setup (papel e orientação); o resto igual. */
+/** O documento novo: createDocument(name, defaults); AS 2.0 → script 2 nas Publish Settings; apresentação → as telas presentation > slide1; template → tamanho do template e Page Setup (papel e orientação); o resto igual. */
 export function newDocumentFrom(request: NewDocumentRequest, name: string, defaults: DocumentDefaults): Doc {
+  if (request.kind === 'presentation') return newPresentation(name, defaults);
   if (request.kind === 'template') {
     const t = DOCUMENT_TEMPLATES.find((x) => x.id === request.template);
     if (t) {
@@ -260,7 +280,7 @@ const MEMORY_FILE_VERSION = 1;
 /** new-document.json: { version: 1, tab, type, category, template }. */
 export const serializeNewDocumentMemory = (m: NewDocumentMemory): string => JSON.stringify({ version: MEMORY_FILE_VERSION, tab: m.tab, type: m.type, category: m.category, template: m.template });
 
-/** null, JSON inválido, versão outra, aba, categoria ou template que não existe → fábrica (tudo ou nada, como parseToolbars). Tipo removido ou desconhecido lê AS 3.0 e guarda o resto. */
+/** null, JSON inválido, versão outra, aba, categoria ou template que não existe → fábrica (tudo ou nada, como parseToolbars). Tipo removido ou desconhecido lê AS 3.0 e guarda o resto; `slides` lê a apresentação. */
 export function parseNewDocumentMemory(text: string | null): NewDocumentMemory {
   if (text === null) return FACTORY_NEW_DOCUMENT_MEMORY;
   let raw: unknown;
@@ -279,5 +299,5 @@ export function parseNewDocumentMemory(text: string | null): NewDocumentMemory {
   if (tab !== 'general' && tab !== 'templates') return FACTORY_NEW_DOCUMENT_MEMORY;
   if (typeof category !== 'string' || !TEMPLATE_CATEGORIES.includes(category)) return FACTORY_NEW_DOCUMENT_MEMORY;
   if (typeof template !== 'string' || !templatesIn(category).some((t) => t.id === template)) return FACTORY_NEW_DOCUMENT_MEMORY;
-  return { tab, type: type === 'as2' ? 'as2' : 'as3', category, template };
+  return { tab, type: type === 'as2' || type === 'slides' ? type : 'as3', category, template };
 }

@@ -35,6 +35,25 @@ import { cleanupShape, emptyShape, mergeShapes, shapeBounds, translateShape, typ
 export const SYMBOL_TYPES: readonly SymbolType[] = ['movieClip', 'button', 'graphic'];
 export const SYMBOL_TYPE_LABELS: Readonly<Record<SymbolType, string>> = { movieClip: 'Movie Clip', button: 'Button', graphic: 'Graphic' };
 
+/** O Type das janelas de símbolo: os três do original e o Hatch do Flush (um Graphic marcado: `SymbolItem.hatch`). */
+export type SymbolKind = SymbolType | 'hatch';
+export const SYMBOL_KIND_LABELS: Readonly<Record<SymbolKind, string>> = { ...SYMBOL_TYPE_LABELS, hatch: 'Hatch' };
+/** O tipo da janela de um símbolo: Hatch se tem a marca, senão o `symbolType`. */
+export const symbolKindOf = (item: SymbolItem): SymbolKind => (item.hatch ? 'hatch' : item.symbolType);
+/** O `symbolType` que o tipo da janela grava (e o da instância): o Hatch é um Graphic. */
+export const symbolTypeOfKind = (k: SymbolKind): SymbolType => (k === 'hatch' ? 'graphic' : k);
+
+/** O item com o tipo da janela: `symbolType` = symbolTypeOfKind(k) e `hatch: true` só com 'hatch' (nos outros a chave não existe). */
+export function withSymbolKind(item: SymbolItem, k: SymbolKind): SymbolItem {
+  const { hatch: _gone, ...rest } = item;
+  return { ...rest, symbolType: symbolTypeOfKind(k), ...(k === 'hatch' ? { hatch: true as const } : {}) };
+}
+
+/** A lista Type das janelas: os três do original; o Hatch junto com as opções do Flush ou quando é o tipo do símbolo mostrado (`current`). */
+export function symbolKindList(hatchOn: boolean, current?: SymbolKind): readonly SymbolKind[] {
+  return hatchOn || current === 'hatch' ? [...SYMBOL_TYPES, 'hatch'] : SYMBOL_TYPES;
+}
+
 /** Os nove pontos da grade Registration: cantos, meios dos lados e o centro. */
 export type RegistrationPoint = 'tl' | 't' | 'tr' | 'l' | 'c' | 'r' | 'bl' | 'b' | 'br';
 /** A grade, linha a linha, de cima para baixo. */
@@ -42,12 +61,17 @@ export const REGISTRATION_GRID: readonly RegistrationPoint[] = ['tl', 't', 'tr',
 
 export interface ConvertOptions {
   readonly name: string;
-  readonly type: SymbolType;
+  readonly type: SymbolKind;
   readonly registration: RegistrationPoint;
 }
 
 /** Valores de fábrica da janela: Movie Clip e canto de cima à esquerda. */
 export const FACTORY_CONVERT_DEFAULTS: Readonly<Pick<ConvertOptions, 'type' | 'registration'>> = { type: 'movieClip', registration: 'tl' };
+
+/** O Type com que o F8 abre: o lembrado; o Hatch lembrado com as opções do Flush desmarcadas abre no de fábrica (Movie Clip). */
+export function convertTypeShown(remembered: SymbolKind, hatchOn: boolean): SymbolKind {
+  return remembered === 'hatch' && !hatchOn ? FACTORY_CONVERT_DEFAULTS.type : remembered;
+}
 
 /** Cor do destaque de uma instância selecionada. */
 export const INSTANCE_HIGHLIGHT_COLOR = '#00a8ff';
@@ -159,16 +183,19 @@ export function libraryPreviewBox(item: SymbolItem, library: readonly SymbolItem
 }
 
 /** Insert > New Symbol: Layer 1 com um keyframe vazio; o nome não é validado aqui (checkLibraryName é de quem chama). */
-export function createEmptySymbol(doc: Doc, opts: { name: string; type: SymbolType }, now?: number): { doc: Doc; symbolId: string } {
+export function createEmptySymbol(doc: Doc, opts: { name: string; type: SymbolKind }, now?: number): { doc: Doc; symbolId: string } {
   const library = libraryOf(doc);
   const symbolId = nextSymbolId(library);
-  const item: SymbolItem = {
-    id: symbolId,
-    name: opts.name,
-    symbolType: opts.type,
-    timeline: { name: opts.name, layers: [{ ...createLayer(1), keyframes: [blankKeyframe(0)] }] },
-    ...(now !== undefined ? { modified: now } : {}),
-  };
+  const item: SymbolItem = withSymbolKind(
+    {
+      id: symbolId,
+      name: opts.name,
+      symbolType: 'movieClip',
+      timeline: { name: opts.name, layers: [{ ...createLayer(1), keyframes: [blankKeyframe(0)] }] },
+      ...(now !== undefined ? { modified: now } : {}),
+    },
+    opts.type,
+  );
   return { doc: { ...doc, library: [...library, item] }, symbolId };
 }
 
@@ -276,20 +303,23 @@ export function convertToSymbol(doc: Doc, sel: PlacedSelection, opts: ConvertOpt
   const name = opts.name;
   const key: Keyframe = { start: 0, duration: 1, tween: 'none', shape, elements };
   // `now` (segundos) vira o Date Modified do símbolo; sem ele o símbolo fica sem data.
-  const item: SymbolItem = {
-    id: symbolId,
-    name,
-    symbolType: opts.type,
-    timeline: { name, layers: [{ ...createLayer(1), keyframes: [key] }] },
-    ...(now !== undefined ? { modified: now } : {}),
-  };
+  const item: SymbolItem = withSymbolKind(
+    {
+      id: symbolId,
+      name,
+      symbolType: 'movieClip',
+      timeline: { name, layers: [{ ...createLayer(1), keyframes: [key] }] },
+      ...(now !== undefined ? { modified: now } : {}),
+    },
+    opts.type,
+  );
 
   const topLayer = parts[0]!.layer;
   const instance: FrameElement = {
     kind: 'group',
     shape,
     elements,
-    instance: { symbolId, type: opts.type },
+    instance: { symbolId, type: symbolTypeOfKind(opts.type) },
     ...(rx !== 0 || ry !== 0 ? { matrix: translation(rx, ry) } : {}),
     pivot: quantize([center[0] - rx, center[1] - ry]),
   };

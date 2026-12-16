@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { IDENTITY } from './affine';
-import { barBitmapFill } from './bitmapFill';
+import { barBitmapFill, bitmapLockMatrix, lockedBitmapMatrix } from './bitmapFill';
 import { createDocument, setLayerShape, type FrameContent, type GroupElement } from './document';
 import { DEFAULT_BRUSH_OPTIONS, brushStroke } from './brush';
 import { DEFAULT_GRADIENT, withMatrix, type Gradient } from './gradient';
@@ -120,12 +120,18 @@ describe('brushStroke com o Lock Fill', () => {
 });
 
 describe('lockFillAfterEyedropper', () => {
-  it('lockFillAfterEyedropper: gradiente liga e põe a matriz da origem; sólido desliga; traço não muda', () => {
+  it('lockFillAfterEyedropper: gradiente liga e põe a matriz da origem; sólido liga e mantém a matriz; traço não muda', () => {
     const origin = gradientFill(withMatrix(RAINBOW, { a: 0.2, b: 0, c: 0, d: 0.1, tx: 275, ty: 200 }));
     expect(lockFillAfterEyedropper(FACTORY_LOCK_FILL, { kind: 'fill', fill: origin })).toEqual({ on: true, matrix: origin.gradient!.matrix });
     const on = { on: true, matrix: M };
-    expect(lockFillAfterEyedropper(on, { kind: 'fill', fill: solid })).toEqual({ on: false, matrix: M });
+    const off = { on: false, matrix: M };
+    // A cor sólida também liga (vindo desligado ou ligado), e a matriz de antes fica.
+    expect(lockFillAfterEyedropper(off, { kind: 'fill', fill: solid })).toEqual({ on: true, matrix: M });
+    expect(lockFillAfterEyedropper(on, { kind: 'fill', fill: solid })).toEqual({ on: true, matrix: M });
+    // O mesmo vale para a hachura.
+    expect(lockFillAfterEyedropper(off, { kind: 'fill', fill: { color: '#cccccc', hatch: { source: { preset: 'diagonal' }, matrix: IDENTITY } } })).toEqual({ on: true, matrix: M });
     expect(lockFillAfterEyedropper(on, { kind: 'stroke', stroke: { color: '#000000', thickness: 1 } })).toBe(on);
+    expect(lockFillAfterEyedropper(off, { kind: 'stroke', stroke: { color: '#000000', thickness: 1 } })).toBe(off);
   });
 });
 
@@ -184,5 +190,50 @@ describe('Lock Fill com bitmap', () => {
     expect(lockFillAfterPaint(FACTORY_LOCK_FILL, edit.fill).matrix).toEqual({ a: 20, b: 0, c: 0, d: 20, tx: -60, ty: -40 });
     const locked = brushStroke(content(emptyShape()), null, path, DEFAULT_BRUSH_OPTIONS, azulejo, 1, false, jsfl)!;
     expect(locked.fill.bitmap!.matrix).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 45, ty: 40 });
+  });
+
+  // A origem do Eyedropper: o bitmap 1,2× e girado 30°, a..d na grade de 1/65536 do arquivo (em unidades de 1 pixel por pixel ÷ 20).
+  const origin: Fill = { ...azulejo, bitmap: { ...azulejo.bitmap!, matrix: { a: 1362140 / 65536 / 20, b: 786420 / 65536 / 20, c: -786420 / 65536 / 20, d: 1362140 / 65536 / 20, tx: 90, ty: 20 } } };
+  const pickedOrigin = { kind: 'fill' as const, fill: origin };
+
+  it('lockFillAfterEyedropper com bitmap: liga com a matriz da origem nas unidades do gradiente; pixel de bitmap não separado não muda nada', () => {
+    const state = lockFillAfterEyedropper(FACTORY_LOCK_FILL, pickedOrigin);
+    expect(state).toEqual({ on: true, matrix: bitmapLockMatrix(origin.bitmap!.matrix) });
+    // Dividida por 20 de novo, a matriz volta exatamente à da origem (é o que o balde pinta).
+    expect(lockedBitmapMatrix(state.matrix)).toEqual(origin.bitmap!.matrix);
+    expect(lockedMatrix(state, origin)).toBe(state.matrix);
+    // Vindo ligado, a matriz de antes é trocada pela da origem.
+    expect(lockFillAfterEyedropper({ on: true, matrix: jsfl }, pickedOrigin)).toEqual(state);
+    // O pixel de um bitmap não separado: o mesmo estado (o mesmo objeto), ligado ou desligado.
+    const off = { on: false, matrix: jsfl };
+    const on = { on: true, matrix: jsfl };
+    expect(lockFillAfterEyedropper(off, { kind: 'pixel', color: '#3c3c5f84' })).toBe(off);
+    expect(lockFillAfterEyedropper(on, { kind: 'pixel', color: '#01010100' })).toBe(on);
+  });
+
+  it('o balde depois do Eyedropper num bitmap: ligado pinta com a matriz exata da origem, desligado centra na região, religado usa a do último balde', () => {
+    const shapes: Shape = { edges: [...rect(30, 30, 180, 130).edges, ...rect(220, 30, 380, 130).edges, ...rect(30, 170, 180, 270).edges] };
+    const input = content(shapes);
+    const before = JSON.stringify(input);
+    const options = { gap: 'none' as const, pixel: 1 };
+    const matrixAt = (c: FrameContent, p: Point) => fillAt(c.shape, p)!.bitmap!.matrix;
+    // Uma barra do Eyedropper: o bitmap com a matriz base (o original mostra a identidade; a da origem fica no Lock Fill).
+    const bar = barBitmapFill({ mediaId: 'media-1', width: 120, height: 80 });
+    const lock0 = lockFillAfterEyedropper(FACTORY_LOCK_FILL, pickedOrigin);
+
+    const first = bucketClick(input, [100, 60], bar, 3, options, lock0);
+    const c1 = (first.result as { content: FrameContent }).content;
+    expect(matrixAt(c1, [100, 60])).toEqual(origin.bitmap!.matrix);
+    expect(first.lock).toBe(lock0);
+    // Desligado à mão: 1:1, sem giro, no meio da caixa da região (centro 300, 80); o desenho fica sem a escala e o giro da origem.
+    const second = bucketClick(c1, [300, 60], bar, 3, options, toggleLockFill(first.lock));
+    const c2 = (second.result as { content: FrameContent }).content;
+    expect(matrixAt(c2, [300, 60])).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 240, ty: 40 });
+    expect(second.lock).toEqual({ on: false, matrix: { a: 20, b: 0, c: 0, d: 20, tx: 240, ty: 40 } });
+    // Religado: a região seguinte recebe a matriz do último balde sem o Lock Fill.
+    const third = bucketClick(c2, [100, 200], bar, 3, options, toggleLockFill(second.lock));
+    expect(matrixAt((third.result as { content: FrameContent }).content, [100, 200])).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 240, ty: 40 });
+    // O conteúdo de entrada não muda.
+    expect(JSON.stringify(input)).toBe(before);
   });
 });

@@ -4,7 +4,7 @@
 // symbol.test.ts. Precedente: timelineActions.ts.
 import { useRef, useState } from 'react';
 import { applyBitmapProperties, bitmapPropertiesForm, QUALITY_INTEGER_TEXT, QUALITY_RANGE_TEXT } from '../core/bitmapProperties';
-import type { FontItem, MediaItem, SymbolType } from '../core/document';
+import type { FontItem, MediaItem } from '../core/document';
 import { confirmFontSymbolDialog, openFontItemDialog, openNewFontDialog, type FontSymbolDialog } from '../core/text/fontSymbol';
 import type { FontEnvironment } from '../core/text/fonts';
 import type { TextToolAttributes } from '../core/text/textTool';
@@ -22,6 +22,7 @@ import {
   findLibraryEntry,
   libraryEntries,
   libraryFolderTree,
+  libraryDropStaysAtRoot,
   libraryFoldersOf,
   libraryRows,
   moveConflicts,
@@ -43,13 +44,17 @@ import {
   FACTORY_CONVERT_DEFAULTS,
   convertEnabled,
   convertToSymbol,
+  convertTypeShown,
   libraryOf,
   librarySelectionAfter,
   nameTakenText,
   selectionAfterSymbolDelete,
   suggestedSymbolName,
+  symbolKindList,
+  symbolKindOf,
   type ConvertOptions,
   type RegistrationPoint,
+  type SymbolKind,
 } from '../core/symbol';
 import { frameContentAt, type Doc } from '../core/document';
 import { publishSettingsOf } from '../core/publish';
@@ -77,6 +82,8 @@ interface Args {
   fonts: () => { env: FontEnvironment; attrs: TextToolAttributes; english: boolean };
   /** O caminho do documento aberto (o caminho relativo da origem de um bitmap ou som, no Update); null = ainda não salvo. */
   documentPath: string | null;
+  /** O Hatch do Flush está ligado (as opções do Flush marcadas): a lista Type das janelas e o tipo com que o F8 abre. */
+  hatchOn: () => boolean;
 }
 
 export interface SymbolActions {
@@ -125,8 +132,10 @@ export interface SymbolActions {
   restore: (state: LibraryUiState) => void;
   /** Abre (ou fecha, com null) uma janela de símbolo que mora noutro hook (Create New Symbol, Swap, o aviso de ciclo). */
   showDialog: (dialog: SymbolDialogState | null) => void;
-  /** O Type lembrado do F8 e do Ctrl+F8 (uma preferência só). */
-  rememberedType: { get: () => SymbolType; set: (type: SymbolType) => void };
+  /** O Type lembrado do F8 e do Ctrl+F8 (uma preferência só): o Hatch lembrado com as opções do Flush desmarcadas já volta como o de fábrica. */
+  rememberedType: { get: () => SymbolKind; set: (type: SymbolKind) => void };
+  /** A lista Type das janelas de símbolo: o Hatch junto com as opções do Flush, ou quando é o tipo de `current`. */
+  kindList: (current?: SymbolKind) => readonly SymbolKind[];
   /** Cancel das janelas que descartam o Refazer ou não, e o Date Modified de um símbolo novo. */
   discardRedo: () => void;
 }
@@ -147,7 +156,7 @@ export function useSymbolActions(args: Args): SymbolActions {
   const [librarySearch, setSearch] = useState('');
   // Type e Registration vêm da última confirmação. Preferência do programa, como o Object Drawing: fora do documento e do
   // Desfazer. No original sobrevivem a fechar o programa; aqui só à sessão (diferença aceita do original).
-  const remembered = useRef<{ type: SymbolType; registration: RegistrationPoint }>({ ...FACTORY_CONVERT_DEFAULTS });
+  const remembered = useRef<{ type: SymbolKind; registration: RegistrationPoint }>({ ...FACTORY_CONVERT_DEFAULTS });
   // O Move to... lembra a opção da última confirmação (fábrica: New folder).
   const moveToOption = useRef<'new' | 'existing'>('new');
   // As respostas das janelas chegam depois do evento que as abriu: leem sempre o estado de agora.
@@ -229,10 +238,12 @@ export function useSymbolActions(args: Args): SymbolActions {
     const selection = a.state.selection;
     if (dialog || !selection || !convertEnabled(selection, a.state.frame)) return;
     const view = viewOf(a.state);
+    const shownType = convertTypeShown(remembered.current.type, a.hatchOn());
     const convert: Extract<SymbolDialogState, { kind: 'convert' }> = {
       kind: 'convert',
       name: suggestedSymbolName(libraryOf(view), libraryFoldersOf(view)),
-      type: remembered.current.type,
+      type: shownType,
+      kinds: symbolKindList(a.hatchOn(), shownType),
       registration: remembered.current.registration,
       ok: (options) => confirm(convert)(options),
       // Fechar a janela sem confirmar descarta os passos desfeitos; o documento e a Library não mudam.
@@ -257,7 +268,8 @@ export function useSymbolActions(args: Args): SymbolActions {
     const form: FormDialog = {
       kind: 'duplicate',
       name: suggestedDuplicateName(a.state.doc, id),
-      type: item.symbolType,
+      type: symbolKindOf(item),
+      kinds: symbolKindList(a.hatchOn(), symbolKindOf(item)),
       ok: (o) => {
         const now = latest.current;
         const result = duplicateSymbol(now.state.doc, id, o, nowSeconds());
@@ -364,7 +376,8 @@ export function useSymbolActions(args: Args): SymbolActions {
     const form: FormDialog = {
       kind: 'properties',
       name: item.name,
-      type: item.symbolType,
+      type: symbolKindOf(item),
+      kinds: symbolKindList(a.hatchOn(), symbolKindOf(item)),
       ok: (o) => {
         const now = latest.current;
         const result = setSymbolProperties(now.state.doc, id, o);
@@ -466,8 +479,15 @@ export function useSymbolActions(args: Args): SymbolActions {
     const a = latest.current;
     const to = target ?? undefined;
     const doc = a.state.doc;
-    // Nada a mover (já está lá, para dentro de si ou de uma filha): sem janela e sem passo.
-    if (!ids.some((id) => moveLibraryItem(doc, id, to) !== null)) return;
+    // Nada a mover (já está lá, para dentro de si ou de uma filha): sem janela e sem mudança. Soltar de volta na área vazia da lista, com todos já na raiz, o
+    // original ainda grava uma linha Move Library Item por item (o documento fica como está).
+    if (!ids.some((id) => moveLibraryItem(doc, id, to) !== null)) {
+      if (target === null && libraryDropStaysAtRoot(doc, ids)) {
+        a.endNudge();
+        for (let k = 0; k < ids.length; k++) a.checkpoint('library.move');
+      }
+      return;
+    }
     if (moveConflicts(doc, ids, to).length === 0) return performMoves(ids, to, 'keep');
     setDialog({
       kind: 'conflict',
@@ -535,7 +555,8 @@ export function useSymbolActions(args: Args): SymbolActions {
     openMoveTo,
     afterHistory: (before, after) => setLibrarySelected(librarySelectionAfter(libraryEntries(before), libraryEntries(after), selectedRef.current)),
     showDialog: setDialog,
-    rememberedType: { get: () => remembered.current.type, set: (type) => (remembered.current = { ...remembered.current, type }) },
+    rememberedType: { get: () => convertTypeShown(remembered.current.type, latest.current.hatchOn()), set: (type) => (remembered.current = { ...remembered.current, type }) },
+    kindList: (current) => symbolKindList(latest.current.hatchOn(), current),
     discardRedo: () => latest.current.discardRedo(),
     stash: () => ({ selected: selectedRef.current, search: searchRef.current }),
     restore: (state) => {

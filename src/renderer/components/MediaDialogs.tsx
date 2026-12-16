@@ -2,12 +2,20 @@
 // Update, Import... e Test. A regra (o estado dos controles, a linha de baixo, o OK, a troca da origem) é do core (bitmapProperties.ts, soundProperties.ts,
 // bitmapCompression.ts); aqui só se desenha e se lê o teclado. O OK e o Cancel são do symbolActions: o OK grava `checkpoint` (Bitmap Properties ou Sound
 // Properties), Update, Import... e Test não gravam nada. Avisos (Quality inválida, nome repetido, arquivo ilegível) abrem por cima, e a janela fica como estava.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { bitmapInfoText } from '../../core/bitmap';
 import { bitmapDialogControls, mediaDialogDate, type BitmapPropertiesForm } from '../../core/bitmapProperties';
 import type { BitmapItem, Doc, MediaItem, SoundCompression, SoundItem } from '../../core/document';
 import { MP3_BIT_RATES, soundCompressionText, soundDialogControls, type SoundPropertiesForm } from '../../core/soundProperties';
 import { soundInfoText } from '../../core/sound';
+import {
+  BITMAP_PROPERTIES_LAYOUT,
+  SOUND_PROPERTIES_LAYOUT,
+  bitmapDialogParts,
+  dialogOuterSize,
+  soundDialogParts,
+  type MediaDialogLayout,
+} from '../../core/mediaDialogLayout';
 import type { BitmapInspect } from '../mediaSourceActions';
 import { MediaPreview } from './LibraryPanel';
 
@@ -100,13 +108,34 @@ function Notice({ text, onOk }: { text: string; onOk: () => void }) {
 
 const dateText = (seconds: number | undefined): string => (seconds === undefined ? '' : mediaDialogDate(seconds));
 
+/** A caixa da parte na área cliente (posição absoluta, como a tabela do core), com a classe do tipo dela. */
+function partProps<P extends string>(layout: MediaDialogLayout<P>, part: P, extra = ''): { 'data-layout': string; className: string; style: CSSProperties } {
+  const { box, kind, alignRight } = layout.parts[part];
+  return {
+    'data-layout': `media.${part}`,
+    className: `media-part media-${kind}${alignRight ? ' media-right' : ''}${extra ? ` ${extra}` : ''}`,
+    style: { left: box.x, top: box.y, width: box.w, height: box.h },
+  };
+}
+
+/** A janela inteira (tamanho fixo), a barra de título e a área cliente onde as partes ficam nas caixas da tabela. */
+function MediaFrame({ layout, name, children }: { layout: MediaDialogLayout<string>; name: string; children: ReactNode }) {
+  const size = dialogOuterSize(layout);
+  return (
+    <div className="modal media-dialog" role="dialog" aria-modal="true" aria-label={layout.title} data-dialog={name} style={{ width: size.w, height: size.h }}>
+      <div className="media-title">{layout.title}</div>
+      <div className="media-client" style={{ width: layout.client.w, height: layout.client.h }}>{children}</div>
+    </div>
+  );
+}
+
 /** O nome da janela: com o foco no campo ao abrir, selecionado. */
-function NameField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function NameField({ value, onChange, partClass }: { value: string; onChange: (v: string) => void; partClass: ReturnType<typeof partProps> }) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
     ref.current?.select();
   }, []);
-  return <input ref={ref} className="media-name" aria-label="Name" data-field="name" value={value} onChange={(e) => onChange(e.target.value)} />;
+  return <input ref={ref} {...partClass} aria-label="Name" data-field="name" value={value} onChange={(e) => onChange(e.target.value)} />;
 }
 
 /** O bitmap a 100% no canto de cima à esquerda sobre o fundo claro do preview. */
@@ -117,7 +146,7 @@ function BitmapPreview({ image }: { image: CanvasImageSource | null }) {
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
     const w = canvas.clientWidth || 214;
-    const h = canvas.clientHeight || 148;
+    const h = canvas.clientHeight || 278;
     canvas.width = w;
     canvas.height = h;
     ctx.clearRect(0, 0, w, h);
@@ -176,51 +205,44 @@ function BitmapPropertiesDialog({ dialog }: { dialog: BitmapDialogState }) {
   const set = (patch: Partial<BitmapPropertiesForm>): void => setForm((f) => ({ ...f, ...patch }));
   const modified = form.source ? form.source.modified : item.modified;
   const info = form.source ? bitmapInfoText({ ...item, width: form.source.width, height: form.source.height }) : bitmapInfoText(item);
+  const L = BITMAP_PROPERTIES_LAYOUT;
+  const shown = bitmapDialogParts(controls);
+  const answerOk = (): void => {
+    const w = dialog.ok(form);
+    if (w !== null) show(w);
+  };
   return (
     <div className="modal-backdrop">
-      <div className="modal symbol-dialog media-dialog" role="dialog" aria-modal="true" aria-label="Bitmap Properties" data-dialog="bitmapProperties">
-        <div className="symbol-dialog-title">Bitmap Properties</div>
-        <div className="media-body">
-          <div className="media-preview"><BitmapPreview image={image} /></div>
-          <div className="media-fields">
-            <NameField value={form.name} onChange={(name) => set({ name })} />
-            <div className="media-path" data-field="source">{form.source?.sourcePath ?? item.sourcePath ?? ''}</div>
-            <div className="media-date" data-field="date">{dateText(modified)}</div>
-            <div className="media-info" data-field="info">{info}</div>
-            <label className="media-check"><input type="checkbox" data-field="smoothing" checked={form.smoothing} onChange={(e) => set({ smoothing: e.target.checked })} /> Allow smoothing</label>
-            <div className="prop-row">
-              <span className="prop-label">Compression:</span>
-              <select aria-label="Compression" data-field="compression" value={form.compression} onChange={(e) => set({ compression: e.target.value as 'photo' | 'lossless' })}>
-                <option value="photo">Photo (JPEG)</option>
-                <option value="lossless">Lossless (PNG/GIF)</option>
-              </select>
-            </div>
-            {controls.qualityVisible && (
-              <div className="media-quality" data-field="quality">
-                <div className="prop-row">
-                  <span className="prop-label">Quality:</span>
-                  <label className="media-check"><input type="radio" name="quality" data-field="qualityDefault" checked={form.qualityMode === 'default'} onChange={() => set({ qualityMode: 'default' })} /> {controls.defaultLabel}</label>
-                </div>
-                <div className="prop-row media-custom">
-                  <label className="media-check"><input type="radio" name="quality" data-field="qualityCustom" checked={form.qualityMode === 'custom'} onChange={() => set({ qualityMode: 'custom' })} /> Custom:</label>
-                  <input className="media-quality-field" aria-label="Custom quality" data-field="customQuality" value={form.customText} disabled={!controls.customEnabled} onChange={(e) => set({ customText: e.target.value })} />
-                  <span className={controls.customEnabled ? '' : 'media-dim'}>(100=highest)</span>
-                </div>
-                <label className="media-check media-deblock"><input type="checkbox" data-field="deblocking" checked={form.deblocking} disabled={!controls.deblockingEnabled} onChange={(e) => set({ deblocking: e.target.checked })} /> Enable deblocking</label>
-              </div>
-            )}
-            <div className="media-line" data-field="line">{line}</div>
-          </div>
-        </div>
-        <div className="modal-buttons">
-          <button className="modal-button default" data-answer="ok" onClick={() => { const w = dialog.ok(form); if (w !== null) show(w); }}>OK</button>
-          <button className="modal-button" data-answer="cancel" onClick={() => dialog.cancel()}>Cancel</button>
-          <button className="modal-button" data-action="update" onClick={() => void run(() => dialog.update(form, tell))}>Update</button>
-          <button className="modal-button" data-action="import" onClick={() => void run(() => dialog.importFile(form, tell))}>Import...</button>
-          <button className="modal-button" data-action="test" onClick={() => void (busy ? undefined : refresh(form, true))}>Test</button>
-          <button className="modal-button" disabled>Advanced</button>
-        </div>
-      </div>
+      <MediaFrame layout={L} name="bitmapProperties">
+        <div {...partProps(L, 'preview')}><BitmapPreview image={image} /></div>
+        <NameField value={form.name} onChange={(name) => set({ name })} partClass={partProps(L, 'name')} />
+        <div {...partProps(L, 'source')} data-field="source">{form.source?.sourcePath ?? item.sourcePath ?? ''}</div>
+        <div {...partProps(L, 'date')} data-field="date">{dateText(modified)}</div>
+        <div {...partProps(L, 'info')} data-field="info">{info}</div>
+        <label {...partProps(L, 'smoothing')}><input type="checkbox" data-field="smoothing" checked={form.smoothing} onChange={(e) => set({ smoothing: e.target.checked })} /> Allow smoothing</label>
+        <span {...partProps(L, 'compressionLabel')}>Compression:</span>
+        <select {...partProps(L, 'compression')} aria-label="Compression" data-field="compression" value={form.compression} onChange={(e) => set({ compression: e.target.value as 'photo' | 'lossless' })}>
+          <option value="photo">Photo (JPEG)</option>
+          <option value="lossless">Lossless (PNG/GIF)</option>
+        </select>
+        {shown.has('qualityLabel') && (
+          <>
+            <span {...partProps(L, 'qualityLabel')}>Quality:</span>
+            <label {...partProps(L, 'qualityDefault')}><input type="radio" name="quality" data-field="qualityDefault" checked={form.qualityMode === 'default'} onChange={() => set({ qualityMode: 'default' })} /> {controls.defaultLabel}</label>
+            <label {...partProps(L, 'qualityCustom')}><input type="radio" name="quality" data-field="qualityCustom" checked={form.qualityMode === 'custom'} onChange={() => set({ qualityMode: 'custom' })} /> Custom:</label>
+            <input {...partProps(L, 'customQuality')} aria-label="Custom quality" data-field="customQuality" value={form.customText} disabled={!controls.customEnabled} onChange={(e) => set({ customText: e.target.value })} />
+            <span {...partProps(L, 'customHint', controls.customEnabled ? '' : 'media-dim')}>(100=highest)</span>
+            <label {...partProps(L, 'deblocking')}><input type="checkbox" data-field="deblocking" checked={form.deblocking} disabled={!controls.deblockingEnabled} onChange={(e) => set({ deblocking: e.target.checked })} /> Enable deblocking</label>
+          </>
+        )}
+        <div {...partProps(L, 'line')} data-field="line">{line}</div>
+        <button {...partProps(L, 'ok', 'modal-button default')} data-answer="ok" onClick={answerOk}>OK</button>
+        <button {...partProps(L, 'cancel', 'modal-button')} data-answer="cancel" onClick={() => dialog.cancel()}>Cancel</button>
+        <button {...partProps(L, 'update', 'modal-button')} data-action="update" onClick={() => void run(() => dialog.update(form, tell))}>Update</button>
+        <button {...partProps(L, 'import', 'modal-button')} data-action="import" onClick={() => void run(() => dialog.importFile(form, tell))}>Import...</button>
+        <button {...partProps(L, 'test', 'modal-button')} data-action="test" onClick={() => void (busy ? undefined : refresh(form, true))}>Test</button>
+        <button {...partProps(L, 'advanced', 'modal-button')} disabled>Advanced</button>
+      </MediaFrame>
       {over && <Notice text={over.text} onOk={closeOver} />}
     </div>
   );
@@ -257,80 +279,83 @@ function SoundPropertiesDialog({ dialog }: { dialog: SoundDialogState }) {
     }
   };
   const forced = ctl.convert === 'forced';
+  const L = SOUND_PROPERTIES_LAYOUT;
+  const shownParts = soundDialogParts(ctl);
+  const answerOk = (): void => {
+    const w = dialog.ok(form);
+    if (w !== null) show(w);
+  };
   return (
     <div className="modal-backdrop">
-      <div className="modal symbol-dialog media-dialog" role="dialog" aria-modal="true" aria-label="Sound Properties" data-dialog="soundProperties">
-        <div className="symbol-dialog-title">Sound Properties</div>
-        <div className="media-body">
-          <div className="media-preview"><MediaPreview item={shown} height={70} /></div>
-          <div className="media-fields">
-            <NameField value={form.name} onChange={(name) => setForm((f) => ({ ...f, name }))} />
-            <div className="media-path" data-field="source">{form.source?.sourcePath ?? item.sourcePath ?? ''}</div>
-            <div className="media-date" data-field="date">{dateText(form.source ? form.source.modified : item.modified)}</div>
-            <div className="media-info" data-field="info">{soundInfoText(shown)}</div>
-            <div className="prop-row">
-              <span className="prop-label">Compression:</span>
-              <select aria-label="Compression" data-field="compression" value={c.kind} onChange={(e) => set({ kind: e.target.value as SoundCompression['kind'] })}>
-                <option value="default">Default</option>
-                <option value="adpcm">ADPCM</option>
-                <option value="mp3">MP3</option>
-                <option value="raw">Raw</option>
-                <option value="speech">Speech</option>
-              </select>
-            </div>
-            {ctl.useImportedMp3 && (
-              <label className="media-check"><input type="checkbox" data-field="useImportedMp3" checked={c.useImportedMp3} onChange={(e) => set({ useImportedMp3: e.target.checked })} /> Use imported MP3 quality</label>
-            )}
-            {ctl.convert !== 'hidden' && (
-              <label className="media-check"><input type="checkbox" data-field="convert" checked={forced || c.mono} disabled={forced} onChange={(e) => set({ mono: e.target.checked })} /> Convert stereo to mono</label>
-            )}
-            {ctl.sampleRate && (
-              <div className="prop-row">
-                <span className="prop-label">Sample rate:</span>
-                <select aria-label="Sample rate" data-field="sampleRate" value={c.rate} onChange={(e) => set({ rate: Number(e.target.value) as SoundCompression['rate'] })}>
-                  {RATE_LABELS.map((l, i) => <option key={l} value={i}>{l}</option>)}
-                </select>
-              </div>
-            )}
-            {ctl.adpcmBits && (
-              <div className="prop-row">
-                <span className="prop-label">ADPCM bits:</span>
-                <select aria-label="ADPCM bits" data-field="adpcmBits" value={c.adpcmBits} onChange={(e) => set({ adpcmBits: Number(e.target.value) as SoundCompression['adpcmBits'] })}>
-                  {[2, 3, 4, 5].map((b) => <option key={b} value={b}>{b} bit</option>)}
-                </select>
-              </div>
-            )}
-            {ctl.bitRate && (
-              <div className="prop-row">
-                <span className="prop-label">Bit rate:</span>
-                <select aria-label="Bit rate" data-field="bitRate" value={c.kbps} onChange={(e) => set({ kbps: Number(e.target.value) })}>
-                  {MP3_BIT_RATES.map((k) => <option key={k} value={k}>{k} kbps</option>)}
-                </select>
-              </div>
-            )}
-            {ctl.mp3Quality && (
-              <div className="prop-row">
-                <span className="prop-label">Quality:</span>
-                <select aria-label="Quality" data-field="mp3Quality" value={c.mp3Quality} onChange={(e) => set({ mp3Quality: e.target.value as SoundCompression['mp3Quality'] })}>
-                  <option value="fast">Fast</option>
-                  <option value="medium">Medium</option>
-                  <option value="best">Best</option>
-                </select>
-              </div>
-            )}
-            <div className="media-line" data-field="line">{soundCompressionText(shown, c)}</div>
-          </div>
-        </div>
-        <div className="modal-buttons">
-          <button className="modal-button default" data-answer="ok" onClick={() => { const w = dialog.ok(form); if (w !== null) show(w); }}>OK</button>
-          <button className="modal-button" data-answer="cancel" onClick={() => dialog.cancel()}>Cancel</button>
-          <button className="modal-button" data-action="update" onClick={() => void run(() => dialog.update(form, tell))}>Update</button>
-          <button className="modal-button" data-action="import" onClick={() => void run(() => dialog.importFile(form, tell))}>Import...</button>
-          <button className="modal-button" data-action="test" disabled>Test</button>
-          <button className="modal-button" data-action="stop" disabled>Stop</button>
-          <button className="modal-button" disabled>Advanced</button>
-        </div>
-      </div>
+      <MediaFrame layout={L} name="soundProperties">
+        <div {...partProps(L, 'preview')}><MediaPreview item={shown} height={115} bare /></div>
+        <NameField value={form.name} onChange={(name) => setForm((f) => ({ ...f, name }))} partClass={partProps(L, 'name')} />
+        <div {...partProps(L, 'source')} data-field="source">{form.source?.sourcePath ?? item.sourcePath ?? ''}</div>
+        <div {...partProps(L, 'date')} data-field="date">{dateText(form.source ? form.source.modified : item.modified)}</div>
+        <div {...partProps(L, 'info')} data-field="info">{soundInfoText(shown)}</div>
+        <span {...partProps(L, 'compressionLabel')}>Compression:</span>
+        <select {...partProps(L, 'compression')} aria-label="Compression" data-field="compression" value={c.kind} onChange={(e) => set({ kind: e.target.value as SoundCompression['kind'] })}>
+          <option value="default">Default</option>
+          <option value="adpcm">ADPCM</option>
+          <option value="mp3">MP3</option>
+          <option value="raw">Raw</option>
+          <option value="speech">Speech</option>
+        </select>
+        {shownParts.has('useImportedMp3') && (
+          <label {...partProps(L, 'useImportedMp3')}><input type="checkbox" data-field="useImportedMp3" checked={c.useImportedMp3} onChange={(e) => set({ useImportedMp3: e.target.checked })} /> Use imported MP3 quality</label>
+        )}
+        {shownParts.has('convert') && (
+          <>
+            <span {...partProps(L, 'preprocessingLabel')}>Preprocessing:</span>
+            <label {...partProps(L, 'convert')}><input type="checkbox" data-field="convert" checked={forced || c.mono} disabled={forced} onChange={(e) => set({ mono: e.target.checked })} /> Convert stereo to mono</label>
+          </>
+        )}
+        {shownParts.has('sampleRate') && (
+          <>
+            <span {...partProps(L, 'sampleRateLabel')}>Sample rate:</span>
+            <select {...partProps(L, 'sampleRate')} aria-label="Sample rate" data-field="sampleRate" value={c.rate} onChange={(e) => set({ rate: Number(e.target.value) as SoundCompression['rate'] })}>
+              {RATE_LABELS.map((l, i) => <option key={l} value={i}>{l}</option>)}
+            </select>
+          </>
+        )}
+        {shownParts.has('adpcmBits') && (
+          <>
+            <span {...partProps(L, 'adpcmBitsLabel')}>ADPCM bits:</span>
+            <select {...partProps(L, 'adpcmBits')} aria-label="ADPCM bits" data-field="adpcmBits" value={c.adpcmBits} onChange={(e) => set({ adpcmBits: Number(e.target.value) as SoundCompression['adpcmBits'] })}>
+              {[2, 3, 4, 5].map((b) => <option key={b} value={b}>{b} bit</option>)}
+            </select>
+          </>
+        )}
+        {shownParts.has('bitRate') && (
+          <>
+            <span {...partProps(L, 'bitRateLabel')}>Bit rate:</span>
+            <select {...partProps(L, 'bitRate')} aria-label="Bit rate" data-field="bitRate" value={c.kbps} onChange={(e) => set({ kbps: Number(e.target.value) })}>
+              {MP3_BIT_RATES.map((k) => <option key={k} value={k}>{k} kbps</option>)}
+            </select>
+          </>
+        )}
+        {shownParts.has('mp3Quality') && (
+          <>
+            <span {...partProps(L, 'mp3QualityLabel')}>Quality:</span>
+            <select {...partProps(L, 'mp3Quality')} aria-label="Quality" data-field="mp3Quality" value={c.mp3Quality} onChange={(e) => set({ mp3Quality: e.target.value as SoundCompression['mp3Quality'] })}>
+              <option value="fast">Fast</option>
+              <option value="medium">Medium</option>
+              <option value="best">Best</option>
+            </select>
+          </>
+        )}
+        <div {...partProps(L, 'line')} data-field="line">{soundCompressionText(shown, c)}</div>
+        <span {...partProps(L, 'deviceLabel')}>Device sound:</span>
+        <input {...partProps(L, 'device')} aria-label="Device sound" data-field="device" disabled />
+        <button {...partProps(L, 'deviceBrowse', 'modal-button')} aria-label="Browse device sound" disabled>...</button>
+        <button {...partProps(L, 'ok', 'modal-button default')} data-answer="ok" onClick={answerOk}>OK</button>
+        <button {...partProps(L, 'cancel', 'modal-button')} data-answer="cancel" onClick={() => dialog.cancel()}>Cancel</button>
+        <button {...partProps(L, 'update', 'modal-button')} data-action="update" onClick={() => void run(() => dialog.update(form, tell))}>Update</button>
+        <button {...partProps(L, 'import', 'modal-button')} data-action="import" onClick={() => void run(() => dialog.importFile(form, tell))}>Import...</button>
+        <button {...partProps(L, 'test', 'modal-button')} data-action="test" disabled>Test</button>
+        <button {...partProps(L, 'stop', 'modal-button')} data-action="stop" disabled>Stop</button>
+        <button {...partProps(L, 'advanced', 'modal-button')} disabled>Advanced</button>
+      </MediaFrame>
       {over && <Notice text={over.text} onOk={closeOver} />}
     </div>
   );

@@ -48,11 +48,12 @@ describe('welcomeRecentItems', () => {
 });
 
 describe('Create New e Create from Template', () => {
-  it('Create New: só AS 3.0 e AS 2.0, mesma ordem da General, cada um com o pedido da General', () => {
-    expect(WELCOME_CREATE_NEW.map((t) => t.id)).toEqual(['as3', 'as2']);
+  it('Create New = os tipos da General, com o mesmo pedido', () => {
+    expect(WELCOME_CREATE_NEW.map((t) => t.id)).toEqual(['as3', 'as2', 'slides']);
     expect(WELCOME_CREATE_NEW).toEqual(NEW_DOCUMENT_TYPES);
     expect(welcomeCreateRequest('as3')).toEqual({ kind: 'general', script: 3 });
     expect(welcomeCreateRequest('as2')).toEqual({ kind: 'general', script: 2 });
+    expect(welcomeCreateRequest('slides')).toEqual({ kind: 'presentation' });
     for (const t of WELCOME_CREATE_NEW) expect(welcomeCreateRequest(t.id)).toEqual(createFromDialog({ ...openNewDocumentDialog(FACTORY_NEW_DOCUMENT_MEMORY), type: t.id }).request);
   });
   it('welcomeTemplateItems: Print só, sem More... com uma categoria', () => {
@@ -169,5 +170,18 @@ describe('originalInterface no argumento da janela', () => {
     expect(parseLaunchArgument([launchArgument({ automation: true, originalInterface: true })])).toEqual({ automation: true, originalInterface: true });
     expect(parseLaunchArgument([launchArgument({ automation: false })])).toEqual({ automation: false });
     expect(parseLaunchArgument(['--flush-launch={"automation":true,"originalInterface":"sim"}'])).toEqual({ automation: true });
+  });
+});
+
+describe('cli no argumento da janela', () => {
+  it('launchArgument leva cli e a janela nasce como automação', () => {
+    expect(launchArgument({ automation: true, cli: true })).toBe('--flush-launch={"automation":true,"cli":true}');
+    expect(launchArgument({ automation: true })).toBe('--flush-launch={"automation":true}');
+    const info = parseLaunchArgument([launchArgument({ automation: true, cli: true })]);
+    expect(info).toEqual({ automation: true, cli: true });
+    expect(initialHome(info)).toBeNull();
+    // Sozinho, cli já vale automação (Untitled-1, sem On launch, sem tela de boas-vindas).
+    expect(parseLaunchArgument(['--flush-launch={"cli":true}'])).toEqual({ automation: true, cli: true });
+    expect(parseLaunchArgument(['--flush-launch={"automation":true,"cli":"sim"}'])).toEqual({ automation: true });
   });
 });

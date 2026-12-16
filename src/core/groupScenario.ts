@@ -138,8 +138,10 @@ import {
 import { adjustFrameSelection, type AdjustMode } from './smoothStraighten';
 import { lassoInput, lassoSelect, startLasso, type LassoGesture } from './lasso';
 import { quantize, type Box, type Point } from './geometry';
-import { NO_BITMAPS } from './bitmapFill';
-import { eyedropper, inkBottle } from './paint';
+import { NO_BITMAPS, barBitmapFill, type BitmapSizes } from './bitmapFill';
+import { bitmapElement } from './bitmap';
+import { inkBottle } from './paint';
+import { NO_PIXEL_COLORS, eyedropperOnContent, type PixelColorSource } from './eyedropper';
 import { applyGradientEdit, dragGradientHandle, gradientHandleAt, gradientHandles, gradientPickAt, gradientTargetNow, gradientToolKeepsSelection, type GradientTarget } from './gradientTransform';
 import { FACTORY_LOCK_FILL, bucketClick, lockFillAfterBarGradient, lockFillAfterEyedropper, lockFillAfterPaint, lockedMatrix, toggleLockFill, type LockFillState } from './lockFill';
 import { penInput, penSegmentShape, type PenInput, type PenPath } from './pen';
@@ -157,6 +159,7 @@ import {
   toggleSelectedParts,
   toolbarAfter,
   toolbarAfterEyedropper,
+  toolbarAfterEyedropperShift,
   toolbarStyle,
   type PaintChange,
   type ToolbarPaint,
@@ -217,7 +220,11 @@ export type GroupUiStep =
   /** moveSelectionBy do original: moveFrameSelection(content, sel, dx, dy), sem passo de Desfazer. */
   | ['move', number, number]
   /** setCustomStroke do original com algo selecionado: repinta os traços da parte solta selecionada e os de todo elemento selecionado (recursivo); a seleção some. */
-  | ['restroke', string, number];
+  | ['restroke', string, number]
+  /** importLib do ui-setup: o item vem de ReplayOptions.bitmaps (o replay não lê arquivo); não faz nada. */
+  | ['importLib', string]
+  /** placeBitmap do ui-setup: o bitmap `nome` (ReplayOptions.bitmaps) posto por cima de tudo com a matriz [a, b, c, d, tx, ty] em px, na grade do original. */
+  | ['placeBitmap', string, readonly [number, number, number, number, number, number]];
 
 export type JsflRotationPoint = 'top left' | 'top right' | 'bottom left' | 'bottom right';
 
@@ -307,7 +314,7 @@ export interface PaintUiLayout {
 /** Onde ficam, na janela do original dos roteiros grad-*, os controles de gradiente do Color e do Swatches (clickWindow, pathWindow, hoverWindow). */
 export interface GradientUiLayout {
   /** Lista Type: o botão e os itens (um clique abre, o seguinte escolhe; fora dos itens só fecha). */
-  type: { at: Point; items: Readonly<Record<PaintType, Point>> };
+  type: { at: Point; items: Readonly<Record<Exclude<PaintType, 'hatch'>, Point>> };
   /** Lista Overflow (só existe com gradiente). */
   overflow: { at: Point; items: Readonly<Record<GradientOverflow, Point>> };
   linearRGB: Point;
@@ -471,6 +478,10 @@ export interface ReplayOptions {
   alignToStage?: boolean;
   /** O zoom do roteiro ("zoom": 2): o px de tela do alcance das alças. Padrão 1. */
   zoom?: number;
+  /** Os bitmaps da Library dos roteiros com placeBitmap, pelo nome do item: id e tamanho em pixels. */
+  bitmaps?: Readonly<Record<string, { readonly mediaId: string; readonly width: number; readonly height: number }>>;
+  /** A cor dos pixels dos bitmaps (o Eyedropper num bitmap não separado). Ausente = NO_PIXEL_COLORS: o clique no bitmap não pega nada. */
+  pixels?: PixelColorSource;
 }
 
 const ARROWS: Record<number, Point> = { 37: [-1, 0], 38: [0, -1], 39: [1, 0], 40: [0, 1] };
@@ -523,6 +534,8 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
   const at = (p: Point): Point => [p[0] + offset[0], p[1] + offset[1]];
   const pixel = 1;
   const tolerance = CLICK_TOLERANCE_PX * pixel;
+  // O tamanho dos bitmaps da Library do roteiro (o Eyedropper num preenchimento de bitmap leva item e tamanho para a barra).
+  const bitmapSizes: BitmapSizes = (id) => Object.values(opts.bitmaps ?? {}).find((b) => b.mediaId === id);
   let root: FrameContent = opts.start ?? { shape: emptyShape(), elements: [] };
   let levels: EditLevel[] = [];
   let sel: FrameSelection | null = null;
@@ -903,7 +916,7 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
       const list = gradientList;
       gradientList = null;
       if (list === 'type') {
-        const type = PAINT_TYPES.find((t) => at(layout.type.items[t]));
+        const type = PAINT_TYPES.find((t) => t !== 'hatch' && at(layout.type.items[t]));
         const change = type && typeChange(colorTarget, type, shownPaint(colorTarget), toolbar);
         if (change) paint(change);
       } else {
@@ -1030,8 +1043,6 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
     return true;
   };
 
-  const groupAtPoint = (p: Point): boolean => pickableGroupAt(content().elements, p, tolerance) !== null;
-
   /** Troca de ferramenta (tecla ou botão do Tools, o `selectTool` do App): o caminho da Pen termina; a seleção só fica se keepsSelectionOnSwitch. */
   const switchTool = (next: ToolId) => {
     if (next !== tool) ftMode = nextFreeTransformMode(ftMode, { kind: 'toolChange' });
@@ -1076,7 +1087,16 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
       const edit = groupSelection(content(), sel);
       if (edit) apply(edit);
     } else if (step[0] === 'deselect') commit();
-    else if (step[0] === 'transform') {
+    else if (step[0] === 'importLib') {
+      // O item já está em opts.bitmaps: nada a fazer.
+    } else if (step[0] === 'placeBitmap') {
+      const item = opts.bitmaps?.[step[1]];
+      if (!item) throw new Error(`placeBitmap: o item ${step[1]} não está em ReplayOptions.bitmaps`);
+      const [a, b, c, d, tx, ty] = step[2];
+      // Como o ui-setup: solta a seleção e põe o bitmap por cima de tudo, na grade que o original dá à matriz de um elemento.
+      commit();
+      setContent({ shape: content().shape, elements: [...content().elements, bitmapElement({ id: item.mediaId, width: item.width, height: item.height }, gridMatrix({ a, b, c, d, tx, ty }))] });
+    } else if (step[0] === 'transform') {
       // O original escala a seleção em volta do ponto de transformação (o centro da caixa) e gira em volta do novo centro.
       const [, sx, sy, degrees, corner] = step;
       // A API do original guarda a matriz na grade (16.16 e twips) a cada transformação; o replay a imita para o W/H partir do mesmo ponto.
@@ -1438,9 +1458,9 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
       ...(join !== DEFAULT_STROKE_SETTINGS.join ? { join } : {}),
       ...(miterLimit !== DEFAULT_STROKE_SETTINGS.miterLimit ? { miterLimit } : {}),
     };
-    // Os gradientes da barra (toolbarStyle).
+    // Os gradientes e o bitmap da barra (toolbarStyle).
     const stroke = toolbar.strokeGradient ? withStrokePaint(base, gradientFill(toolbar.strokeGradient)) : base;
-    const fill = toolbar.fillGradient ? gradientFill(toolbar.fillGradient) : { color: toolbar.fillColor };
+    const fill = toolbar.fillBitmap ? barBitmapFill(toolbar.fillBitmap) : toolbar.fillGradient ? gradientFill(toolbar.fillGradient) : { color: toolbar.fillColor };
     return { fill: toolbar.noFill ? null : fill, stroke: toolbar.noStroke && !STROKE_ONLY_TOOLS.has(forTool) ? null : stroke };
   };
 
@@ -1864,7 +1884,7 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
       else if (a.ctrl && key === 'B') {
         const edit = breakApartSelection(content(), sel);
         if (edit) {
-          checkpoint();
+          checkpoint(snapshot(), stepRecord('modify.breakApart'));
           apply(edit);
         }
       } else if (!a.ctrl && key === 'J') {
@@ -2055,13 +2075,16 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
         if (a.double) penStep({ kind: 'double' });
       } else if (tool === 'paintBucket' || tool === 'inkBottle') paintAt(p);
       else if (tool === 'eyedropper') {
-        // Pega o traço ou o preenchimento sob o ponto, com o alfa; vai para a barra e não grava passo.
-        const picked = groupAtPoint(p) ? null : eyedropper(releasedRoot().shape, p, tolerance);
-        if (picked) {
-          const after = toolbarAfterEyedropper(toolbar, picked);
-          toolbar = after.toolbar;
-          lockFillState = lockFillAfterEyedropper(lockFillState, picked);
-          switchTool(after.tool);
+        // Pega o traço, o preenchimento ou o pixel do bitmap sob o ponto, com o alfa; vai para a barra e não grava passo. Com o Shift a ferramenta fica e a cor vai para as duas caixas.
+        const hit = eyedropperOnContent(releasedRoot(), p, tolerance, opts.pixels ?? NO_PIXEL_COLORS);
+        if (hit.kind === 'picked') {
+          if (shiftHeld || a.shift) toolbar = toolbarAfterEyedropperShift(toolbar, hit.picked);
+          else {
+            const after = toolbarAfterEyedropper(toolbar, hit.picked, true, bitmapSizes);
+            toolbar = after.toolbar;
+            lockFillState = lockFillAfterEyedropper(lockFillState, hit.picked);
+            switchTool(after.tool);
+          }
         }
       }
       else if (tool === 'gradientTransform') gradientToolClick(p);

@@ -8,6 +8,7 @@
 import { exportImageFile } from '../core/exportImageFile';
 import { frameHash, type FromExportWorker, type GateState, type ToExportWorker } from '../core/exportJob';
 import { exportGif, gifMovieOf } from '../core/gifExport';
+import type { HatchConversionReport } from '../core/hatchConvert';
 import { exportHtml, type HtmlExportReport } from '../core/htmlCanvas/exportHtml';
 import type { RgbaImage } from '../core/png';
 import { movieFrameSource } from '../core/scenePlay';
@@ -92,6 +93,11 @@ async function run(message: Extract<ToExportWorker, { type: 'start' }>, received
   const onFrame = hashFrames ? (image: RgbaImage) => void hashes.push(frameHash(image)) : undefined;
   let result: { bytes: Uint8Array | null; frames: number; complete: boolean; deviceFaces?: FromDone['deviceFaces'] };
   let htmlReport: HtmlExportReport | undefined;
+  // O que a conversão da hachura fez (o Output avisa a que passou do teto de densidade): o SWF, o SVG, o DXF e a página a convertem aqui, dentro do Worker.
+  let hatchReport: HatchConversionReport | undefined;
+  const onHatch = (report: HatchConversionReport): void => {
+    hatchReport = report;
+  };
   if (job.kind === 'swf') {
     // Com `built` (o memo da janela) o arquivo já vem montado e só as faces de dispositivo são montadas aqui.
     const made = await exportSwf(doc, job.settings, {
@@ -101,6 +107,7 @@ async function run(message: Extract<ToExportWorker, { type: 'start' }>, received
       gate: gateEvery,
       progress,
       deviceFaces: job.deviceFaces,
+      onHatch,
       ...(job.built ? { built: job.built } : {}),
     });
     result = { bytes: made.bytes, frames: made.frames, complete: made.bytes !== null, ...(made.deviceFaces ? { deviceFaces: made.deviceFaces } : {}) };
@@ -111,11 +118,12 @@ async function run(message: Extract<ToExportWorker, { type: 'start' }>, received
       fonts: fontEnvironment(),
       gate: gateEvery,
       progress,
+      onHatch,
     });
     result = { bytes, frames: bytes ? 1 : 0, complete: bytes !== null };
   } else if (job.kind === 'html') {
     // O filme pré-calculado, os bitmaps (já decodificados acima) e as fontes que o texto usa, numa página só; o mesmo gate do SWF e da imagem.
-    const made = await exportHtml(doc, job.options, { fonts: fontEnvironment(), payload: fonts, bitmap: htmlBitmapData, player: job.player, gate: gateEvery, progress });
+    const made = await exportHtml(doc, job.options, { fonts: fontEnvironment(), payload: fonts, bitmap: htmlBitmapData, player: job.player, gate: gateEvery, progress, onHatch });
     htmlReport = made.report;
     result = { bytes: made.bytes, frames: made.report.movieFrames, complete: made.bytes !== null };
   } else if (job.kind === 'gif') {
@@ -141,7 +149,7 @@ async function run(message: Extract<ToExportWorker, { type: 'start' }>, received
   }
   const { bytes, transfer } = transferable(result.bytes);
   marks.end = epochNow();
-  post({ type: 'done', bytes, frames: result.frames, complete: result.complete, marks, ...(hashFrames ? { frameHashes: hashes } : {}), ...(result.deviceFaces ? { deviceFaces: result.deviceFaces } : {}), ...(htmlReport ? { html: htmlReport } : {}) }, transfer);
+  post({ type: 'done', bytes, frames: result.frames, complete: result.complete, marks, ...(hashFrames ? { frameHashes: hashes } : {}), ...(result.deviceFaces ? { deviceFaces: result.deviceFaces } : {}), ...(htmlReport ? { html: htmlReport } : {}), ...(hatchReport ? { hatch: hatchReport } : {}) }, transfer);
 }
 
 scope.onmessage = (event) => {

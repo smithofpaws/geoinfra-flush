@@ -12,6 +12,8 @@ import { lift, partsAt } from './selection';
 import { initialTrack, sceneView, rememberScene, type SceneMemory } from './scenes';
 import { stageSpanCells, type FramesStageState } from './frames';
 import { buildSwfMovie } from './swfMovie';
+import { switchScreen } from './screenTree';
+import { screensDocument } from './screensScenario';
 import {
   applyMovieControl,
   beginMoviePlayback,
@@ -289,6 +291,52 @@ describe('testSceneDocument', () => {
     expect(lost.doc.timelines[0]).toBe(doc.timelines[2]);
     // Cena fora da lista: a primeira.
     expect(testSceneDocument(doc, 9, null).name).toBe('Scene 1');
+  });
+
+  it('Test Scene num documento de telas testa a tela atual sozinha, com o nome dela, sem as mães e sem as filhas', () => {
+    const doc = switchScreen({ ...screensDocument(1), library: [symbol] }, 'screen-3');
+    const frozen = JSON.stringify(doc);
+    const test = testSceneDocument(doc, 0, null);
+    expect(test.name).toBe('slide2');
+    expect(test.doc.screens).toBeUndefined();
+    expect(test.doc.timelines).toHaveLength(1);
+    // A timeline da tela é a mesma referência quando já leva o nome dela; o resto do documento é o dele.
+    expect(test.doc.timelines[0]).toBe(doc.timelines[0]);
+    expect(test.doc.timelines[0]!.name).toBe('slide2');
+    expect(test.doc.width).toBe(doc.width);
+    expect(test.doc.frameRate).toBe(doc.frameRate);
+    expect(test.doc.backgroundColor).toBe(doc.backgroundColor);
+    expect(test.doc.library).toBe(doc.library);
+    // Nem a mãe nem a filha entram no filme: só uma timeline, a da tela.
+    const movie = buildSwfMovie(test.doc, { includeHiddenLayers: true, player: 10 });
+    expect(movie.scenes).toEqual([{ name: 'slide2', start: 0 }]);
+    // Outra tela atual: o nome dela; a tela com a timeline de outro nome ganha o nome da tela.
+    const other = switchScreen(doc, 'screen-6');
+    expect(testSceneDocument(other, 0, null).name).toBe('slide2b');
+    const renamed = { ...doc, timelines: [{ ...doc.timelines[0]!, name: 'outro' }] };
+    const named = testSceneDocument(renamed, 0, null);
+    expect(named.name).toBe('slide2');
+    expect(named.doc.timelines[0]!.name).toBe('slide2');
+    expect(JSON.stringify(doc)).toBe(frozen);
+  });
+
+  it('na edição de um símbolo dentro de uma tela o Test Scene testa o símbolo', () => {
+    const doc = { ...screensDocument(3), library: [symbol] };
+    const test = testSceneDocument(doc, 0, 'sym-1');
+    expect(test.name).toBe('Blink');
+    expect(test.doc.screens).toBeUndefined();
+    expect(test.doc.timelines).toHaveLength(1);
+    expect(test.doc.timelines[0]!.name).toBe('Blink');
+    expect(timelineFrameCount(test.doc.timelines[0]!)).toBe(4);
+  });
+
+  it('só a raiz: o Test Scene testa a raiz', () => {
+    const full = screensDocument(1);
+    const doc = { ...full, screens: { ...full.screens!, screens: [full.screens!.screens[0]!] } };
+    const test = testSceneDocument(doc, 0, null);
+    expect(test.name).toBe('presentation');
+    expect(test.doc.screens).toBeUndefined();
+    expect(test.doc.timelines).toEqual([doc.timelines[0]]);
   });
 
   it('o SWF do Test Scene tem só a cena atual (nome e quadros)', () => {

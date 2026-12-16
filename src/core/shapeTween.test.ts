@@ -21,7 +21,8 @@ import {
   tweenState,
 } from './shapeTween';
 import { tweenSceneOf } from './shapeTweenScenario';
-import { gradientFill, ovalShape, rectangleShape, type Shape } from './shape';
+import { gradientFill, hatchFill, ovalShape, rectangleShape, type Shape } from './shape';
+import { IDENTITY } from './affine';
 
 const R = (l: number, t: number, r: number, b: number) => ['rect', [l, t, r, b], '#ff0000', '#000000', 1];
 const layerOf = (scene: Parameters<typeof tweenSceneOf>[0], end = 20): Layer => tweenSceneOf(scene, end).timelines[0]!.layers[0]!;
@@ -151,6 +152,64 @@ describe('interpolação', () => {
   it('a espessura em linha reta e o resto do traço vem da partida', () => {
     const s = lerpStroke({ color: '#000000', thickness: 1, cap: 'square' }, { color: '#00ff00', thickness: 10, cap: 'none' }, 0.5);
     expect(s).toMatchObject({ color: '#008000', thickness: 5.5, cap: 'square' });
+  });
+});
+
+describe('Shape Tween com hachura', () => {
+  const at = (tx: number, a = 1) => ({ a, b: 0, c: 0, d: a, tx, ty: 0 });
+  const hatched = (shape: Shape) => shape.edges.flatMap((e) => [e.left, e.right]).flatMap((f) => (f?.hatch ? [f.hatch] : []));
+  /** A camada com os dois keyframes pintados com as hachuras dadas. */
+  const hatchLayer = (from: ReturnType<typeof hatchFill>, to: ReturnType<typeof hatchFill>): Layer => {
+    const base = layerOf({ a: [R(50, 50, 250, 200)], b: [R(60, 60, 260, 210)] });
+    const [k0, k1] = base.keyframes;
+    return { ...base, keyframes: [{ ...k0!, shape: rectangleShape({ left: 50, top: 50, right: 250, bottom: 200 }, from, null) }, { ...k1!, shape: rectangleShape({ left: 60, top: 60, right: 260, bottom: 210 }, to, null) }, ...base.keyframes.slice(2)] };
+  };
+
+  it('a hachura da mesma fonte interpola matriz e cor; outra fica a de partida', () => {
+    const a = hatchFill({ source: { preset: 'grid' }, matrix: at(0), color: '#ff0000' });
+    const b = hatchFill({ source: { preset: 'grid' }, matrix: at(10, 3), color: '#0000ff' });
+    const mid = lerpFill(a, b, 0.5).hatch!;
+    expect(mid.source).toEqual({ preset: 'grid' });
+    expect(mid.matrix).toEqual({ a: 2, b: 0, c: 0, d: 2, tx: 5, ty: 0 });
+    expect(mid.color).toBe('#800080');
+    expect(lerpFill(a, b, 0).hatch!.matrix).toEqual(a.hatch!.matrix);
+    // O símbolo não tem cor: só a matriz anda.
+    const sa = hatchFill({ source: { symbolId: 'sym-1' }, matrix: at(0) });
+    const sb = hatchFill({ source: { symbolId: 'sym-1' }, matrix: at(8) });
+    const smid = lerpFill(sa, sb, 0.25).hatch!;
+    expect(smid.matrix.tx).toBe(2);
+    expect(smid).not.toHaveProperty('color');
+    // Outra fonte, outro tipo de pintura ou o outro lado sem hachura: a de partida, inteira, sem interpolar.
+    const other = hatchFill({ source: { preset: 'dots' }, matrix: at(40), color: '#00ff00' });
+    expect(lerpFill(a, other, 0.7)).toBe(a);
+    expect(lerpFill(a, sb, 0.7)).toBe(a);
+    expect(lerpFill(a, { color: '#00ff00' }, 0.7)).toBe(a);
+    expect(lerpFill({ color: '#00ff00' }, a, 0.7)).toEqual({ color: '#00ff00' });
+    expect(lerpFill(a, gradientFill({ kind: 'linear', stops: [{ color: '#ff0000', position: 0 }, { color: '#0000ff', position: 255 }], overflow: 'extend', linearRGB: false, matrix: IDENTITY }), 0.5)).toBe(a);
+  });
+
+  it('o quadro do meio mostra a hachura interpolada e o F6 leva a matriz à grade', () => {
+    const a = hatchFill({ source: { preset: 'brick' }, matrix: at(0), color: '#ff0000' });
+    const b = hatchFill({ source: { preset: 'brick' }, matrix: at(10.03, 1), color: '#0000ff' });
+    const layer = hatchLayer(a, b);
+    const shown = shownFrameAt(layer, 10)!;
+    if (!isTweenFrame(shown)) throw new Error('sem tween');
+    expect(shown.fills).toHaveLength(1);
+    expect(shown.fills[0]!.fill.hatch!.source).toEqual({ preset: 'brick' });
+    const t = tweenFraction(layer.keyframes[0]!, 10);
+    expect(shown.fills[0]!.fill.hatch!.matrix.tx).toBeCloseTo(10.03 * t, 10);
+    // O F6: a matriz cai na grade (tx em twips) e a hachura continua a mesma fonte.
+    const planar = hatched(tweenFrameShape(shown));
+    expect(planar.length).toBeGreaterThan(0);
+    for (const h of planar) {
+      expect(h.source).toEqual({ preset: 'brick' });
+      expect(Math.round(h.matrix.tx * 20)).toBeCloseTo(h.matrix.tx * 20, 9);
+    }
+    // Hachuras de fonte diferente: a partida fica até o fim do tween.
+    const kept = hatchLayer(a, hatchFill({ source: { preset: 'dots' }, matrix: at(30), color: '#00ff00' }));
+    const keptFrame = shownFrameAt(kept, 10)!;
+    if (!isTweenFrame(keptFrame)) throw new Error('sem tween');
+    expect(keptFrame.fills[0]!.fill.hatch).toEqual(a.hatch);
   });
 });
 

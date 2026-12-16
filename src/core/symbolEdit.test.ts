@@ -1,19 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { bitmapElement } from './bitmap';
-import { createDocument, drawOnLayer, frameContentAt, setFrameContent, type Doc, type SymbolItem } from './document';
-import { suggestedDuplicateName } from './library';
-import { lift, noParts } from './selection';
+import { createDocument, drawOnLayer, frameContentAt, setFrameContent, type BitmapItem, type Doc, type MediaItem, type SoundItem, type SymbolItem } from './document';
+import { deepFreeze } from './deepFreeze';
+import { createLibraryFolder, libraryPath, moveLibraryItem, suggestedDuplicateName } from './library';
+import { quantize } from './geometry';
+import { lift, noParts, stageParts, type PlacedSelection } from './selection';
 import { emptyShape, ovalShape, rectangleShape } from './shape';
 import { singleLayer } from './layers';
-import { hitsGroup, groupTouchesRect } from './group';
+import { hitsGroup, groupTouchesRect, hasShapeParts } from './group';
 import { DUPLICATE_NAME_TAKEN_TEXT, instanceMarks, createEmptySymbol, findSymbol, libraryOf, symbolBox, symbolContent, resolveInstances } from './symbol';
 import { buildSymbolScene } from './symbolScenario';
 import { selectAllOnLayers } from './multiLayer';
-import { planHistoryStep, editMenuState } from './editInPlace';
+import { planHistoryStep, editMenuState, enterScope } from './editInPlace';
 import type { FramesStageState } from './frames';
 import {
   afterLibraryDelete,
   documentForSaveInSymbol,
+  dropLibraryItemsOnStage,
   duplicateAndSwap,
   duplicateForSwap,
   editSymbolsMenuItems,
@@ -25,7 +28,9 @@ import {
   hostSymbol,
   instanceMenuTarget,
   isolatedViewMatrix,
+  libraryDropItems,
   placeLibraryItem,
+  placeLibraryItems,
   planSwapWithCopies,
   planSymbolHistoryStep,
   rememberSymbolState,
@@ -40,6 +45,8 @@ import {
   updateSymbolSession,
   viewResetKey,
   viewSplit,
+  type PlaceResult,
+  type StageDropResult,
   type SymbolLevel,
   type SymbolSession,
 } from './symbolEdit';
@@ -49,6 +56,8 @@ import { EMPTY_FILE_INFO, setFileInfo } from './fileInfo';
 import { parseDocument, serializeDocument } from './nfl';
 
 const OVAL = ['oval', [60, 60, 180, 150], '#ff0000', '#000000'];
+/** Alguma parte de forma levantada na seleção do palco. */
+const hasLoose = (sel: PlacedSelection): boolean => stageParts(sel).some((p) => hasShapeParts(p.selection));
 
 function sessionOf(steps: unknown[][], o: Partial<FramesStageState> = {}): SymbolSession {
   const scene = buildSymbolScene(steps);
@@ -479,8 +488,8 @@ describe('Swap', () => {
   it('swapDialogItems: ordem crescente e o atual marcado', () => {
     const s = swapScene();
     expect(swapDialogItems(s.root, 'sym-2')).toEqual([
-      { id: 'sym-1', name: 'A', type: 'graphic', current: false },
-      { id: 'sym-2', name: 'B', type: 'movieClip', current: true },
+      { id: 'sym-1', name: 'A', kind: 'graphic', current: false },
+      { id: 'sym-2', name: 'B', kind: 'movieClip', current: true },
     ]);
   });
 });
@@ -770,5 +779,244 @@ describe('Edit in Place numa tela', () => {
     const withBg = symbolBackdrop(b.root, b.levels);
     const plainBg = symbolBackdrop(a.root, a.levels);
     expect(withBg.below.length + withBg.above.length).toBe(plainBg.below.length + plainBg.above.length);
+  });
+});
+
+describe('soltar bitmaps e vários itens da Library', () => {
+  const bitmapItem = (id: string, name: string, width: number, height: number, folder?: string): BitmapItem => ({
+    kind: 'bitmap',
+    id,
+    name,
+    width,
+    height,
+    compression: 'lossless',
+    data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) },
+    ...(folder ? { folder } : {}),
+  });
+  const soundItem = (id: string, name: string): SoundItem => ({ kind: 'sound', id, name, rate: 3, bits: 16, stereo: false, sampleCount: 0, samples: new Uint8Array(0) });
+  const ALFA = bitmapItem('media-1', 'alfa.png', 41, 27);
+  const FOTO = bitmapItem('media-2', 'foto-impar.jpg', 53, 37);
+  const AT = { layer: 0, frame: 0 };
+  const elementsOf = (doc: Doc) => frameContentAt(doc, 0, 0)!.elements;
+
+  /** A cena vazia com o Symbol 1 (oval 120 × 90, registro no canto) e os dois bitmaps na Library. */
+  const cleared = (): Doc => ({ ...sessionOf([OVAL, ['selectrect', [50, 50, 190, 160]], ['symbol', 'graphic', '', 'top left'], ['delete']]).root, media: [ALFA, FOTO] });
+  const placedOk = (r: PlaceResult) => {
+    if ('refused' in r) throw new Error(`recusado: ${r.refused}`);
+    return r;
+  };
+
+  it('placeLibraryItems de um bitmap: centro da caixa no ponto, canto no twip fora da grade de pixel, matriz só com translação, no topo da pilha e selecionado sozinho', () => {
+    const root = cleared();
+    const r = placedOk(placeLibraryItems(root, null, AT, ['media-1'], [100, 300], null));
+    const e = elementsOf(r.doc).at(-1)!;
+    expect(e.bitmap).toMatchObject({ mediaId: 'media-1', width: 41, height: 27 });
+    // 100 - 41/2 e 300 - 27/2: meio pixel, no twip.
+    expect(e.matrix).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 79.5, ty: 286.5 });
+    expect('pivot' in e).toBe(false);
+    expect(r.selection.groups).toEqual([elementsOf(r.doc).length - 1]);
+    expect(hasLoose(r.selection)).toBe(false);
+    // Translação zero: sem a chave matrix.
+    const zero = placedOk(placeLibraryItems(root, null, AT, ['media-2'], [26.5, 18.5], null));
+    expect('matrix' in elementsOf(zero.doc).at(-1)!).toBe(false);
+    // O resto do quadro fica onde estava, por baixo.
+    const two = placedOk(placeLibraryItems(r.doc, r.selection, AT, ['media-2'], [200, 100], null));
+    expect(elementsOf(two.doc).slice(0, -1)).toEqual(elementsOf(r.doc));
+    expect(elementsOf(two.doc).at(-1)!.bitmap!.mediaId).toBe('media-2');
+    expect(two.selection.groups).toEqual([elementsOf(two.doc).length - 1]);
+  });
+
+  it('placeLibraryItems solta a parte de forma selecionada antes e só a instância nova fica selecionada', () => {
+    const loose = sessionOf([['rect', [10, 10, 50, 50], '#ff0000', null], ['click', [30, 30]]]);
+    expect(hasLoose(loose.state.selection!)).toBe(true);
+    const root: Doc = { ...loose.root, media: [ALFA] };
+    const r = placedOk(placeLibraryItems(root, loose.state.selection, AT, ['media-1'], [200, 200], null));
+    expect(hasLoose(r.selection)).toBe(false);
+    expect(r.selection.groups).toEqual([0]);
+    const content = frameContentAt(r.doc, 0, 0)!;
+    expect(content.elements).toHaveLength(1);
+    // A forma voltou inteira ao desenho solto.
+    expect(content.shape.edges.length).toBeGreaterThan(0);
+  });
+
+  it('libraryDropItems: a pasta vira os símbolos e bitmaps de dentro em ordem de nome; som, fonte, repetido e inexistente saem', () => {
+    const base = cleared();
+    const pasta = createLibraryFolder({ ...base, media: [] }, undefined, 'Pasta');
+    const sub = createLibraryFolder(pasta.doc, pasta.id, 'Sub');
+    const media: MediaItem[] = [
+      bitmapItem('media-1', 'beta.png', 10, 10, pasta.id),
+      bitmapItem('media-2', 'Alfa.png', 10, 10, pasta.id),
+      soundItem('media-3', 'som.wav'),
+      bitmapItem('media-4', 'gama.png', 10, 10, sub.id),
+      bitmapItem('media-5', 'fora.png', 10, 10),
+      { ...soundItem('media-6', 'dentro.wav'), folder: pasta.id },
+    ];
+    const moved = moveLibraryItem({ ...sub.doc, media }, 'sym-1', pasta.id)!.doc;
+    // Pasta e subpasta: os itens de dentro de qualquer nível, numa ordem só pelo nome (A a Z, sem diferenciar caixa); o som sai.
+    expect(libraryDropItems(moved, [pasta.id]).map((id) => libraryPath(moved, id))).toEqual(['Pasta/Alfa.png', 'Pasta/beta.png', 'Pasta/Sub/gama.png', 'Pasta/Symbol 1']);
+    // Item solto: como está, na ordem recebida; repetido fica o primeiro; inexistente, som e pasta vazia saem.
+    expect(libraryDropItems(moved, ['media-5', 'sym-1', 'media-5', 'media-3', 'nao-existe', 'media-2'])).toEqual(['media-5', 'sym-1', 'media-2']);
+    expect(libraryDropItems(moved, [sub.id, pasta.id])).toEqual(['media-4', 'media-2', 'media-1', 'sym-1']);
+    expect(libraryDropItems(moved, [])).toEqual([]);
+    const empty = createLibraryFolder(moved, undefined, 'Vazia');
+    expect(libraryDropItems(empty.doc, [empty.id])).toEqual([]);
+  });
+
+  it('placeLibraryItems de bitmap e símbolo juntos: mesma translação, a união das caixas com o centro no ponto, na ordem recebida, todos selecionados', () => {
+    const root = cleared();
+    const symbol = symbolBox(findSymbol(root, 'sym-1')!)!;
+    const box = { minX: Math.min(0, symbol.minX), minY: Math.min(0, symbol.minY), maxX: Math.max(41, symbol.maxX), maxY: Math.max(27, symbol.maxY) };
+    const point: [number, number] = [150, 120];
+    const r = placedOk(placeLibraryItems(root, null, AT, ['media-1', 'sym-1'], point, null));
+    const [bitmap, instance] = elementsOf(r.doc).slice(-2);
+    expect(bitmap!.bitmap!.mediaId).toBe('media-1');
+    expect(instance!.instance!.symbolId).toBe('sym-1');
+    expect(bitmap!.matrix).toEqual(instance!.matrix);
+    const [tx, ty] = quantize([point[0] - (box.minX + box.maxX) / 2, point[1] - (box.minY + box.maxY) / 2]);
+    expect(bitmap!.matrix).toEqual({ a: 1, b: 0, c: 0, d: 1, tx, ty });
+    expect(r.selection.groups).toEqual([elementsOf(r.doc).length - 2, elementsOf(r.doc).length - 1]);
+    // A ordem recebida é a da pilha: o último fica em cima.
+    const reversed = placedOk(placeLibraryItems(root, null, AT, ['sym-1', 'media-1'], point, null));
+    expect(elementsOf(reversed.doc).at(-1)!.bitmap).toBeDefined();
+    expect(elementsOf(reversed.doc).at(-2)!.instance).toBeDefined();
+    // A caixa vazia (símbolo sem nada) não conta: só a do bitmap.
+    const made = createEmptySymbol(root, { name: 'Vazio', type: 'graphic' });
+    const withEmpty = placedOk(placeLibraryItems(made.doc, null, AT, [made.symbolId, 'media-2'], [100, 100], null));
+    expect(elementsOf(withEmpty.doc).at(-1)!.matrix).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 73.5, ty: 81.5 });
+  });
+
+  it('placeLibraryItems recusa camada travada, escondida, pasta, sem keyframe, meio de tween e nada a pôr', () => {
+    const root = cleared();
+    const t = root.timelines[0]!;
+    const withLayer = (patch: object): Doc => ({ ...root, timelines: [{ ...t, layers: [{ ...t.layers[0]!, ...patch }] }] });
+    for (const patch of [{ locked: true }, { visible: false }, { layerType: 'folder' as const, keyframes: [] }]) {
+      expect(placeLibraryItems(withLayer(patch), null, AT, ['media-1', 'sym-1'], [0, 0], null)).toEqual({ refused: 'blocked' });
+    }
+    expect(placeLibraryItems(root, null, { layer: 0, frame: 5 }, ['media-1'], [0, 0], null)).toEqual({ refused: 'blocked' });
+    expect(placeLibraryItems(root, null, AT, [], [0, 0], null)).toEqual({ refused: 'blocked' });
+    expect(placeLibraryItems(root, null, AT, ['nao-existe'], [0, 0], null)).toEqual({ refused: 'blocked' });
+    const sound = { ...root, media: [...root.media!, soundItem('media-3', 'som.wav')] };
+    expect(placeLibraryItems(sound, null, AT, ['media-3'], [0, 0], null)).toEqual({ refused: 'blocked' });
+    // No meio de um Classic Tween: nada; no keyframe dele entra.
+    const tween = buildSymbolScene([
+      ['rect', [200, 20, 260, 60], '#3366cc', null],
+      ['selectrect', [190, 10, 270, 70]],
+      ['symbol', 'graphic', '', 'top left'],
+      ['insertKeyframe', 10],
+      ['selectrect', [190, 10, 270, 70]],
+      ['move', 100, 0],
+      ['ctween', 1],
+    ]).doc;
+    const inTween: Doc = { ...tween, media: [ALFA] };
+    expect(placeLibraryItems(inTween, null, { layer: 0, frame: 4 }, ['media-1'], [0, 0], null)).toEqual({ refused: 'blocked' });
+    expect('refused' in placeLibraryItems(inTween, null, { layer: 0, frame: 0 }, ['media-1'], [0, 0], null)).toBe(false);
+  });
+
+  it('placeLibraryItems recusa com cycle o símbolo que contém o editado, mesmo junto de um bitmap', () => {
+    const s = sessionOf([OVAL, ['selectrect', [50, 50, 190, 160]], ['symbol', 'graphic', 'Inner', 'top left'], ['all'], ['symbol', 'graphic', 'Outer', 'top left']]);
+    const root: Doc = { ...s.root, media: [ALFA] };
+    const view = symbolView(root, [{ symbolId: 'sym-1', mode: 'isolated', entry: 1, view: isolatedViewMatrix(root), outer: s.state }]);
+    expect(placeLibraryItems(view, null, AT, ['media-1', 'sym-2'], [0, 0], 'sym-1')).toEqual({ refused: 'cycle' });
+    expect(placeLibraryItems(view, null, AT, ['sym-1', 'media-1'], [0, 0], 'sym-1')).toEqual({ refused: 'cycle' });
+    // Só o bitmap entra dentro do símbolo editado (não há ciclo).
+    expect('refused' in placeLibraryItems(view, null, AT, ['media-1'], [0, 0], 'sym-1')).toBe(false);
+  });
+
+  it('placeLibraryItems e libraryDropItems não mudam o documento nem a seleção recebidos', () => {
+    const loose = sessionOf([['rect', [10, 10, 50, 50], '#ff0000', null], ['click', [30, 30]]]);
+    const root: Doc = { ...loose.root, media: [ALFA, FOTO] };
+    const pasta = createLibraryFolder(root, undefined, 'Pasta');
+    const frozen = { doc: pasta.doc, selection: loose.state.selection };
+    deepFreeze(frozen);
+    expect(() => placeLibraryItems(frozen.doc, frozen.selection, AT, ['media-1', 'media-2', pasta.id], [80, 80], null)).not.toThrow();
+    expect(() => libraryDropItems(frozen.doc, ['media-1', pasta.id])).not.toThrow();
+  });
+});
+
+describe('dropLibraryItemsOnStage', () => {
+  const ALFA = { kind: 'bitmap' as const, id: 'media-1', name: 'alfa.png', width: 41, height: 27, compression: 'lossless' as const, data: { format: 'lossless' as const, hasAlpha: false, zlib: new Uint8Array(1) } };
+  /** Uma camada de dez quadros com um retângulo, o bitmap na Library e a Timeline na cena. */
+  const stateOf = (o: Partial<FramesStageState> = {}): FramesStageState => {
+    const scene = buildSymbolScene([['rect', [20, 20, 80, 60], '#cccccc', '#000000'], ['insertFrames', 9, 1], ['click', [50, 40]]]);
+    return { doc: { ...scene.doc, media: [ALFA] }, selection: scene.selection, subselection: null, pen: null, scope: null, layers: scene.layers, parked: [], frame: 0, cells: null, ...o };
+  };
+  const drop = (s: FramesStageState, ids: readonly string[], point: [number, number] = [100, 300], host: string | null = null): Extract<StageDropResult, { state: FramesStageState }> => {
+    const r = dropLibraryItemsOnStage(s, ids, point, host);
+    if ('refused' in r) throw new Error(`recusado: ${r.refused}`);
+    return r;
+  };
+
+  it('dropLibraryItemsOnStage na cena: passo symbol.place, a instância no documento, só ela selecionada e as células do trecho', () => {
+    const s = stateOf();
+    const r = drop(s, ['media-1']);
+    expect(r.action).toBe('symbol.place');
+    const content = frameContentAt(r.state.doc, 0, 0)!;
+    expect(content.elements).toHaveLength(1);
+    expect(content.elements[0]!.matrix).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 79.5, ty: 286.5 });
+    expect(r.state.selection!.groups).toEqual([0]);
+    expect(hasLoose(r.state.selection!)).toBe(false);
+    expect(r.state.subselection).toBeNull();
+    expect(r.state.pen).toBeNull();
+    // O trecho de dez quadros inteiro.
+    expect(r.state.cells?.rows[r.state.doc.timelines[0]!.layers[0]!.id]).toEqual([{ start: 0, end: 10 }]);
+    expect(r.state.frame).toBe(0);
+    expect(r.state.layers).toBe(s.layers);
+  });
+
+  it('dropLibraryItemsOnStage recusado não devolve passo', () => {
+    const s = stateOf();
+    const t = s.doc.timelines[0]!;
+    const locked: FramesStageState = { ...s, doc: { ...s.doc, timelines: [{ ...t, layers: [{ ...t.layers[0]!, locked: true }] }] } };
+    expect(dropLibraryItemsOnStage(locked, ['media-1'], [10, 10], null)).toEqual({ refused: 'blocked' });
+    expect(dropLibraryItemsOnStage(s, ['nao-existe'], [10, 10], null)).toEqual({ refused: 'blocked' });
+    const noFrame: FramesStageState = { ...s, layers: singleLayer(5) };
+    expect(dropLibraryItemsOnStage(noFrame, ['media-1'], [10, 10], null)).toEqual({ refused: 'blocked' });
+    const cyc = sessionOf([OVAL, ['selectrect', [50, 50, 190, 160]], ['symbol', 'graphic', '', 'top left'], ['delete']]);
+    const cycState: FramesStageState = { ...stateOf(), doc: cyc.root };
+    expect(dropLibraryItemsOnStage(cycState, ['sym-1'], [10, 10], 'sym-1')).toEqual({ refused: 'cycle' });
+  });
+
+  it('dropLibraryItemsOnStage com o cursor além do fim da cena entra no último quadro', () => {
+    const s = stateOf({ frame: 14 });
+    const r = drop(s, ['media-1']);
+    // Os dez quadros são um keyframe só: entra nele, e o quadro atual passa a ser o último da cena (o 10), o da seleção: a instância aparece no palco, selecionada.
+    expect(frameContentAt(r.state.doc, 0, 9)!.elements).toHaveLength(1);
+    expect(r.state.frame).toBe(9);
+    expect(r.state.selection!.frame).toBe(9);
+    // Um cursor dentro da cena fica onde está.
+    expect(drop(stateOf({ frame: 3 }), ['media-1']).state.frame).toBe(3);
+    // Camada que acaba no quadro 1: sem quadro no último da cena, recusa e nenhum keyframe nasce, como o original.
+    const cut = buildSymbolScene([['rect', [20, 20, 80, 60], '#cccccc', '#000000'], ['insertFrames', 9, 1], ['layer'], ['rect', [100, 20, 160, 60], '#99cc99', null]]);
+    const t = cut.doc.timelines[0]!;
+    const short = { ...t, layers: t.layers.map((l, i) => (i === 0 ? { ...l, keyframes: l.keyframes.map((k) => ({ ...k, duration: 1 })) } : l)) };
+    const two: FramesStageState = { ...stateOf({ frame: 14 }), doc: { ...cut.doc, media: [ALFA], timelines: [short] }, selection: null, layers: singleLayer(0) };
+    expect(dropLibraryItemsOnStage(two, ['media-1'], [10, 10], null)).toEqual({ refused: 'blocked' });
+  });
+
+  it('dropLibraryItemsOnStage na edição de um grupo põe a instância dentro do grupo e o escopo continua', () => {
+    const scene = buildSymbolScene([['rect', [20, 20, 80, 60], '#cccccc', '#000000'], ['selectrect', [10, 10, 90, 70]], ['group']]);
+    const entered = enterScope(scene.doc, null, { layer: 0, frame: 0 }, 0, scene.selection)!;
+    const base: FramesStageState = { doc: { ...entered.doc, media: [ALFA] }, selection: null, subselection: null, pen: null, scope: entered.scope, layers: scene.layers, parked: [], frame: 0, cells: null };
+    const r = drop(base, ['media-1'], [100, 100]);
+    expect(r.state.scope).toBe(base.scope);
+    const group = frameContentAt(r.state.doc, 0, 0)!.elements[0]!;
+    expect(group.elements).toHaveLength(1);
+    expect(group.elements[0]!.bitmap!.mediaId).toBe('media-1');
+    expect(group.elements[0]!.matrix).toEqual({ a: 1, b: 0, c: 0, d: 1, tx: 79.5, ty: 86.5 });
+    // O quadro de fora segue com o grupo só, e as células ficam como estavam.
+    expect(frameContentAt(r.state.doc, 0, 0)!.elements).toHaveLength(1);
+    expect(r.state.cells).toBe(base.cells);
+    expect(r.state.selection!.groups).toEqual([0]);
+  });
+
+  it('dropLibraryItemsOnStage e placeLibraryItems não mudam o estado nem o documento recebidos', () => {
+    const s = stateOf();
+    deepFreeze(s);
+    expect(() => dropLibraryItemsOnStage(s, ['media-1'], [100, 100], null)).not.toThrow();
+    // O estado devolvido é outro objeto: o Desfazer volta ao de antes com a seleção de antes.
+    const r = drop(s, ['media-1']);
+    expect(r.state).not.toBe(s);
+    expect(s.selection!.groups ?? []).toEqual([]);
+    expect(frameContentAt(s.doc, 0, 0)!.elements).toHaveLength(0);
   });
 });

@@ -221,8 +221,8 @@ function fillStyle(w: BitWriter, f: SwfFill, version: number, ids?: CharIds): vo
     return;
   }
   if (f.kind === 'bitmap') {
-    // Bitmap recortado (clipped): 0x41 com Allow smoothing, 0x43 sem; a matriz leva a, b, c, d × 20 (o bitmap em px → twips) e tx, ty em twips.
-    w.u8(f.smoothing ? 0x41 : 0x43);
+    // Bitmap recortado (clipped): 0x41 com Allow smoothing, 0x43 sem; repetido (o preenchimento de uma forma): 0x40 e 0x42. A matriz leva a, b, c, d × 20 (o bitmap em px → twips) e tx, ty em twips.
+    w.u8((f.repeat ? 0x40 : 0x41) | (f.smoothing ? 0 : 2));
     w.u16(f.character === null ? 65535 : ids!.get(f.character)!);
     w.matrix({ a: f.matrix.a * 20, b: f.matrix.b * 20, c: f.matrix.c * 20, d: f.matrix.d * 20, tx: f.matrix.tx, ty: f.matrix.ty });
     return;

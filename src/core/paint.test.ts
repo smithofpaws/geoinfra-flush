@@ -3,7 +3,7 @@ import { barBitmapFill } from './bitmapFill';
 import type { FrameContent } from './document';
 import { paintContent } from './drawingObject';
 import { emptyHistory, record, undo } from './history';
-import { eyedropper, inkBottle, paintBucket, regionLocator } from './paint';
+import { eyedropper, inkBottle, paintBucket, pixelPickColor, regionLocator } from './paint';
 import { emptyShape, fillAt, lineShape, mergeShapes, ovalShape, rectangleShape, summarizeShape, type Shape } from './shape';
 
 const RED = { color: '#ff0000' };
@@ -117,6 +117,22 @@ describe('eyedropper', () => {
     expect(eyedropper(s, [150, 50.5], 2)).toEqual({ kind: 'stroke', stroke: BLACK });
     expect(eyedropper(s, [150, 100], 2)).toEqual({ kind: 'fill', fill: RED });
     expect(eyedropper(s, [400, 100], 2)).toBeNull();
+  });
+});
+
+describe('pixelPickColor', () => {
+  it('pixelPickColor: o pixel guardado com o alfa; sem alfa, opaco; alfa 0 vira #01010100', () => {
+    // Com alfa: R, G, B como o item os guarda (já escurecidos pelo alfa) e o alfa guardado.
+    expect(pixelPickColor([60, 60, 95, 132], true)).toBe('#3c3c5f84');
+    expect(pixelPickColor([3, 5, 16, 34], true)).toBe('#03051022');
+    // Opaco: sem o "ff" no fim, como toda cor do documento.
+    expect(pixelPickColor([216, 23, 187, 255], true)).toBe('#d817bb');
+    // Item sem alfa (lossless sem alfa, JPEG): o alfa do pixel não conta, a cor é opaca.
+    expect(pixelPickColor([255, 0, 255, 17], false)).toBe('#ff00ff');
+    expect(pixelPickColor([0, 200, 200, 0], false)).toBe('#00c8c8');
+    // Pixel transparente: #010101 com alfa 0, seja qual for o RGB guardado.
+    expect(pixelPickColor([0, 0, 0, 0], true)).toBe('#01010100');
+    expect(pixelPickColor([9, 9, 9, 0], true)).toBe('#01010100');
   });
 });
 

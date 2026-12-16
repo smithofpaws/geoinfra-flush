@@ -4,6 +4,7 @@ import { FACTORY_GIF_OPTIONS, FACTORY_JPEG_OPTIONS, FACTORY_PNG_OPTIONS } from '
 import { exportSource } from './exportImage';
 import { IMAGE_PROGRESS_TITLE, imageStepsTotal } from './exportImageFile';
 import { HTML_PROGRESS_TITLE, htmlStepsTotal } from './htmlCanvas/exportHtml';
+import { slidesDocument } from './htmlCanvas/htmlScenario';
 import {
   createExportQueue,
   createSwfMemo,
@@ -226,6 +227,20 @@ describe('o pedido de imagem em DXF', () => {
     expect(exportFinish(initialExportProgress(1), job.kind)).toBe('keep');
     expect(stoppedBeforeStart(job)).toEqual({ bytes: null, frames: 0, complete: false });
   });
+
+  it('a apresentação vai ao Worker como job html com o total dos passos', () => {
+    const doc = slidesDocument();
+    const job: ExportJob = { kind: 'html', doc, options: { title: 'Aula', fitToWindow: true, slideNumber: true }, player: '/* player */' };
+    expect(exportProgressTitle(job)).toBe(HTML_PROGRESS_TITLE);
+    // As timelines de todas as telas contam (um passo por quadro), mais os símbolos usados, o bitmap da tela guardada e a montagem.
+    expect(exportStepsTotal(job)).toBe(htmlStepsTotal(doc));
+    expect(exportStepsTotal(job)).toBeGreaterThan(htmlStepsTotal(createDocument()));
+    expect(exportFinish({ ...initialExportProgress(4), stopped: true }, 'html')).toBe('discard');
+    // O pedido sobrevive ao clone do postMessage com as telas e as opções.
+    const cloned = structuredClone(job);
+    expect(cloned.kind === 'html' && cloned.doc.screens?.screens).toHaveLength(7);
+    expect(cloned.kind === 'html' && cloned.options.slideNumber).toBe(true);
+  });
 });
 
 describe('exportFinish', () => {
@@ -423,6 +438,25 @@ describe('createSwfMemo (o SWF que o Worker já montou, do lado da janela)', () 
     expect(memo.plan(swf(doc, true, { ...FACTORY_PUBLISH, player: 7 }), fonts)).toEqual({ kind: 'full' });
   });
 
+  it('o SWF guardado no memo devolve também o relatório da hachura', () => {
+    const memo = createSwfMemo();
+    const doc = createDocument('t');
+    const fonts = payload();
+    const bytes = new Uint8Array([5, 5]);
+    const hatch = { converted: 2, tweens: 1, dense: 1 };
+    memo.store(swf(doc), fonts, { bytes, frames: 3, hatch });
+    expect(memo.plan(swf(doc), fonts)).toEqual({ kind: 'done', bytes, frames: 3, hatch });
+    // O Test Movie sem as faces ainda pede só as faces e leva o relatório junto; com elas, tudo pronto.
+    expect(memo.plan(swf(doc, true), fonts)).toEqual({ kind: 'faces', bytes, hatch });
+    memo.store(swf(doc, true), fonts, { bytes, frames: 3, deviceFaces: [face], hatch });
+    expect(memo.plan(swf(doc, true), fonts)).toEqual({ kind: 'done', bytes, frames: 3, deviceFaces: [face], hatch });
+    // Sem hachura o resultado não ganha campo nenhum.
+    const plain = createDocument('p');
+    memo.store(swf(plain), fonts, { bytes, frames: 1 });
+    expect(memo.plan(swf(plain), fonts)).toEqual({ kind: 'done', bytes, frames: 1 });
+    expect(Object.keys(memo.plan(swf(plain), fonts))).toEqual(['kind', 'bytes', 'frames']);
+  });
+
   it('não guarda nada da própria entrada que mude depois: o pedido e o payload não são alterados', () => {
     const memo = createSwfMemo();
     const doc = createDocument('t');
@@ -438,7 +472,7 @@ describe('createSwfMemo (o SWF que o Worker já montou, do lado da janela)', () 
 describe('o pedido html', () => {
   it('o pedido html: título Exporting HTML Canvas, passos, Yes descarta, parado antes da vez sem bytes', () => {
     const doc = createDocument();
-    const job: ExportJob = { kind: 'html', doc, options: { title: 'Aula', fitToWindow: true }, player: '/* player */' };
+    const job: ExportJob = { kind: 'html', doc, options: { title: 'Aula', fitToWindow: true, slideNumber: false }, player: '/* player */' };
     expect(exportProgressTitle(job)).toBe('Exporting HTML Canvas');
     expect(exportProgressTitle(job)).toBe(HTML_PROGRESS_TITLE);
     // Os passos são os da exportação: os quadros, os bitmaps usados e a montagem.

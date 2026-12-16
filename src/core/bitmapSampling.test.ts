@@ -3,6 +3,7 @@ import { compose, IDENTITY, type Matrix } from './affine';
 import type { GroupElement } from './document';
 import { defaultFilter, type Filter } from './filters';
 import {
+  axisChannelAt,
   axisLevels,
   axisStep,
   bitmapSamplePlan,
@@ -12,6 +13,7 @@ import {
   hasPixelBuffer,
   sampleAxis,
   sampleBitmap,
+  screenSampleView,
   sourceIndexAt,
   stageSampleScale,
   type AxisPlan,
@@ -426,7 +428,7 @@ describe('documento de telas', () => {
     expect(sampleAxis(exported, [level(1, -10.2)]).at).toBe(-10);
     // Só o primeiro nível é truncado: o seguinte vai ao mais próximo (10 + 0,15 → 10,25).
     expect(sampleAxis(exported, [level(1, 10), level(1, 0.15)]).at).toBe(10.25);
-    expect(EXPORT_SCREEN_CHAIN).toEqual({ x: [], y: [] });
+    expect(EXPORT_SCREEN_CHAIN).toEqual({ x: [], y: [], exported: true });
   });
 
   it('um nível sem grade soma a posição sem arredondar, também no primeiro lugar', () => {
@@ -454,13 +456,6 @@ describe('documento de telas', () => {
         expect(shift * 4, `${root} + ${twips}`).toBe(Math.round(shift * 4));
       }
     }
-  });
-
-  it('na exportação de uma tela o buffer segue a mesma regra sobre a cadeia sem telas', () => {
-    const exported: SampleView = { scale: 1, origin: 0, screens: [] };
-    expect(bufferShift(exported, [level(1, 10.1)])).toBe(0);
-    expect(bufferShift(exported, [level(1, 10.65)])).toBe(0.5);
-    expect(bufferShift(exported, [level(1, 10.5)])).toBe(-0.5);
   });
 
   it('sem telas o deslocamento é zero e a cadeia é a de sempre', () => {
@@ -581,6 +576,249 @@ describe('documento de telas', () => {
     expect(hasPixelBuffer(inst({ symbolId: 's', type: 'movieClip', blendMode: 'multiply' }))).toBe(false);
     expect(hasPixelBuffer(inst({ symbolId: 's', type: 'graphic', filters: [f('blur')] }))).toBe(false);
     expect(hasPixelBuffer(inst(undefined))).toBe(false);
+  });
+});
+
+describe('imagem exportada de documento de telas', () => {
+  const exportView = (axis: 'x' | 'y' = 'x'): SampleView => screenSampleView(EXPORT_SCREEN_CHAIN, axis, 1, 0);
+  const exportView2: SampleView2 = { x: exportView('x'), y: exportView('y') };
+  /** Onde o 0 do bitmap cai na grade do buffer e a mistura de cada buffer, de fora para dentro. */
+  const placed = (levels: readonly SampleLevel[]): { at: number; blends: readonly number[] } => {
+    const axis = sampleAxis(exportView(), levels);
+    return { at: axis.at, blends: axis.blends ?? [] };
+  };
+  const close = (got: readonly number[], want: readonly number[]): void => {
+    expect(got).toHaveLength(want.length);
+    want.forEach((v, i) => expect(got[i]!).toBeCloseTo(v, 9));
+  };
+  const image = (w: number, h: number, pixel: (x: number, y: number) => [number, number, number, number]): RgbaImage => {
+    const data = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data.set(pixel(x, y), (y * w + x) * 4);
+    return { width: w, height: h, data };
+  };
+
+  it('a cadeia da exportação liga a mistura do buffer e a do palco não (screenSampleView leva exported só da cadeia da exportação)', () => {
+    expect(screenSampleView(EXPORT_SCREEN_CHAIN, 'x', 1, 0)).toEqual({ scale: 1, origin: 0, screens: [], exported: true });
+    const stage = screenSampleView({ x: [475.5], y: [463.95] }, 'y', 2, 7);
+    expect(stage).toEqual({ scale: 2, origin: 7, screens: [463.95] });
+    expect('exported' in stage).toBe(false);
+    // O palco desloca o buffer ao pixel inteiro e não mistura; a exportação não desloca assim e mistura.
+    const levels = [buffered(1, 10.3)];
+    expect(sampleAxis(screenSampleView({ x: [], y: [] }, 'x', 1, 0), levels).blends).toBeUndefined();
+    expect(sampleAxis(exportView(), levels).blends).toHaveLength(1);
+  });
+
+  it('o buffer fica na posição exata: instância com buffer em 10,3 tem o bitmap amostrado em 10 e misturado a 0,3; em 10,15, amostrado em 10,25 e misturado a 0,15 (sem buffer o 1º nível iria a 10)', () => {
+    const a = placed([buffered(1, 10.3)]);
+    expect(a.at).toBe(10);
+    close(a.blends, [0.3]);
+    const b = placed([buffered(1, 10.15)]);
+    expect(b.at).toBe(10.25);
+    close(b.blends, [0.15]);
+    expect(sampleAxis(exportView(), [level(1, 10.15)]).at).toBe(10);
+    // Sem buffer não há mistura e a chave não existe.
+    expect('blends' in sampleAxis(exportView(), [level(1, 10.15)])).toBe(false);
+  });
+
+  it('a origem do buffer vai a 1/4 na direção do zero: em −3,3 o bitmap é amostrado em −4 e misturado a 0,7 (com floor4 seria −3,75)', () => {
+    const a = placed([buffered(1, -3.3)]);
+    expect(a.at).toBe(-4);
+    close(a.blends, [0.7]);
+    // Positivo, no mesmo 1/4: 3,3 é amostrado em 3 (trunc4 = floor4) e misturado a 0,3.
+    const b = placed([buffered(1, 3.3)]);
+    expect(b.at).toBe(3);
+    close(b.blends, [0.3]);
+  });
+
+  it('o canto da caixa do conteúdo entra em E levado ao twip: instância a 1,09874 em 10,1 com o conteúdo a 0,35 px dá 9,5 e mistura 0,5 (pela origem, 10 e 0,1)', () => {
+    // 1,09874 × 0,35 = 0,3846 px vale 8 twips (0,4): E = 10,5, o buffer parte de 10,5 e o conteúdo anda −1/2.
+    const withCorner = placed([buffered(1.09874, 10.1, 0.35)]);
+    expect(withCorner.at).toBe(9.5);
+    close(withCorner.blends, [0.5]);
+    const byOrigin = placed([buffered(1.09874, 10.1, 0)]);
+    expect(byOrigin.at).toBe(10);
+    close(byOrigin.blends, [0.1]);
+  });
+
+  it('buffer dentro de buffer: W em −469,65 com o conteúdo a 0,2 e M a 1,0987396 em 460,7, os dois com buffer, com o Drawing Object em 0 e o preenchimento a 0,5 em −1, põem o 0 do bitmap em −11,3487396 com as misturas 0,55 e 0,3, de fora para dentro', () => {
+    const axis = sampleAxis(exportView(), [buffered(1, -469.65, 0.2), buffered(1.0987396, 460.7), grouped(1, 0), level(0.5, -1, false)]);
+    expect(axis.at).toBeCloseTo(-11.3487396, 7);
+    close(axis.blends!, [0.55, 0.3]);
+    expect(axis.scale).toBeCloseTo(1.0987396 * 0.5, 12);
+  });
+
+  it('bufferShift na exportação dá floor(E) − trunc4(E): 10,1 → 0, 10,65 → −1/2, 10,5 → −1/2', () => {
+    const view = exportView();
+    expect(bufferShift(view, [level(1, 10.1)])).toBe(0);
+    expect(bufferShift(view, [level(1, 10.65)])).toBe(-0.5);
+    expect(bufferShift(view, [level(1, 10.5)])).toBe(-0.5);
+    // Em múltiplos de 1/4, de −3/4 a 0 com E positivo, e a soma dá a posição do conteúdo que o sampleAxis diz.
+    for (let twips = 0; twips < 20; twips++) {
+      const shift = bufferShift(view, [level(1, 10 + twips / 20)]);
+      expect(shift, `${twips}`).toBeLessThanOrEqual(0);
+      expect(shift, `${twips}`).toBeGreaterThanOrEqual(-0.75);
+      expect(shift * 4, `${twips}`).toBe(Math.round(shift * 4));
+      // A instância vai ao 1/4 mais próximo (também no 1º nível) e o conteúdo anda o deslocamento do buffer.
+      expect(sampleAxis(view, [buffered(1, 10 + twips / 20)]).at, `${twips}`).toBe(Math.floor((10 + twips / 20) * 4 + 0.5 + 1e-9) / 4 + shift);
+    }
+  });
+
+  it('fillSamplePlan com uma instância com buffer na exportação traz a mistura nos dois eixos e um pixel do buffer a mais à esquerda e em cima por buffer; no palco, o plano de sempre', () => {
+    const matrix = scaled(1, 1, 10.15, 10.65);
+    const chain: ChainLevel[] = [{ matrix, snap: true, buffer: [0, 0] }];
+    const region = { x: 0, y: 0, w: 40, h: 40 };
+    const plan = planOf(fillSamplePlan(exportView2, chain, matrix, [16, 16], 'clamped', region));
+    // x: E = 10,15, o conteúdo em 10,25 e a mistura 0,15. y: E = 10,65, a instância em 10,75, o conteúdo em 10,25 e a mistura 0,65.
+    close(plan.x.blends!, [0.15]);
+    close(plan.y.blends!, [0.65]);
+    expect(plan.x.first).toBe(0);
+    expect(plan.x.source.length).toBe(41);
+    expect(plan.y.source.length).toBe(41);
+    // source[i] é o pixel i − 1: o pixel d mostra a coluna d − 10 (o 0 do bitmap em 10,25 cai no pixel 10), limitada ao bitmap.
+    expect(Array.from(plan.x.source.slice(0, 13))).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    expect(plan.x.source[1 + 12]).toBe(2);
+    expect(plan.y.source[1 + 12]).toBe(2);
+    expect(plan.key).toContain(':b');
+    // O palco: o plano de sempre, sem mistura nem pixel a mais.
+    const stageView = (axis: 'x' | 'y'): SampleView => screenSampleView({ x: [], y: [] }, axis, 1, 0);
+    const stage = planOf(fillSamplePlan({ x: stageView('x'), y: stageView('y') }, chain, matrix, [16, 16], 'clamped', region));
+    expect(stage.x.blends).toBeUndefined();
+    expect(stage.x.source.length).toBe(40);
+    expect(stage.key).not.toContain(':b');
+    // Dois buffers: dois pixels a mais e duas frações.
+    const nested: ChainLevel[] = [{ matrix: scaled(1, 1, 5.3, 5.3), snap: true, buffer: [0, 0] }, { matrix: scaled(1, 1, 5.15, 5.15), snap: true, buffer: [0, 0] }];
+    const both = planOf(fillSamplePlan(exportView2, nested, compose(nested[0]!.matrix, nested[1]!.matrix), [16, 16], 'clamped', region));
+    expect(both.x.blends).toHaveLength(2);
+    expect(both.x.source.length).toBe(42);
+    expect(both.y.source.length).toBe(42);
+  });
+
+  it('sem buffer o plano da exportação não tem blends e é o de sempre', () => {
+    const matrix = scaled(1, 1, 10.15, 10.65);
+    const plain = planOf(fillSamplePlan(exportView2, snapped(matrix), matrix, [16, 16], 'clamped', { x: 0, y: 0, w: 40, h: 40 }));
+    expect(plain.x.blends).toBeUndefined();
+    expect('blends' in plain.x).toBe(false);
+    expect(plain.x.source.length).toBe(40);
+    expect(plain.key).not.toContain(':b');
+    // Fora da exportação a mesma conta, sem a regra de telas: o plano é o do documento comum.
+    const bitmap = planOf(bitmapSamplePlan(exportView2, snapped(matrix), [16, 16], everywhere));
+    expect(bitmap.x.blends).toBeUndefined();
+  });
+
+  describe('sampleBitmap com mistura', () => {
+    const axis = (first: number, source: number[], blends: number[] | undefined, cover: number[] | null = null): AxisPlan => ({
+      first,
+      source: Int32Array.from(source),
+      cover: cover ? Float64Array.from(cover) : null,
+      ...(blends ? { blends } : {}),
+    });
+    const row = (values: number[]): RgbaImage => image(values.length, 1, (x) => [values[x]!, 7, 9, 255]);
+    const reds = (img: RgbaImage): number[] => Array.from({ length: img.width }, (_, i) => img.data[i * 4]!);
+
+    it('sampleBitmap mistura pela fração de cada buffer com floor e 1 nível mais escuro: R 10, 20, 30, 40 a 0,25 dão 16, 26, 36; com 0, 19, 29, 39; dois buffers (0,5 de fora, 0,25 de dentro) sobre 10 … 50 dão 20, 30, 40; o alfa opaco fica 255', () => {
+      const one = (f: number) => sampleBitmap(row([10, 20, 30, 40]), { x: axis(1, [0, 1, 2, 3], [f]), y: axis(0, [0, 0], [0]), key: 'a' });
+      const quarter = one(0.25);
+      expect(quarter.width).toBe(3);
+      expect(quarter.height).toBe(1);
+      expect(reds(quarter)).toEqual([16, 26, 36]);
+      expect(reds(one(0))).toEqual([19, 29, 39]);
+      // As outras cores também escurecem 1 nível, o alfa não.
+      expect(Array.from(quarter.data.slice(0, 4))).toEqual([16, 6, 8, 255]);
+      const two = sampleBitmap(row([10, 20, 30, 40, 50]), { x: axis(2, [0, 1, 2, 3, 4], [0.5, 0.25]), y: axis(0, [0, 0, 0], [0, 0]), key: 'b' });
+      expect(reds(two)).toEqual([20, 30, 40]);
+      expect(two.data.every((v, i) => i % 4 !== 3 || v === 255)).toBe(true);
+    });
+
+    it('a mistura vale nos dois eixos: os quatro vizinhos pesam (1 − fx)(1 − fy), fx (1 − fy), (1 − fx) fy e fx fy', () => {
+      // R = 100 e G = 100 só no pixel de baixo à direita (1, 1); o resto 0 e 20.
+      const src = image(2, 2, (x, y) => (x === 1 && y === 1 ? [100, 100, 0, 255] : [20, 20, 0, 255]));
+      const out = sampleBitmap(src, { x: axis(0, [0, 1], [0.5]), y: axis(0, [0, 1], [0.25]), key: 'c' });
+      expect(out.width).toBe(1);
+      expect(out.height).toBe(1);
+      // Pesos: 0,5 × 0,75 no (1, 1) = 0,375; os outros somam 0,625. 0,375 × 100 + 0,625 × 20 = 50; menos 1.
+      expect(out.data[0]).toBe(49);
+      expect(out.data[1]).toBe(49);
+      // A cor nunca passa de 0: um canal 0 fica 0.
+      expect(out.data[2]).toBe(0);
+    });
+
+    it('o pixel transparente não entra na cor, só no alfa: a cor pesa pelo alfa e o alfa sai floor(Σ peso × alfa)', () => {
+      const src = image(2, 1, (x) => (x === 0 ? [200, 0, 0, 0] : [100, 0, 0, 255]));
+      const out = sampleBitmap(src, { x: axis(0, [0, 1], [0.5]), y: axis(0, [0, 0], [0]), key: 'd' });
+      // Só o pixel 1 conta na cor (100 − 1) e o alfa é metade de 255 (127,5 → 127).
+      expect(out.data[0]).toBe(99);
+      expect(out.data[3]).toBe(127);
+      // Tudo transparente fica transparente e preto.
+      const clear = sampleBitmap(image(2, 1, () => [200, 90, 10, 0]), { x: axis(0, [0, 1], [0.5]), y: axis(0, [0, 0], [0]), key: 'e' });
+      expect(Array.from(clear.data)).toEqual([0, 0, 0, 0]);
+    });
+
+    it('não muta a origem e sem blends sai o bloco de sempre', () => {
+      const src = row([10, 20, 30, 40]);
+      const before = Uint8Array.from(src.data);
+      sampleBitmap(src, { x: axis(1, [0, 1, 2, 3], [0.25]), y: axis(0, [0, 0], [0]), key: 'f' });
+      expect(Array.from(src.data)).toEqual(Array.from(before));
+      const plain = sampleBitmap(src, { x: axis(0, [0, 1, 2, 3], undefined), y: axis(0, [0], undefined), key: 'g' });
+      expect(reds(plain)).toEqual([10, 20, 30, 40]);
+    });
+
+    it('um plano com buffers diferentes nos dois eixos não é desenho: sampleBitmap lança', () => {
+      expect(() => sampleBitmap(row([1, 2, 3]), { x: axis(0, [0, 1, 2], [0.5]), y: axis(0, [0], undefined), key: 'h' })).toThrow();
+    });
+  });
+
+  it('axisChannelAt dá o mesmo que sampleBitmap numa imagem opaca que só muda em x, em 20 frações', () => {
+    // R = 2 + 4 coluna, como o bitmap codificado das referências; o bloco amostrado e a conta por pixel têm de dar o mesmo valor.
+    const code = image(64, 4, (x) => [2 + 4 * x, 50, 60, 255]);
+    for (let twips = 0; twips < 20; twips++) {
+      const t = 10 + twips / 20;
+      const matrix = scaled(0.5, 0.5, t, t);
+      const chain: ChainLevel[] = [{ matrix, snap: true, buffer: [0, 0] }];
+      const outcome = fillSamplePlan(exportView2, chain, matrix, [64, 4], 'clamped', { x: 0, y: 0, w: 40, h: 8 });
+      const plan = planOf(outcome);
+      const block = sampleBitmap(code, plan);
+      const axisX = sampleAxis(exportView('x'), axisLevels(chain)!.x.concat({ scale: 1, t: 0, snap: false }));
+      const step = axisStep(axisX);
+      // O mesmo plano de x: o fill sem translação própria.
+      for (let d = 0; d < 40; d++) {
+        const wanted = axisChannelAt(axisX, (i) => 2 + 4 * Math.min(Math.max(i, 0), 63), d);
+        expect(block.data[d * 4], `${twips} ${d} ${step.step}`).toBe(wanted);
+      }
+    }
+  });
+
+  it('axisChannelAt: sem blends é o canal da coluna de origem; com dois, as misturas valem de dentro para fora', () => {
+    const plain = { at: 3, scale: 1 };
+    expect(axisChannelAt(plain, (i) => 100 + i, 10)).toBe(107);
+    const nested = { at: 0, scale: 1, blends: [0.5, 0.25] };
+    // v2(X) = X × 10; v1(X) = floor(0,75 v2(X) + 0,25 v2(X − 1)) − 1; v0(X) = floor(0,5 v1(X) + 0,5 v1(X − 1)) − 1.
+    expect(axisChannelAt(nested, (i) => i * 10, 4)).toBe(Math.floor(0.5 * (Math.floor(0.75 * 40 + 0.25 * 30) - 1) + 0.5 * (Math.floor(0.75 * 30 + 0.25 * 20) - 1)) - 1);
+    // Nunca abaixo de 0.
+    expect(axisChannelAt({ at: 0, scale: 1, blends: [0.5] }, () => 0, 3)).toBe(0);
+  });
+
+  it('o bitmap solto com mistura entra transparente fora da borda e o desenho cresce um pixel à direita por buffer', () => {
+    const matrix = scaled(1, 1, 10.15, 10.65);
+    const chain: ChainLevel[] = [{ matrix, snap: true, buffer: [0, 0] }];
+    const withBuffer = planOf(bitmapSamplePlan(exportView2, chain, [4, 4], everywhere));
+    const without = planOf(bitmapSamplePlan(exportView2, snapped(matrix), [4, 4], everywhere));
+    // x: sem buffer o 1º nível trunca (10,15 → 10) e o bitmap vai de 10 a 14 (4 pixels); com buffer a instância vai ao mais próximo, a borda esquerda em 10,25 e a direita em 14,25.
+    expect(without.x.source.length).toBe(4);
+    expect(withBuffer.x.first).toBe(10);
+    expect(withBuffer.x.source.length).toBe(6 + 1);
+    // O pixel do buffer antes do bitmap (9) e o depois (15) têm cobertura 0; as bordas 0,75 e 0,25.
+    const cover = Array.from(withBuffer.x.cover!);
+    expect(cover[0]).toBe(0);
+    expect(cover[1]).toBeCloseTo(0.75, 12);
+    expect(cover[5]).toBeCloseTo(0.25, 12);
+    expect(cover[6]).toBe(0);
+    const out = sampleBitmap(image(4, 4, () => [200, 100, 50, 255]), withBuffer);
+    expect(out.width).toBe(6);
+    expect(out.height).toBeGreaterThanOrEqual(5);
+    // O pixel de cima à esquerda (10, y) já recebe um pouco do bitmap, e o da direita (15) só o vizinho.
+    expect(out.data[3]).toBeGreaterThan(0);
+    expect(out.data[5 * 4 + 3]).toBeGreaterThan(0);
+    expect(out.data[5 * 4 + 3]).toBeLessThan(out.data[4 * 4 + 3]!);
   });
 });
 

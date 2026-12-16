@@ -53,6 +53,8 @@ const api: HostApi = {
   readFontFile: (file) => ipcRenderer.invoke('fonts:read', file),
   pickFontFile: () => ipcRenderer.invoke('fonts:pick-file'),
   storeUserFonts: (paths) => ipcRenderer.invoke('fonts:store', paths),
+  loadFontFile: (path) => ipcRenderer.invoke('fonts:load', path),
+  listLoadedFonts: () => ipcRenderer.invoke('fonts:list-loaded'),
   getFontMapping: () => ipcRenderer.invoke('fontMapping:get'),
   setFontMapping: (text) => ipcRenderer.send('fontMapping:set', text),
   getColorPanelPrefs: () => ipcRenderer.invoke('colorPanelPrefs:get'),
@@ -137,6 +139,8 @@ const api: HostApi = {
     return () => void ipcRenderer.removeListener('theme:changed', handler);
   },
   mcpConfigure: (config) => ipcRenderer.invoke('mcp:configure', config),
+  cliJob: () => ipcRenderer.invoke('cli:job'),
+  cliDone: (outcome) => ipcRenderer.send('cli:done', outcome),
   onMcpStatus(listener) {
     const handler = (_e: unknown, status: Parameters<typeof listener>[0]) => listener(status);
     ipcRenderer.on('mcp:status', handler);

@@ -3,11 +3,11 @@
 // O original. Código puro e imutável; o inflate do zlib é injetado.
 import { applyMatrix, IDENTITY, invert, type Matrix } from './affine';
 import { frameContentAt, setFrameContent, type BitmapItem, type BitmapRecolor, type Doc, type FrameElement, type GroupElement, type MediaItem } from './document';
-import { gridApply } from './fixedMatrix';
-import type { Box, Point } from './geometry';
+import { gridApply, gridMatrix } from './fixedMatrix';
+import { lineSeg, samePoint, type Box, type Point } from './geometry';
 import type { RgbaImage } from './png';
 import { stageParts, type PlacedSelection, type Quad } from './selection';
-import { emptyShape } from './shape';
+import { bitmapFill, emptyShape, type Edge, type Shape } from './shape';
 import { compareLibraryNames, resolveInstances } from './symbol';
 
 /** O destaque do bitmap selecionado: 1 px na caixa. */
@@ -28,7 +28,7 @@ export function nextMediaId(doc: Doc): string {
 }
 
 /** O elemento do palco para um bitmap da Library: caixa local [0, L] × [0, A]; só matrix, pivot e locked são do elemento. */
-export function bitmapElement(item: BitmapItem, matrix?: Matrix, extra?: Pick<GroupElement, 'pivot' | 'locked'>): GroupElement {
+export function bitmapElement(item: Pick<BitmapItem, 'id' | 'width' | 'height'>, matrix?: Matrix, extra?: Pick<GroupElement, 'pivot' | 'locked'>): GroupElement {
   return {
     kind: 'group',
     shape: emptyShape(),
@@ -46,6 +46,35 @@ export function bitmapQuad(e: FrameElement): Quad | null {
   const m = e.matrix ?? IDENTITY;
   const { width: w, height: h } = e.bitmap;
   return [gridApply(m, [0, 0]), gridApply(m, [w, 0]), gridApply(m, [w, h]), gridApply(m, [0, h])];
+}
+
+/**
+ * A forma que o Break Apart faz de um bitmap: o retângulo dele levado pela matriz (os quatro cantos de bitmapQuad, cada um no twip mais próximo), quatro retas
+ * sem traço e um preenchimento só, o bitmap do mesmo item repetido com a matriz do elemento do jeito que ela está na grade do original (gridMatrix: a, b, c, d em
+ * 1/65536 e tx, ty em twips; fora da grade de pixel a translação fica exata). O preenchimento fica do lado de dentro: à direita das arestas, que andam no sentido
+ * horário na tela, e à esquerda quando a matriz espelha. Os pixels transparentes do bitmap não recortam nada, a forma cobre o retângulo inteiro.
+ * null se `e` não é bitmap ou os cantos não cercam área (matriz que achata). É a forma desenhada, como rectangleShape: quem a funde com o desenho solto é o chamador.
+ */
+export function bitmapBreakShape(e: FrameElement): Shape | null {
+  const quad = bitmapQuad(e);
+  if (!quad) return null;
+  // Área com sinal (cadarço) em twips inteiros, para o zero ser exato: positiva = horário na tela (y para baixo).
+  const twips = quad.map((p) => [Math.round(p[0] * 20), Math.round(p[1] * 20)] as const);
+  let twice = 0;
+  twips.forEach((p, i) => {
+    const q = twips[(i + 1) % 4]!;
+    twice += p[0] * q[1] - q[0] * p[1];
+  });
+  if (twice === 0) return null;
+  const fill = bitmapFill({ mediaId: e.bitmap!.mediaId, matrix: gridMatrix(e.matrix ?? IDENTITY) });
+  const inside = twice > 0 ? { left: null, right: fill } : { left: fill, right: null };
+  const edges: Edge[] = [];
+  quad.forEach((p, i) => {
+    const q = quad[(i + 1) % 4]!;
+    // Dois cantos no mesmo twip (bitmap minúsculo): a aresta de comprimento zero não existe.
+    if (!samePoint(p, q)) edges.push({ seg: lineSeg(p, q), ...inside, stroke: null });
+  });
+  return { edges };
 }
 
 /** A caixa alinhada aos eixos do quadrilátero (sem traço). */
@@ -72,6 +101,21 @@ export function hitsBitmap(e: FrameElement, p: Point, tolerance: number): boolea
   const tx = tolerance * Math.hypot(inv.a, inv.c);
   const ty = tolerance * Math.hypot(inv.b, inv.d);
   return x >= -tx && x <= e.bitmap.width + tx && y >= -ty && y <= e.bitmap.height + ty;
+}
+
+/** O pixel guardado do bitmap `mediaId` em (x, y) inteiros locais: [r, g, b, a]; null = ainda não decodificado (ou não existe). */
+export type PixelSource = (mediaId: string, x: number, y: number) => readonly [number, number, number, number] | null;
+
+/**
+ * O pixel inteiro do bitmap sob p: o ponto pela inversa da matriz do elemento, floor, preso a [0, w − 1] × [0, h − 1] (o clique com tolerância pode
+ * cair um pouco fora da caixa). Sem a grade de twips: a mesma conta do Info. null se `e` não é bitmap ou a matriz não inverte.
+ */
+export function bitmapPixelUnder(e: FrameElement, p: Point): readonly [x: number, y: number] | null {
+  if (!e.bitmap) return null;
+  const inv = invert(e.matrix ?? IDENTITY);
+  if (!inv) return null;
+  const [x, y] = applyMatrix(inv, p);
+  return [Math.min(e.bitmap.width - 1, Math.max(0, Math.floor(x))), Math.min(e.bitmap.height - 1, Math.max(0, Math.floor(y)))];
 }
 
 /** O quadrilátero encosta no retângulo: algum canto dentro, algum lado cruza o retângulo ou o retângulo está dentro dele. */

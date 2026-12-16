@@ -45,8 +45,8 @@ export interface ExportSource {
   readonly background: string;
   /**
    * Documento de telas na tela atual: as translações das telas que o plano já soma na matriz, e os bitmaps sem suavização seguem a conta das telas (bitmapSampling.ts). A exportação
-   * desenha a timeline da tela nas coordenadas dela, sem as matrizes das telas (EXPORT_SCREEN_CHAIN, o que exportSource põe); a captura do palco soma a da tela atual na matriz
-   * e leva a cadeia dela (screenChain). Ausente no documento comum e na edição de um símbolo.
+   * desenha a timeline da tela nas coordenadas dela, sem as matrizes das telas (EXPORT_SCREEN_CHAIN, o que exportSource põe, com o buffer dos filtros na posição exata e misturado);
+   * a captura do palco soma a da tela atual na matriz e leva a cadeia dela (screenChain, buffer ao pixel inteiro). Ausente no documento comum e na edição de um símbolo.
    */
   readonly screens?: ScreenChain;
 }
@@ -112,8 +112,10 @@ export interface ExportFrame {
   readonly layers: readonly (FrameContent | TweenFrame | null)[];
   readonly roles: readonly MaskRole[];
   readonly clips: ReadonlyMap<number, MaskClip | null>;
-  /** Copiado da fonte (ExportSource.screens): o pintor liga a conta das telas na amostragem do bitmap, com a cadeia de telas que o plano já trouxe. */
+  /** Copiado da fonte (ExportSource.screens): o pintor liga a conta das telas na amostragem do bitmap, com a cadeia de telas que o plano já trouxe (e, na exportação, a mistura do buffer). */
   readonly screens?: ScreenChain;
+  /** A Library da fonte: o pintor desenha as hachuras de símbolo por ela (as prontas não precisam). Ausente = só as prontas (a página do HTML Canvas não tem a Library). */
+  readonly library?: readonly SymbolItem[];
 }
 
 /**
@@ -126,7 +128,7 @@ export function exportFrameOf(source: ExportSource): ExportFrame {
   const layers = t.layers.map((layer, i) => (isFolder(layer) || !layer.visible || roles[i]!.kind === 'hidden' ? null : exportShownLayer(t, i, source.frame, source.library)));
   const clips = new Map<number, MaskClip | null>();
   for (const role of roles) if (role.kind === 'clipped' && !clips.has(role.mask)) clips.set(role.mask, maskClipAt(t, role.mask, source.frame, source.library));
-  return { layers, roles, clips, ...(source.screens ? { screens: source.screens } : {}) };
+  return { layers, roles, clips, library: source.library, ...(source.screens ? { screens: source.screens } : {}) };
 }
 
 // ---- Caixa do Minimum Image Area ----

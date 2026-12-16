@@ -1,15 +1,15 @@
 // O arquivo do Export HTML Canvas: um.html só, com os dados e o player embutidos, sem nada externo.
 import { describe, expect, it } from 'vitest';
 import { buildHtmlMovie } from './build';
-import { stillDocument, textDocument } from './htmlScenario';
+import { pageMovie, slidesDocument, stillDocument, textDocument } from './htmlScenario';
 import { HTML_MOVIE_VERSION, readHtmlMovie, type HtmlMovie } from './movie';
-import { HTML_CANVAS_ID, HTML_MOVIE_SCRIPT_ID, htmlCanvasPage, scriptSafeJson } from './page';
+import { HTML_CANVAS_ID, HTML_MOVIE_SCRIPT_ID, HTML_SLIDE_NUMBER_ID, htmlCanvasPage, scriptSafeJson } from './page';
 
 const movieOf = (fit: boolean, title = 'x'): HtmlMovie => {
   const { movie } = buildHtmlMovie(textDocument());
   // Um texto com `</script>` e `<!--`: o que o escape dos dados tem de segurar.
   const withText = { ...movie, texts: movie.texts.map((t, i) => (i === 0 ? { ...t, runs: [{ ...t.runs[0]!, characters: `</script><!-- ${title} -->` }] } : t)) };
-  return { ...withText, fit, bitmaps: [], fonts: { mapping: [], defaultFont: '_sans', defaultStyle: '', faces: [], embedded: [] } };
+  return pageMovie(withText, fit);
 };
 
 /** Os <script> do arquivo: [atributos, texto]. */
@@ -67,7 +67,7 @@ describe('versão', () => {
   it('os dados levam v = HTML_MOVIE_VERSION e a página leva o player recebido, inteiro', () => {
     const { movie } = buildHtmlMovie(stillDocument(3));
     expect(movie.v).toBe(HTML_MOVIE_VERSION);
-    const full: HtmlMovie = { ...movie, fit: false, bitmaps: [], fonts: { mapping: [], defaultFont: '_sans', defaultStyle: '', faces: [], embedded: [] } };
+    const full: HtmlMovie = pageMovie(movie, false);
     const player = '(function(){var a=1;if(a<2){window.nfPlayer="ok:"+a}})();\n"unicode: á é ü 日本";';
     const html = htmlCanvasPage({ title: 'Aula', background: '#ffffff', fitToWindow: false, movie: full, player });
     const scripts = scriptsOf(html);
@@ -83,5 +83,49 @@ describe('generator', () => {
   it('generator Flush', () => {
     const html = htmlCanvasPage({ title: 't', background: '#ffffff', fitToWindow: false, movie: movieOf(false), player: '' });
     expect(html).toContain('<meta name="generator" content="Flush">');
+  });
+});
+
+describe('o número do slide', () => {
+  const slides = (number: boolean): HtmlMovie => {
+    const built = buildHtmlMovie(slidesDocument());
+    return { ...pageMovie(built.movie, true, number), bitmaps: built.bitmapIds.map((id) => ({ id, w: 4, h: 3, smooth: true, uri: '' })) };
+  };
+  const page = (number: boolean, background = '#ffffff') => htmlCanvasPage({ title: 'Aula', background, fitToWindow: true, movie: slides(number), player: '' });
+
+  it('a apresentação com o número leva o canto do número; sem ele, a página de sempre', () => {
+    const withNumber = page(true);
+    expect(withNumber).toContain(`<div id="${HTML_SLIDE_NUMBER_ID}" aria-live="polite"></div>`);
+    // O elemento vem depois do canvas e antes dos scripts; o estilo é o canto de baixo à direita, sem pegar o mouse.
+    expect(withNumber.indexOf(`id="${HTML_CANVAS_ID}"`)).toBeLessThan(withNumber.indexOf(`<div id="${HTML_SLIDE_NUMBER_ID}"`));
+    expect(withNumber.indexOf(`<div id="${HTML_SLIDE_NUMBER_ID}"`)).toBeLessThan(withNumber.indexOf('<script'));
+    expect(withNumber).toContain(`#${HTML_SLIDE_NUMBER_ID}{position:fixed;right:12px;bottom:10px;font:14px system-ui,sans-serif;color:#000000;opacity:.6;pointer-events:none;user-select:none}`);
+    // Sem o número (a opção desligada): nem o elemento nem o estilo.
+    const without = page(false);
+    expect(without).not.toContain(HTML_SLIDE_NUMBER_ID);
+    // E a página de um filme comum é a mesma de antes (nenhum rastro da apresentação).
+    const plain = htmlCanvasPage({ title: 'Aula', background: '#ffffff', fitToWindow: true, movie: pageMovie(buildHtmlMovie(stillDocument(3)).movie), player: '' });
+    expect(plain).not.toContain(HTML_SLIDE_NUMBER_ID);
+    expect(plain).not.toContain('position:fixed');
+    // O estilo e o elemento são a única diferença entre as duas páginas da apresentação (fora os dados).
+    const strip = (html: string): string => html.replace(/<script type="application\/json"[\s\S]*?<\/script>/, '').replace(`#${HTML_SLIDE_NUMBER_ID}{`, '').replace(`<div id="${HTML_SLIDE_NUMBER_ID}" aria-live="polite"></div>\n`, '');
+    expect(strip(withNumber).replace(/position:fixed;[^}]*}/, '')).toBe(strip(without));
+  });
+
+  it('a cor do número contrasta com o fundo da página, nunca é cor de interface', () => {
+    expect(page(true, '#000033')).toContain('color:#ffffff;opacity:.6');
+    expect(page(true, '#ffffcc')).toContain('color:#000000;opacity:.6');
+    // Fundo que não é '#rrggbb' cai no branco do documento: número preto.
+    expect(page(true, 'red')).toContain('color:#000000;opacity:.6');
+  });
+
+  it('a página da apresentação continua um arquivo só, sem nada externo, e os dados levam os slides', () => {
+    const html = page(true);
+    expect(html).not.toMatch(/\ssrc\s*=|\shref\s*=|url\(|<link|<iframe|<img/i);
+    const data = JSON.parse(scriptsOf(html)[0]!.text);
+    const read = readHtmlMovie(data);
+    expect(read.ok).toBe(true);
+    expect(read.ok && read.movie.slides!.number).toBe(true);
+    expect(scriptsOf(html)).toHaveLength(2);
   });
 });

@@ -28,6 +28,7 @@ import {
   type RulerUnit,
   type PreviewMode,
   type GroupElement,
+  type FrameElement,
   type FrameLabel,
   type FrameLabelType,
   type Keyframe,
@@ -66,7 +67,9 @@ import { checkLayerTree } from './layers';
 import { commitStageSelection } from './multiLayer';
 import { resolveInstances } from './symbol';
 import type { PlacedSelection } from './selection';
-import { bitmapFill, type BitmapFill, type CapType, type CubicRun, type Edge, type Fill, type JoinType, type Shape, type Stroke, type StrokePattern } from './shape';
+import { bitmapFill, hatchFill, type BitmapFill, type CapType, type CubicRun, type Edge, type Fill, type HatchFill, type JoinType, type Shape, type Stroke, type StrokePattern } from './shape';
+import { HATCH_PRESETS } from './hatch';
+import { screenTimelines } from './screenTree';
 import { isRoughItem, ROUGH_LISTS, type RoughKind } from './roughParams';
 import { FACTORY_PUBLISH, publishSettingsToJson, readPublishSettings } from './publish';
 import { FACTORY_PAGE_SETUP, pageSetupToJson, readPageSetup } from './pageSetup';
@@ -79,8 +82,9 @@ export const NFL_FORMAT = 'flush-document';
  * 2 desde o  (fontes embutidas e item de fonte). O arquivo só grava `version: 2` quando tem uma delas: um Flush de versão 1 daria "arquivo
  * danificado" no `media` de `kind: 'font'`; o resto continua `version: 1` e abre nas versões velhas.
  * 3 desde o  (telas): só o documento de telas grava `version: 3`; um Flush de versão 2 recusa o arquivo com "newer version" em vez de abrir sem as telas.
+ * 4 desde a hachura (preenchimento ou símbolo Hatch): só o documento com hachura grava `version: 4`; um Flush de versão 3 recusa em vez de abrir sem ela e regravar sem ela.
  */
-export const NFL_VERSION = 3;
+export const NFL_VERSION = 4;
 export const NFL_EXTENSION = '.nfl';
 
 export type NflErrorCode = 'invalid-json' | 'not-document' | 'newer-version' | 'invalid-content';
@@ -107,9 +111,20 @@ const gradientToJson = (g: Gradient) => ({
   ...(g.focalPoint ? { focalPoint: g.focalPoint } : {}),
 });
 
+/** A hachura no arquivo: `preset` (nome) ou `symbol` (id), a matriz [a, b, c, d, tx, ty] e a cor da pronta; o `recolor` é só de desenho e nunca vai. */
+const hatchToJson = (h: HatchFill) => ({
+  ...('preset' in h.source ? { preset: h.source.preset } : { symbol: h.source.symbolId }),
+  matrix: [h.matrix.a, h.matrix.b, h.matrix.c, h.matrix.d, h.matrix.tx, h.matrix.ty].map(num),
+  ...(h.color !== undefined ? { color: h.color } : {}),
+});
+
 /** Preenchimento ou traço: o objeto de sempre; só o que tem gradiente leva a chave `gradient` (sem ela o arquivo é o de antes). */
-const paintToJson = <T extends { gradient?: Gradient; bitmap?: BitmapFill } | null>(p: T) => {
+const paintToJson = <T extends { gradient?: Gradient; bitmap?: BitmapFill; hatch?: HatchFill } | null>(p: T) => {
   if (!p) return p;
+  if (p.hatch) {
+    const { hatch, ...rest } = p;
+    return { ...rest, hatch: hatchToJson(hatch) };
+  }
   // O preenchimento de bitmap leva `bitmap` (item, matriz, repetição); o `recolor` é só de desenho e nunca vai para o arquivo.
   if (p.bitmap) {
     const { bitmap, ...rest } = p;
@@ -316,6 +331,8 @@ function symbolToJson(i: SymbolItem): object {
     id: i.id,
     name: i.name,
     type: i.symbolType,
+    // O Type Hatch (um Graphic marcado) só vai quando há.
+    ...(i.hatch ? { hatch: true } : {}),
     // A pasta e o Date Modified só vão quando existem; um Flush mais velho ignora as chaves e abre tudo na raiz.
     ...(i.folder !== undefined ? { folder: i.folder } : {}),
     ...(i.modified !== undefined ? { modified: i.modified } : {}),
@@ -384,6 +401,13 @@ function screensToJson(tree: ScreenTree): object {
   };
 }
 
+const shapeHasHatch = (s: Shape): boolean => s.edges.some((e) => e.left?.hatch !== undefined || e.right?.hatch !== undefined);
+const elementsHaveHatch = (list: readonly FrameElement[]): boolean => list.some((e) => !e.instance && !e.bitmap && !e.text && (shapeHasHatch(e.shape) || elementsHaveHatch(e.elements)));
+const timelineHasHatch = (t: Timeline): boolean => t.layers.some((l) => l.keyframes.some((k) => shapeHasHatch(k.shape) || elementsHaveHatch(k.elements)));
+
+/** O documento tem hachura: um preenchimento (cenas, telas, símbolos e grupos) ou um símbolo Hatch. */
+const documentHasHatch = (doc: Doc): boolean => !!doc.library?.some((i) => i.hatch === true || timelineHasHatch(i.timeline)) || [...doc.timelines, ...screenTimelines(doc)].some(timelineHasHatch);
+
 /** Texto JSON do arquivo .nfl (2 espaços de indentação, terminado em "\n"). Não grava `doc.name`. */
 export function serializeDocument(doc: Doc, fonts: readonly EmbeddedFont[] = doc.embeddedFonts ?? []): string {
   // As fontes só vão com Embed fonts ligado e com pelo menos uma; o item de fonte também pede a versão 2.
@@ -391,7 +415,7 @@ export function serializeDocument(doc: Doc, fonts: readonly EmbeddedFont[] = doc
   const needsV2 = embedded.length > 0 || !!doc.media?.some((m) => m.kind === 'font');
   const file = {
     format: NFL_FORMAT,
-    version: doc.screens ? NFL_VERSION : needsV2 ? 2 : 1,
+    version: documentHasHatch(doc) ? 4 : doc.screens ? 3 : needsV2 ? 2 : 1,
     width: doc.width,
     height: doc.height,
     frameRate: doc.frameRate,
@@ -526,9 +550,31 @@ function readSwatches(v: unknown, where: string): SwatchList {
   return { colors, gradients };
 }
 
+/** A hachura: `preset` da lista ou `symbol` (id não vazio; um id que não nomeia símbolo vale, o desenho pinta de vermelho), a matriz e a cor só da pronta. */
+function readHatch(v: unknown, where: string): Fill {
+  const h = asObj(v, where);
+  if ((h.preset === undefined) === (h.symbol === undefined)) bad(where, 'must name a preset or a symbol');
+  const matrix = asMatrix(h.matrix, `${where}.matrix`);
+  if (h.preset !== undefined) {
+    if (!HATCH_PRESETS.includes(h.preset as never)) bad(`${where}.preset`, `must be one of ${HATCH_PRESETS.join(', ')}`);
+    const color = h.color === undefined ? undefined : asPaintColor(h.color, `${where}.color`);
+    return hatchFill({ source: { preset: h.preset as (typeof HATCH_PRESETS)[number] }, matrix, ...(color !== undefined ? { color } : {}) });
+  }
+  const symbolId = asText(h.symbol, `${where}.symbol`);
+  if (symbolId === '') bad(`${where}.symbol`, 'must not be empty');
+  if (h.color !== undefined) bad(`${where}.color`, 'only a preset has a color');
+  return hatchFill({ source: { symbolId }, matrix });
+}
+
 function readFill(v: unknown, where: string): Fill | null {
   if (v === null || v === undefined) return null;
   const o = asObj(v, where);
+  if (o.hatch !== undefined) {
+    // Preenchimento de hachura; a `color` do preenchimento é só a amostra e não é lida (a da pronta fica em `hatch.color`).
+    if (o.gradient !== undefined) bad(`${where}.hatch`, 'cannot be combined with a gradient');
+    if (o.bitmap !== undefined) bad(`${where}.hatch`, 'cannot be combined with a bitmap');
+    return readHatch(o.hatch, `${where}.hatch`);
+  }
   if (o.bitmap !== undefined) {
     // Preenchimento de bitmap; a `color` gravada é só a amostra e não é lida.
     if (o.gradient !== undefined) bad(`${where}.bitmap`, 'cannot be combined with a gradient');
@@ -563,6 +609,7 @@ function readStroke(v: unknown, where: string): Stroke | null {
   if (v === null || v === undefined) return null;
   const o = asObj(v, where);
   if (o.bitmap !== undefined) bad(`${where}.bitmap`, 'a stroke cannot be painted with a bitmap');
+  if (o.hatch !== undefined) bad(`${where}.hatch`, 'a stroke cannot be painted with a hatch');
   const thickness = o.thickness;
   const gradient = o.gradient === undefined ? null : readGradient(o.gradient, `${where}.gradient`);
   const stroke: Stroke = {
@@ -1171,10 +1218,14 @@ function readLibrary(root: Obj, folders: readonly LibraryFolder[]): SymbolItem[]
     if (folder !== undefined && !folderIds.has(folder)) bad(`${w}.folder`, 'must name a library folder');
     const modified = field<number | undefined>(o, 'modified', w, (v, where) => (isNum(v) ? v : bad(where, 'must be a number')), () => undefined);
     const timeline = readTimeline(o.timeline, `${w}.timeline`, 0);
+    const symbolType = asSymbolType(o.type, `${w}.type`);
+    // O Type Hatch é um Graphic marcado: a marca só vale `true` e só num Graphic.
+    if (o.hatch !== undefined && (o.hatch !== true || symbolType !== 'graphic')) bad(`${w}.hatch`, 'must be true and only on a graphic');
     return {
       id: asText(o.id, `${w}.id`),
       name,
-      symbolType: asSymbolType(o.type, `${w}.type`),
+      symbolType,
+      ...(o.hatch === true ? { hatch: true as const } : {}),
       timeline: { ...timeline, name },
       ...(folder !== undefined ? { folder } : {}),
       ...(modified !== undefined ? { modified } : {}),

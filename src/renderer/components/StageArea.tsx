@@ -103,9 +103,12 @@ import {
   type Quad,
 } from '../../core/selection';
 import { selectedPaintSteps } from '../../core/selectionPaint';
-import { eyedropper, inkBottle, type PickedStyle } from '../../core/paint';
-import { applyHandleDrag, bitmapTargetHandles, gradientHandles, gradientHoverAt, gradientPickAt, gradientTargetNow, isBitmapTarget, targetAxes, targetHandleAt, type GradientHandle, type GradientHover, type GradientTarget } from '../../core/gradientTransform';
+import { eyedropperOnContent, pixelColorSource } from '../../core/eyedropper';
+import { inkBottle, type PickedStyle } from '../../core/paint';
+import { applyHandleDrag, tiledTargetHandles, gradientHandles, gradientHoverAt, gradientPickAt, gradientTargetNow, isTiledTarget, targetAxes, targetHandleAt, type GradientHandle, type GradientHover, type GradientTarget } from '../../core/gradientTransform';
 import { bitmapSizesOf } from '../../core/bitmapFill';
+import { hatchBoxesOf } from '../../core/hatch';
+import { beginHatchLibrary } from '../hatchStore';
 import type { BitmapHandle, BitmapTile } from '../../core/bitmapTransform';
 import { bucketClick, type LockFillState } from '../../core/lockFill';
 import { isPenDoubleClick, penClosesAt, penInput, penRepeatsAt, penSecondPressIgnored, penSegmentShape, penView, type PenEdit, type PenInput, type PenPath, type PenPressMark, type PlacedPen } from '../../core/pen';
@@ -517,8 +520,8 @@ interface Props {
   zoomReduce: boolean;
   /** Snap to Objects e Snap Align ligados ou não (preferência do programa, no App). */
   snap: SnapSettings;
-  /** Eyedropper pegou um traço ou um preenchimento. */
-  onPickStyle: (picked: PickedStyle) => void;
+  /** Eyedropper pegou um traço, um preenchimento ou o pixel de um bitmap; `shift`: o Shift estava apertado (a cor vai para o traço e o preenchimento). */
+  onPickStyle: (picked: PickedStyle, shift: boolean) => void;
   /** Troca o desenho solto de uma camada (remodelagem com a Selection). */
   onShapeChange: (layer: number, frame: number, shape: Shape) => void;
   /** Troca o desenho solto e os grupos de uma camada (arraste de grupos). */
@@ -1091,6 +1094,7 @@ export function StageArea(props: Props) {
     const endTextAuthoring = beginTextAuthoring();
     // E os bitmaps sem suavização saem pela regra do original no palco (a escala dele, não a do canvas).
     const endSampling = beginStageSampling();
+    const endHatch = beginHatchLibrary(doc.library);
     // A tela atual de um documento de telas tem outra conta de posição (as translações das telas, a escala exata e o buffer do filtro no pixel inteiro); a edição no lugar fica na do palco comum.
     const screenChain = props.screen && !editing ? props.screen.sampling : null;
     const endScreenSampling = beginScreenSampling(screenChain);
@@ -1731,7 +1735,7 @@ export function StageArea(props: Props) {
       if (activeTool === 'gradientTransform') {
         const now = gradientNow();
         if (now) {
-          if (isBitmapTarget(now.target)) drawBitmapHandles(ctx, bitmapTargetHandles(now.target), pixel);
+          if (isTiledTarget(now.target)) drawBitmapHandles(ctx, tiledTargetHandles(now.target), pixel);
           else drawGradientHandles(ctx, gradientHandles(now.target), pixel);
         }
       }
@@ -1916,6 +1920,7 @@ export function StageArea(props: Props) {
       ctx = tctx;
       const endText = beginTextAuthoring();
       const endSampling = beginStageSampling();
+      const endHatch = beginHatchLibrary(doc.library);
       const endScreenWork = beginScreenSampling(screenChain);
       const endCullWork = beginStageCull();
       try {
@@ -1928,6 +1933,7 @@ export function StageArea(props: Props) {
         endCullWork();
         endScreenWork();
         endSampling();
+        endHatch();
         endText();
         Object.assign(env, saved);
         cur = canvasCtx;
@@ -1950,6 +1956,7 @@ export function StageArea(props: Props) {
       let stopped = false;
       const endText = beginTextAuthoring();
       const endSampling = beginStageSampling();
+      const endHatch = beginHatchLibrary(doc.library);
       const endScreenWork = beginScreenSampling(screenChain);
       const endCullWork = beginStageCull();
       try {
@@ -1969,6 +1976,7 @@ export function StageArea(props: Props) {
         endCullWork();
         endScreenWork();
         endSampling();
+        endHatch();
         endText();
         Object.assign(env, saved);
         mode = 'full';
@@ -2020,6 +2028,7 @@ export function StageArea(props: Props) {
     endCull();
     endScreenSampling();
     endSampling();
+    endHatch();
     endTextAuthoring();
     // A imagem de baixo da camada atual existe (o roteiro espera por isto) e o tempo do desenho com documento novo.
     if (!stillOn) dropBelow(belowSlot);
@@ -2418,6 +2427,15 @@ export function StageArea(props: Props) {
   if (props.api) {
     props.api.current = {
       clientToView: (x, y) => {
+        // Com o cinza recebendo o mouse a vista é a área cliente do `.pasteboard` (sem as barras de rolagem, como o viewCenter); senão, só o palco.
+        const pb = pasteboardRef.current;
+        if (pb && grayReceivesMouse(pasteboardInput)) {
+          const pr = pb.getBoundingClientRect();
+          const left = pr.left + pb.clientLeft;
+          const top = pr.top + pb.clientTop;
+          if (x < left || x > left + pb.clientWidth || y < top || y > top + pb.clientHeight) return null;
+          return toStage({ clientX: x, clientY: y });
+        }
         const r = canvasRef.current?.getBoundingClientRect();
         if (!r || x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
         return toStage({ clientX: x, clientY: y });
@@ -2908,12 +2926,12 @@ export function StageArea(props: Props) {
       const content = frameContentAt(doc, selection.layer, currentFrame);
       if (!content) return null;
       const at = gradientAt && gradientAt.layer === selection.layer && gradientAt.frame === currentFrame ? gradientAt.at : null;
-      const target = gradientTargetNow(content, frameSelectionOf(selection), at, tolerance, bitmapSizesOf(doc.media ?? []), at ? gradientAt!.tile : undefined);
+      const target = gradientTargetNow(content, frameSelectionOf(selection), at, tolerance, bitmapSizesOf(doc.media ?? []), at ? gradientAt!.tile : undefined, hatchBoxesOf(library));
       return target && { layer: selection.layer, target };
     }
     if (!gradientAt || gradientAt.frame !== currentFrame) return null;
     const content = frameContentAt(doc, gradientAt.layer, currentFrame);
-    const target = content && gradientTargetNow(content, null, gradientAt.at, tolerance, bitmapSizesOf(doc.media ?? []), gradientAt.tile);
+    const target = content && gradientTargetNow(content, null, gradientAt.at, tolerance, bitmapSizesOf(doc.media ?? []), gradientAt.tile, hatchBoxesOf(library));
     return target ? { layer: gradientAt.layer, target } : null;
   };
 
@@ -2931,7 +2949,7 @@ export function StageArea(props: Props) {
     const committed = selection ? props.onCommitSelection() : doc;
     for (const { i } of selectableLayers(committed)) {
       const content = frameContentAt(committed, i, currentFrame)!;
-      const pick = gradientPickAt(content, p, tolerance, bitmapSizesOf(committed.media ?? []));
+      const pick = gradientPickAt(content, p, tolerance, bitmapSizesOf(committed.media ?? []), hatchBoxesOf(committed.library ?? []));
       if (!pick.hit) continue;
       props.onSelectionChange(pick.selection && placeFrameSelection({ layer: i, frame: currentFrame }, pick.selection));
       // O preenchimento de bitmap guarda o ladrilho do clique: as alças ficam nele até a seleção sair, mesmo depois de a matriz mudar.
@@ -2982,13 +3000,16 @@ export function StageArea(props: Props) {
     }
   };
 
-  /** Eyedropper: pega o estilo na camada de cima que tiver algo no ponto. */
-  const pickAt = (p: Point) => {
+  /**
+   * Eyedropper: pega o estilo na camada de cima que tiver algo no ponto (eyedropperOnContent): o desenho solto, ou o pixel de um bitmap não separado; grupo
+   * e instância por cima não pegam nada e o clique para nele. Os pixels vêm do bitmap decodificado (bitmapStoredPixel).
+   */
+  const pickAt = (p: Point, shift: boolean) => {
+    const colors = pixelColorSource(doc.media ?? [], bitmapStoredPixel);
     for (const { i } of selectableLayers(doc)) {
-      if (groupAt(frameContentAt(doc, i, currentFrame)!.elements, p, tolerance) !== null) return;
-      const picked = eyedropper(layerShapeAt(doc, i, currentFrame)!, p, tolerance);
-      if (!picked) continue;
-      props.onPickStyle(picked);
+      const hit = eyedropperOnContent(frameContentAt(doc, i, currentFrame)!, p, tolerance, colors);
+      if (hit.kind === 'none') continue;
+      if (hit.kind === 'picked') props.onPickStyle(hit.picked, shift);
       return;
     }
   };
@@ -3666,7 +3687,7 @@ export function StageArea(props: Props) {
     } else if (activeTool === 'paintBucket' || activeTool === 'inkBottle') {
       paintAt(p);
     } else if (activeTool === 'eyedropper') {
-      pickAt(p);
+      pickAt(p, e.shiftKey);
     } else if (activeTool === 'pencil' || activeTool === 'brush') {
       capture(e);
       // Só o Pencil solta a seleção no aperto. O Brush a deixa para o onBrush (App): Paint Selection precisa dela ao soltar, e o passo de

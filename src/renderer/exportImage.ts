@@ -3,6 +3,7 @@
 
 import { exportFrameOf, type ExportPlan, type ExportRequest, type ExportSource } from '../core/exportImage';
 import { exportImageFile } from '../core/exportImageFile';
+import type { HatchConversionReport } from '../core/hatchConvert';
 import { assemblePng, pngParts, type RgbaImage } from '../core/png';
 import type { FontEnvironment } from '../core/text/fonts';
 import { fontEnvironment } from './fontCache';
@@ -24,8 +25,8 @@ export function renderExportImage(source: ExportSource, plan: ExportPlan, backgr
  * Os bytes do arquivo: a regra é do core (exportImageFile: PNG, JPEG sobre o fundo do documento, SVG em UTF-8, DXF em CP-1252); aqui o desenho é o da janela e o gate, sempre 'go'.
  * O Worker de exportação roda o mesmo exportImageFile com o gate da janela de progresso; este é o caminho da janela (a sonda do e2e com o Worker desligado).
  */
-export async function exportBytes(source: ExportSource, request: ExportRequest, fonts: FontEnvironment = fontEnvironment()): Promise<Uint8Array> {
-  const bytes = await exportImageFile(source, request, { render: (plan, background) => renderExportImage(source, plan, background), deflate: deflateZlib, fonts, gate: () => 'go', progress: () => undefined });
+export async function exportBytes(source: ExportSource, request: ExportRequest, fonts: FontEnvironment = fontEnvironment(), onHatch?: (report: HatchConversionReport) => void): Promise<Uint8Array> {
+  const bytes = await exportImageFile(source, request, { render: (plan, background) => renderExportImage(source, plan, background), deflate: deflateZlib, fonts, gate: () => 'go', progress: () => undefined, ...(onHatch ? { onHatch } : {}) });
   return bytes!;
 }
 

@@ -12,6 +12,7 @@ import { childInsideLayer, rasterOf } from '../filterRaster';
 import { FIXED_ONE, gridApply, roundHalfUp } from '../fixedMatrix';
 import type { Point, Segment } from '../geometry';
 import { isEmptyInstance, isLoopBlank } from '../group';
+import { convertHatchSource } from '../hatchConvert';
 import { isFolder, isMask } from '../layers';
 import { roughPaint } from '../roughStroke';
 import { fillLoops, isRoughPattern, type Fill, type Shape, type Stroke } from '../shape';
@@ -41,7 +42,9 @@ const twip = (px: number): number => Math.round(px * 20);
  * A caixa do arquivo: a do Minimum Image Area (todos os quadros, meio traço, camada escondida dentro, guia fora) com o bitmap pela caixa dele sem a posição e o
  * filtro esticando a caixa; o texto entra pela caixa do campo. Documento ou quadro sem nada: 1 polegada de cada lado. O tamanho do palco não entra.
  */
-export function dxfExportExtents(source: ExportSource): DxfExtents {
+export function dxfExportExtents(original: ExportSource): DxfExtents {
+  // A hachura entra como o vetor recortado: a caixa é a dos pedaços (o arquivo não tem hachura).
+  const source = convertHatchSource(original).source;
   const box = timelineContentBox(source.timeline, source.library, { bitmapAtOrigin: true, filters: 'dxf', texts: true });
   if (!box) return { minX: 0, maxX: DXF_EMPTY_TWIPS, maxY: DXF_EMPTY_TWIPS, height: DXF_EMPTY_TWIPS };
   const [minY, maxY] = [twip(box.minY), twip(box.maxY)];
@@ -149,7 +152,8 @@ class Collector {
   }
 
   shape(shape: Shape, at: Place): void {
-    for (const { fill, loops } of fillLoops(shape)) if (!fill.bitmap) this.fills(loops, fill, at);
+    // O bitmap e a hachura (a amostra transparente) não saem no DXF.
+    for (const { fill, loops } of fillLoops(shape)) if (!fill.bitmap && !fill.hatch) this.fills(loops, fill, at);
     this.strokes(shape, at);
   }
 
@@ -233,7 +237,9 @@ class Collector {
  * As entidades do quadro na ordem do arquivo, já nas coordenadas dele: camadas de baixo para cima (a guia não sai, a escondida sai; a Mask sai antes de cada mascarada e não na posição dela); em cada
  * forma os preenchimentos e depois os traços; grupo, Drawing Object e instância desenhados no lugar. Não muta.
  */
-export function dxfExportEntities(source: ExportSource, fonts: FontEnvironment): { readonly extents: DxfExtents; readonly entities: readonly DxfOutEntity[] } {
+export function dxfExportEntities(original: ExportSource, fonts: FontEnvironment): { readonly extents: DxfExtents; readonly entities: readonly DxfOutEntity[] } {
+  // A hachura vira o contorno de cada pedaço (o mesmo vetor recortado das outras exportações).
+  const source = convertHatchSource(original).source;
   const extents = dxfExportExtents(source);
   const collector = new Collector({ minX: extents.minX, maxX: extents.maxX, minY: extents.maxY - extents.height, maxY: extents.maxY }, fonts);
   const t = exportTimeline(source.timeline);

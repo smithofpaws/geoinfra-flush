@@ -33,7 +33,7 @@ function RowIcon({ name }: { name: string }) {
   const { icon, noReplay } = stepLook(name);
   return (
     <span className="history-icon">
-      {icon === 'command' ? Icon.historyCommand : icon === 'smooth' || icon === 'straighten' || icon === 'fillTransform' || icon === 'cut' || icon === 'copy' || icon === 'paste' || icon === 'fontSize' || icon === 'applyFont' || icon === 'removeItalic' ? Icon[icon] : TOOL_ICONS[icon]}
+      {icon === 'command' ? Icon.historyCommand : icon === 'smooth' || icon === 'straighten' || icon === 'screen' || icon === 'fillTransform' || icon === 'cut' || icon === 'copy' || icon === 'paste' || icon === 'fontSize' || icon === 'applyFont' || icon === 'removeItalic' ? Icon[icon] : TOOL_ICONS[icon]}
       {noReplay && <span className="history-noreplay">{Icon.noReplay9}</span>}
     </span>
   );

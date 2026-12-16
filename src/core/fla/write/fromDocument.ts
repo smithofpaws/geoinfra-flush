@@ -14,6 +14,7 @@ import {
   classicOptionsOf,
   timelineFrameCount,
 } from '../../document';
+import { convertHatchDocument, type HatchConversionReport } from '../../hatchConvert';
 import { layerCounters } from '../../layers';
 import { fontItemsOf } from '../../text/fontSymbol';
 import { publishSettingsOf } from '../../publish';
@@ -241,11 +242,13 @@ export const FLA_SCREENS_REFUSAL = "This document has screens, which can't be sa
 
 /**
  * O inverso de documentFromFlaTree. O documento chega resolvido ou não: só `instance.symbolId` importa. Os símbolos levam n = 1.. na ordem de doc.library; as
- * pastas da Library viram pastas com id próprio. Não muda `doc`.
+ * pastas da Library viram pastas com id próprio. A hachura (o arquivo não a tem) vira formas recortadas antes de tudo (`convertHatchDocument`: uma cópia, o documento não
+ * muda) e `hatch` diz o que foi convertido. Não muda `source`.
  */
-export function flaTreeFromDocument(doc: Doc, view?: FlaOpenView): { readonly tree: FlaTree; readonly omissions: FlaSaveOmissions } {
+export function flaTreeFromDocument(source: Doc, view?: FlaOpenView): { readonly tree: FlaTree; readonly omissions: FlaSaveOmissions; readonly hatch: HatchConversionReport } {
   // O gravador só escreve doc.timelines (a tela atual): gravaria um arquivo sem as outras telas, em silêncio. Gravar telas é.
-  if (doc.screens) throw new Error(FLA_SCREENS_REFUSAL);
+  if (source.screens) throw new Error(FLA_SCREENS_REFUSAL);
+  const { doc, report: hatch } = convertHatchDocument(source);
   const library: readonly SymbolItem[] = doc.library ?? [];
   const folders = doc.libraryFolders ?? [];
   const counts: Partial<Record<OmittedKind, number>> = {};
@@ -269,6 +272,9 @@ export function flaTreeFromDocument(doc: Doc, view?: FlaOpenView): { readonly tr
     ok: true,
   }));
   const folderEntries: FlaFolderEntry[] = folders.map((f) => ({ name: f.name, folder: f.folder ? (folderIds.get(f.folder) ?? '') : '', id: folderIds.get(f.id)! }));
+  add(ctx, 'hatchFill', hatch.converted);
+  add(ctx, 'hatchTween', hatch.tweens);
+  add(ctx, 'hatchDense', hatch.dense);
   // Bitmap ou som que não tem o que gravar (só citado, zlib quebrado, PCM de tamanho errado) conta como mídia ilegível; o símbolo de fonte sempre se grava.
   add(ctx, 'unreadableMedia', (doc.media ?? []).filter((m) => m.kind !== 'font' && !flaMediaWritable(m)).length);
   const media = written.map((m, i) => mediaOf(m, library.length + i + 1, library.length + folders.length + doc.timelines.length + i + 1, folderIds));
@@ -293,7 +299,7 @@ export function flaTreeFromDocument(doc: Doc, view?: FlaOpenView): { readonly tr
     unreadable: [],
     orphans: [],
   };
-  return { tree, omissions: { counts, settings: unsavedSettings(doc) } };
+  return { tree, omissions: { counts, settings: unsavedSettings(source) }, hatch };
 }
 
 /** = flaTreeFromDocument(doc).omissions (uma fonte só: o que a conversão tira é o que o aviso diz). */

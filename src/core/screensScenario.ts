@@ -1,14 +1,7 @@
 // Um documento de telas montado à mão, no formato do scr-gen: raiz > slide1, slide2 > slide2a > slide2a1, slide2b e tela_ação. Só testes usam este módulo.
-import { createDocument, drawOnLayer, type Doc, type Screen, type ScreenParam, type Timeline } from './document';
+import { createDocument, drawOnLayer, type Doc, type Screen, type Timeline } from './document';
+import { SLIDE_PARAMS } from './screenEdit';
 import { rectangleShape } from './shape';
-
-const SLIDE_PARAMS: readonly ScreenParam[] = [
-  { name: 'autoKeyNav', valueType: 'List', value: ['true', 'false', 'inherit'], listIndex: 2 },
-  { name: 'autoLoad', valueType: 'Boolean', value: 'true' },
-  { name: 'contentPath', valueType: 'String', value: '' },
-  { name: 'overlayChildren', valueType: 'Boolean', value: 'false' },
-  { name: 'playHidden', valueType: 'Boolean', value: 'true' },
-];
 
 /** Uma timeline de uma camada com um retângulo de `fill` em `box` (ou vazia). */
 export function screenTimeline(name: string, box: readonly [number, number, number, number] | null, fill = '#ff0000'): Timeline {

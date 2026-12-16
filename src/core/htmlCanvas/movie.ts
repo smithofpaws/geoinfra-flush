@@ -10,8 +10,8 @@ import type { TextField } from '../text/field';
 import type { FontMappingPrefs, FontStyleName } from '../text/fonts';
 import type { FontFaceInfo } from '../text/sfnt';
 
-/** A versão do formato dos dados: a página sempre leva o player do mesmo build (readHtmlMovie recusa outra). Mudou a forma dos dados → sobe. */
-export const HTML_MOVIE_VERSION = 1;
+/** A versão do formato dos dados: a página sempre leva o player do mesmo build (readHtmlMovie recusa outra). Mudou a forma dos dados → sobe (2: a apresentação, `slides`; 3: `slides.start`). */
+export const HTML_MOVIE_VERSION = 3;
 /** Coordenadas (pontos, controles, tx e ty) em inteiros de 1/1000 px: a grade de twips (1/20 px = 50) volta exata. */
 export const HTML_COORD_UNIT = 1000;
 /**
@@ -62,6 +62,28 @@ export interface HtmlFonts {
   readonly embedded: readonly { readonly postScript: string; readonly family: string; readonly style: string; readonly uri: string }[];
 }
 
+/** Uma tela da apresentação: o nome, a mãe, a timeline (índice em `scenes`) e a matriz dela. */
+export interface HtmlSlideScreen {
+  readonly name: string;
+  /** A mãe: índice nesta lista, menor que o da filha; −1 só na primeira (a raiz). */
+  readonly parent: number;
+  /** A timeline da tela: índice em `scenes`. */
+  readonly scene: number;
+  /** A matriz da tela (dela → da mãe), números exatos [a, b, c, d, tx, ty]: a translação composta e a cadeia saem bit a bit iguais às do documento (não passam pela grade de HtmlMatrix). */
+  readonly m: readonly [number, number, number, number, number, number];
+}
+
+/** A apresentação: as telas na pré-ordem, as paradas da navegação e se a página mostra o número do slide. */
+export interface HtmlSlides {
+  readonly screens: readonly HtmlSlideScreen[];
+  /** `s` = a tela parada; `shown` = as que aparecem, de baixo para cima (crescentes, com `s`). */
+  readonly stops: readonly { readonly s: number; readonly shown: readonly number[] }[];
+  /** O número "n / total" no canto da página. */
+  readonly number: boolean;
+  /** A parada em que a página começa (índice em `stops`); ausente = 0. Só o Test Movie a partir do slide atual grava outro valor. */
+  readonly start?: number;
+}
+
 export interface HtmlMovie {
   readonly v: typeof HTML_MOVIE_VERSION;
   readonly width: number;
@@ -97,6 +119,8 @@ export interface HtmlMovie {
   readonly frames: readonly { readonly l: readonly number[]; readonly b?: HtmlBirths }[];
   readonly bitmaps: readonly { readonly id: string; readonly w: number; readonly h: number; readonly smooth: boolean; readonly uri: string }[];
   readonly fonts: HtmlFonts;
+  /** Só numa apresentação: com ela, `scenes` são as timelines das telas (uma por tela, na ordem de `slides.screens`), que tocam todas ao mesmo tempo, não em sequência. */
+  readonly slides?: HtmlSlides;
 }
 
 /** O caminho de um elemento: `L<linha>` na cena (base) ou `G<índice>` no símbolo (base vazia), seguido dos índices através de grupos e conteúdos de Graphic. O build e o player contam igual. */
@@ -263,5 +287,37 @@ export function readHtmlMovie(json: unknown): HtmlMovieRead {
     if (!(s.roles as unknown[]).every((r) => isInt(r) && r >= -2 && r < rows) || (s.drawn as unknown[]).length !== rows) return fail(`Scene ${i} has wrong layer data.`);
     for (const n of s.frames as number[]) if ((frames[n]!.l as unknown[]).length !== rows) return fail(`Scene ${i} has a frame with the wrong number of layers.`);
   }
+  if (json.slides !== undefined) {
+    const bad = slidesProblem(json.slides, scenes.length);
+    if (bad) return fail(bad);
+  }
   return { ok: true, movie: json as unknown as HtmlMovie };
+}
+
+/** O que há de errado nos `slides` (a forma e os índices), ou null. As mensagens são para a página, em inglês. */
+function slidesProblem(slides: unknown, sceneCount: number): string | null {
+  if (!isObject(slides) || typeof slides.number !== 'boolean' || !Array.isArray(slides.screens) || !Array.isArray(slides.stops)) return 'The slide data is not valid.';
+  const screens = slides.screens as unknown[];
+  if (screens.length === 0) return 'The slide data has no screens.';
+  for (const [i, s] of screens.entries()) {
+    const ok =
+      isObject(s) &&
+      typeof s.name === 'string' &&
+      isInt(s.parent) &&
+      (i === 0 ? s.parent === -1 : s.parent >= 0 && s.parent < i) &&
+      isIndex(s.scene, sceneCount) &&
+      Array.isArray(s.m) &&
+      s.m.length === 6 &&
+      s.m.every(isFiniteNumber);
+    if (!ok) return `Slide screen ${i} is not valid.`;
+  }
+  const stops = slides.stops as unknown[];
+  if (stops.length === 0) return 'The slide data has no stops.';
+  if (slides.start !== undefined && !isIndex(slides.start, stops.length)) return 'Slide start is not valid.';
+  for (const [i, stop] of stops.entries()) {
+    const shown = isObject(stop) && Array.isArray(stop.shown) ? (stop.shown as unknown[]) : null;
+    const ok = isObject(stop) && isIndex(stop.s, screens.length) && shown !== null && shown.every((n) => isIndex(n, screens.length)) && shown.every((n, k) => k === 0 || (n as number) > (shown[k - 1] as number)) && shown.includes(stop.s);
+    if (!ok) return `Slide stop ${i} is not valid.`;
+  }
+  return null;
 }

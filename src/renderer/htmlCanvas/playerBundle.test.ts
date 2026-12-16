@@ -1,7 +1,7 @@
 // O player de verdade da página do Export HTML Canvas: o build IIFE do módulo virtual cabe num <script> embutido e a página o aceita.
 import { describe, expect, it } from 'vitest';
 import { buildHtmlMovie } from '../../core/htmlCanvas/build';
-import { stillDocument } from '../../core/htmlCanvas/htmlScenario';
+import { pageMovie, stillDocument } from '../../core/htmlCanvas/htmlScenario';
 import { htmlCanvasPage } from '../../core/htmlCanvas/page';
 import { loadPlayerSource } from './playerSource';
 
@@ -20,7 +20,7 @@ describe('playerBundle', () => {
     expect(player).not.toContain('import(');
     // A página o aceita e o leva inteiro no segundo script.
     const { movie } = buildHtmlMovie(stillDocument(2));
-    const html = htmlCanvasPage({ title: 'Aula', background: '#ffffff', fitToWindow: true, movie: { ...movie, fit: true, bitmaps: [], fonts: { mapping: [], defaultFont: '_sans', defaultStyle: '', faces: [], embedded: [] } }, player });
+    const html = htmlCanvasPage({ title: 'Aula', background: '#ffffff', fitToWindow: true, movie: pageMovie(movie), player });
     expect(html).toContain(`<script>${player}</script>`);
     expect(html.match(/<script/g)).toHaveLength(2);
     // O módulo é o mesmo nas duas chamadas (o build é guardado).
@@ -33,7 +33,7 @@ describe('playerBundle', () => {
     expect(player).not.toMatch(/(?<![A-Za-z0-9_])(Fl[a]sh|FL[A]SH|C[S]4)(?![A-Za-z0-9_])/);
     expect(player).not.toMatch(new RegExp(['mac', 'romedia'].join(''), 'i'));
     const { movie } = buildHtmlMovie(stillDocument(2));
-    const html = htmlCanvasPage({ title: 'Aula', background: '#ffffff', fitToWindow: true, movie: { ...movie, fit: true, bitmaps: [], fonts: { mapping: [], defaultFont: '_sans', defaultStyle: '', faces: [], embedded: [] } }, player });
+    const html = htmlCanvasPage({ title: 'Aula', background: '#ffffff', fitToWindow: true, movie: pageMovie(movie), player });
     const outsideScripts = html.replace(/<script>[\s\S]*?<\/script>/g, '');
     expect(outsideScripts).not.toMatch(new RegExp(['fla', 'sh|ad', 'obe|macro', 'media|c[s]4'].join(''), 'i'));
   });

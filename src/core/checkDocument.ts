@@ -4,13 +4,14 @@
 import type { Doc, GroupElement, Layer, Timeline } from './document';
 import { FRAME_RATE_RANGE, STAGE_SIZE_RANGE, isOnTwip } from './documentProperties';
 import type { Point } from './geometry';
+import { HATCH_PRESETS } from './hatch';
 import { checkLayerTree, isFolder } from './layers';
 import { paintKey, type Fill, type Shape } from './shape';
 import { FONT_SIZE_RANGE } from './text/textProps';
 
 /** As regras, na ordem em que são conferidas (estrutura antes de geometria). */
-export type DocumentRule = 'frames' | 'screens' | 'ids' | 'reference' | 'cycle' | 'depth' | 'range' | 'font' | 'bitmapFill' | 'finite' | 'twips' | 'loops';
-export const DOCUMENT_RULES: readonly DocumentRule[] = ['frames', 'screens', 'ids', 'reference', 'cycle', 'depth', 'range', 'font', 'bitmapFill', 'finite', 'twips', 'loops'];
+export type DocumentRule = 'frames' | 'screens' | 'ids' | 'reference' | 'cycle' | 'depth' | 'range' | 'font' | 'bitmapFill' | 'hatchFill' | 'finite' | 'twips' | 'loops';
+export const DOCUMENT_RULES: readonly DocumentRule[] = ['frames', 'screens', 'ids', 'reference', 'cycle', 'depth', 'range', 'font', 'bitmapFill', 'hatchFill', 'finite', 'twips', 'loops'];
 /**
  * O que o `.nfl` e a cópia de recuperação (o que o próprio programa grava) têm de cumprir ao abrir: tudo menos `loops`. O Envelope sobre uma face escolhida
  * ainda deixa preenchimento aberto, e recusar na volta o arquivo que o Flush gravou o tornaria irrecuperável; o `.fla`
@@ -517,6 +518,42 @@ function bitmapFillRule({ c, roots }: Context): void {
   }
 }
 
+/**
+ * Toda hachura das formas (cenas, símbolos e grupos) é um registro inteiro: a fonte é uma pronta da lista ou um `symbolId` texto não vazio, a `color` só na pronta (e texto), sem
+ * gradiente nem bitmap junto; o símbolo marcado `hatch` é Graphic. `symbolId` que não nomeia um símbolo NÃO é erro: o desenho pinta de vermelho, como o bitmap. Os números passam pela regra `finite`.
+ */
+function hatchFillRule({ doc, c, roots }: Context): void {
+  const seen = new Set<Fill>();
+  for (const root of roots) {
+    walkRoot(
+      root,
+      {
+        shape(shape, where) {
+          for (let i = 0; i < shape.edges.length && !c.full; i++) {
+            for (const side of ['left', 'right'] as const) {
+              const f = shape.edges[i]![side];
+              if (!f?.hatch || seen.has(f)) continue;
+              seen.add(f);
+              const here = at(at(where, `.edges[${i}]`), `.${side}`);
+              const source = f.hatch.source as { preset?: unknown; symbolId?: unknown } | null;
+              const preset = typeof source === 'object' && source !== null && 'preset' in source;
+              if (!preset && !(typeof source === 'object' && source !== null && typeof source.symbolId === 'string' && source.symbolId !== '')) c.add('hatchFill', at(at(here, '.hatch'), '.source'), 'must be a preset or name a library symbol');
+              else if (preset && !HATCH_PRESETS.includes(source!.preset as never)) c.add('hatchFill', at(at(at(here, '.hatch'), '.source'), '.preset'), 'must be a hatch preset');
+              else if (f.hatch.color !== undefined && (!preset || typeof f.hatch.color !== 'string')) c.add('hatchFill', at(at(here, '.hatch'), '.color'), 'only a preset has a color');
+              else if (f.gradient || f.bitmap) c.add('hatchFill', at(here, f.gradient ? '.gradient' : '.bitmap'), 'cannot be combined with a hatch');
+            }
+          }
+        },
+      },
+      c,
+    );
+    if (c.full) return;
+  }
+  (doc.library ?? []).forEach((item, i) => {
+    if (item.hatch !== undefined && (item.hatch !== true || item.symbolType !== 'graphic')) c.add('hatchFill', `library[${i}].hatch`, 'must be true and only on a graphic');
+  });
+}
+
 // ---------- números e geometria ----------
 
 /** Todo número do documento é finito: percurso genérico de objetos e listas (o `Uint8Array` dos bitmaps e sons é pulado; cada objeto compartilhado é visto uma vez). */
@@ -727,6 +764,7 @@ const RULES: Record<DocumentRule, (ctx: Context) => void> = {
   range: rangeRule,
   font: fontRule,
   bitmapFill: bitmapFillRule,
+  hatchFill: hatchFillRule,
   finite: finiteRule,
   twips: twipsRule,
   loops: loopsRule,

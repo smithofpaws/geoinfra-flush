@@ -76,7 +76,8 @@ export const MCP_INSTRUCTIONS =
   'and what it could not import comes back in notes. ' +
   'The file tools (new_document, open_document, save_document, close_document, export_image, export_movie, export_html) take absolute paths and work with no dialog: new_document and ' +
   'open_document leave the new document in front, where the editing tools act; the format of an export comes from the file extension; an existing file is ' +
-  'replaced only with overwrite: true; close_document closes a document without saving it (unsaved changes need discard: true); saving, exporting and closing are not Undo steps. A long export answers when the file is written.';
+  'replaced only with overwrite: true; close_document closes a document without saving it (unsaved changes need discard: true); saving, exporting and closing are not Undo steps. A long export answers when the file is written. ' +
+  'list_fonts lists the font families add_text can use; load_font loads a .ttf, .otf, .ttc or .otc file at once, without installing it, and it stays loaded in the next sessions.';
 
 /**
  * O maior texto aceito num argumento (nível de cima e itens string de um array do nível de cima), em caracteres (`.length`, unidades UTF-16). Cobre nome, rótulo,

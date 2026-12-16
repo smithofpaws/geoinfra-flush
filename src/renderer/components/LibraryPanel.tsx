@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
-import type { Doc, FontItem, MediaItem, SymbolItem, SymbolType } from '../../core/document';
+import type { Doc, FontItem, MediaItem, SymbolItem } from '../../core/document';
 import { waveform } from '../../core/sound';
 import { activeBitmap, bitmapStoredImage, useBitmapTick } from '../bitmapCache';
 import { useDevicePixelRatio } from '../stagePaintProbe';
@@ -10,12 +10,14 @@ import {
   findLibraryEntry,
   formatLibraryDate,
   libraryCountLabel,
+  libraryDragIds,
   libraryRows,
   type LibraryColumn,
   type LibraryRow,
   type LibrarySort,
 } from '../../core/library';
-import { libraryPreviewBox, libraryPreviewFit } from '../../core/symbol';
+import { libraryPreviewBox, libraryPreviewFit, type SymbolKind } from '../../core/symbol';
+import { withHatchLibrary } from '../hatchStore';
 import { symbolFrameContent } from '../../core/looping';
 import { drawElements, drawShape } from '../drawShape';
 import { Icon } from '../icons';
@@ -23,7 +25,7 @@ import { uiColor } from '../uiColor';
 import { UiThemeContext } from '../themeActions';
 
 /** O ícone de cada tipo na lista (desenhos próprios, icons.tsx). */
-export const SYMBOL_ICONS: Record<SymbolType, ReactNode> = { graphic: Icon.symbolGraphic, movieClip: Icon.symbolMovieClip, button: Icon.symbolButton };
+export const SYMBOL_ICONS: Record<SymbolKind, ReactNode> = { graphic: Icon.symbolGraphic, movieClip: Icon.symbolMovieClip, button: Icon.symbolButton, hatch: Icon.symbolHatch };
 
 const PREVIEW_W = 200;
 const PREVIEW_H = 110;
@@ -62,8 +64,11 @@ export function SymbolPreview({ item, library, onPress, onDoubleClick, fitElemen
     ctx.setTransform(fit.scale * dpr, 0, 0, fit.scale * dpr, fit.dx * dpr, fit.dy * dpr);
     const pixel = 1 / (fit.scale * dpr);
     const content = symbolFrameContent(item, 0, library);
-    drawShape(ctx, content.shape, pixel);
-    drawElements(ctx, content.elements, pixel);
+    // A Library abre para a hachura de símbolo que o desenho tenha dentro.
+    withHatchLibrary(library, () => {
+      drawShape(ctx, content.shape, pixel);
+      drawElements(ctx, content.elements, pixel);
+    });
     // A cruz de 7×7 pixels no ponto de registro (a origem do símbolo).
     ctx.strokeStyle = '#000000'; // doc-color: a cruz de registro do original
     ctx.lineWidth = pixel;
@@ -79,9 +84,9 @@ export function SymbolPreview({ item, library, onPress, onDoubleClick, fitElemen
 
 /**
  * O preview de uma mídia: o bitmap encaixado e centrado, sem ampliar, sobre o fundo branco; o som como a onda azul-clara (estéreo em duas
- * faixas, o esquerdo em cima; mono numa) com os botões de tocar e parar, inertes (nada toca). `height` é a do preview na janela de propriedades.
+ * faixas, o esquerdo em cima; mono numa) com os botões de tocar e parar, inertes (nada toca). `height` é a do preview na janela de propriedades; `bare` tira os botões (na janela, Test e Stop ficam na coluna).
  */
-export function MediaPreview({ item, height }: { item: Exclude<MediaItem, FontItem>; height?: number }) {
+export function MediaPreview({ item, height, bare }: { item: Exclude<MediaItem, FontItem>; height?: number; bare?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const tick = useBitmapTick();
   // A onda do som lê um token na hora de desenhar, então se repinta quando o tema muda.
@@ -121,7 +126,7 @@ export function MediaPreview({ item, height }: { item: Exclude<MediaItem, FontIt
   return (
     <div className="library-media-preview" data-library-preview data-media={item.kind}>
       <canvas ref={ref} className="library-preview" style={{ width: '100%', height: height ?? 36 }} />
-      {item.kind === 'sound' && (
+      {item.kind === 'sound' && !bare && (
         <div className="library-media-buttons">
           <button aria-label="Play" title="Play" onClick={() => {}}>{'\u25b6'}</button>
           <button aria-label="Stop" title="Stop" onClick={() => {}}>{'\u25a0'}</button>
@@ -137,7 +142,7 @@ function rowIcon(row: LibraryRow): ReactNode {
   if (row.kind === 'bitmap') return Icon.bitmap;
   if (row.kind === 'sound') return Icon.sound;
   if (row.kind === 'font') return Icon.font;
-  return SYMBOL_ICONS[row.symbolType!];
+  return SYMBOL_ICONS[row.hatch ? 'hatch' : row.symbolType!];
 }
 
 /** Largura de cada coluna (px): o painel estreito mostra Name e Linkage; o resto vem pela rolagem horizontal. */
@@ -192,8 +197,8 @@ export function LibraryPanel(props: {
   onContextMenu: (at: { x: number; y: number }) => void;
   /** Cada `seq` novo abre o campo do nome do item `id` (item Rename, New Folder). */
   renameRequest?: { id: string; seq: number };
-  /** Soltar um símbolo (da linha ou do preview) sobre o palco, nas coordenadas da janela. */
-  onDropOnStage?: (id: string, clientX: number, clientY: number) => void;
+  /** Soltar sobre a vista do palco (palco e cinza), nas coordenadas da janela: `ids` = o que o arraste leva (libraryDragIds), `grabbed` = a linha ou o item do preview. O core filtra o que vira instância. */
+  onDropOnStage?: (ids: readonly string[], grabbed: string, clientX: number, clientY: number) => void;
   /** Duplo clique no ícone de um símbolo e no preview: a edição isolada dele. */
   onEdit?: (id: string) => void;
   /** Duplo clique no ícone de um bitmap ou som: a janela de propriedades dele. */
@@ -272,8 +277,8 @@ export function LibraryPanel(props: {
       p.started = true;
       dragged.current = true;
       const { selected, onSelect } = latest.current.props;
-      // Um item fora da seleção vira o único selecionado; os selecionados vão juntos.
-      p.ids = selected.includes(p.id) ? [...selected] : [p.id];
+      // Um item fora da seleção vira o único selecionado; pela linha os selecionados vão juntos, pelo preview só o item dele.
+      p.ids = libraryDragIds(selected, p.id, p.preview ? 'preview' : 'row');
       if (!selected.includes(p.id)) onSelect([p.id]);
     }
     const at = targetAt(e);
@@ -285,15 +290,14 @@ export function LibraryPanel(props: {
     const p = press.current;
     press.current = null;
     if (!p?.started) return;
-    // Sobre o palco o símbolo agarrado vira uma instância; só um símbolo (a pasta não).
-    const onStage = document.elementFromPoint(e.clientX, e.clientY)?.closest('canvas.stage');
+    // Sobre a vista do palco (o palco e o cinza em volta) o que foi agarrado vira instância.
+    const onStage = document.elementFromPoint(e.clientX, e.clientY)?.closest('.pasteboard');
     const over = p.preview ? null : targetAt(e);
     setDrag(null);
     // O clique que o navegador manda logo depois do soltar não pode virar seleção.
     setTimeout(() => (dragged.current = false), 0);
     if (onStage) {
-      // Só um símbolo vira instância (o bitmap e o som no palco, pelo arraste, ficam fora do escopo).
-      if (latest.current.rows.find((r) => r.id === p.id)?.kind === 'symbol') latest.current.props.onDropOnStage?.(p.id, e.clientX, e.clientY);
+      latest.current.props.onDropOnStage?.(p.ids, p.id, e.clientX, e.clientY);
       return;
     }
     if (over === null) return;
@@ -352,7 +356,13 @@ export function LibraryPanel(props: {
       {currentEntry?.kind === 'folder' || (currentEntry?.kind === 'media' && currentEntry.item.kind === 'font') ? (
         <div className="library-preview library-preview-na" data-library-preview data-layout="library.preview">Nothing to preview</div>
       ) : currentEntry?.kind === 'media' ? (
-        <div className="library-media-slot" data-layout="library.preview" onDoubleClick={() => props.onOpenMedia?.(currentEntry.item.id)}>
+        <div
+          className="library-media-slot"
+          data-layout="library.preview"
+          // O preview de um bitmap é agarrável como o do símbolo (o som no palco não é deste painel).
+          onMouseDown={currentEntry.item.kind === 'bitmap' ? (e) => beginPress(e, { id: currentEntry.item.id }, true) : undefined}
+          onDoubleClick={() => props.onOpenMedia?.(currentEntry.item.id)}
+        >
           <MediaPreview item={currentEntry.item as Exclude<MediaItem, FontItem>} />
         </div>
       ) : (

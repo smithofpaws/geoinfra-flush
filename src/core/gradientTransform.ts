@@ -1,9 +1,10 @@
-// Gradient Transform (F): o alvo da ferramenta (gradiente ou bitmap), as alças do gradiente no palco, o que cada alça faz com a matriz
+// Gradient Transform (F): o alvo da ferramenta (gradiente, bitmap ou hachura), as alças do gradiente no palco, o que cada alça faz com a matriz
 // e o foco, o clique e a escrita no quadro. Regras como o original. Código puro e
 // imutável: só a pintura (Fill/Stroke) das arestas muda, nunca a geometria.
 
 import { applyMatrix, compose, IDENTITY, invert, type Matrix } from './affine';
 import type { BitmapSizes } from './bitmapFill';
+import { gridBitmapMatrix } from './bitmapFill';
 import { bitmapHandleAt, bitmapHandles, bitmapTileAt, dragBitmapHandle, type BitmapHandle, type BitmapHandles, type BitmapTile } from './bitmapTransform';
 import type { FrameContent, GroupElement } from './document';
 import {
@@ -16,8 +17,9 @@ import {
 } from './gradient';
 import { distanceToSegment, segmentBounds, type Box, type Point, type Segment } from './geometry';
 import { groupsOnly, hasShapeParts, isMatrixOnly, pickableGroupAt, type FrameEdit, type FrameSelection } from './group';
+import { hatchCornerMatrix, NO_HATCH_BOXES, type HatchBoxes } from './hatch';
 import { hitTest, lift, partsAt, reliftParts, selectionChanged, type SelectionParts } from './selection';
-import { directedSeg, fillAt, sameBitmapFill, sameFill, sameStroke, shapeBounds, shapeFaces, type Edge, type Fill, type Shape, type Stroke } from './shape';
+import { directedSeg, fillAt, sameBitmapFill, sameFill, sameHatchFill, sameHatchSource, sameStroke, shapeBounds, shapeFaces, type Edge, type Fill, type Shape, type Stroke } from './shape';
 
 export type GradientHandle = 'center' | 'focal' | 'width' | 'size' | 'rotate';
 
@@ -49,14 +51,17 @@ export interface GradientTarget {
   readonly box: Box;
   /** Conteúdo → palco: as matrizes dos elementos de `path` compostas (IDENTITY no desenho solto). */
   readonly place: Matrix;
-  /** Preenchimento de bitmap: o ladrilho das alças (fixo do clique até soltar a seleção). Ausente nos gradientes. */
+  /** Preenchimento de bitmap ou de hachura: o ladrilho das alças (fixo do clique até soltar a seleção). Ausente nos gradientes. */
   readonly tile?: BitmapTile;
+  /** Só da hachura: o período do ladrilho no clique (a caixa no espaço de origem da pronta ou do símbolo). */
+  readonly period?: Box;
 }
 
-/** O alvo é um preenchimento de bitmap (com o ladrilho): as alças são as do bitmap, não as do gradiente. */
-export const isBitmapTarget = (t: GradientTarget): t is GradientTarget & { readonly tile: BitmapTile } => t.tile !== undefined && t.paint.kind === 'fill' && !!t.paint.fill.bitmap;
+/** O alvo tem ladrilho (bitmap ou hachura): as alças são as sete do ladrilho, não as do gradiente. */
+export const isTiledTarget = (t: GradientTarget): t is GradientTarget & { readonly tile: BitmapTile } =>
+  t.tile !== undefined && t.paint.kind === 'fill' && (!!t.paint.fill.bitmap || (!!t.paint.fill.hatch && t.period !== undefined));
 
-/** O gradiente do alvo (o da pintura). Só para alvo de gradiente: quem chama testa isBitmapTarget antes. */
+/** O gradiente do alvo (o da pintura). Só para alvo de gradiente: quem chama testa isTiledTarget antes. */
 export const targetGradient = (t: GradientTarget): Gradient => (t.paint.kind === 'fill' ? t.paint.fill.gradient! : t.paint.stroke.gradient!);
 
 // ---------- Alças ----------
@@ -262,11 +267,13 @@ const boxOfEdges = (edges: readonly Edge[]): Box | null => edges.reduce<Box | nu
 const boxOfSegs = (segs: readonly Segment[]): Box | null => segs.reduce<Box | null>((box, s) => unionBox(box, segmentBounds(s)), null);
 const NO_BOX: Box = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
 
+const periodSize = (period: Box): { width: number; height: number } => ({ width: period.maxX - period.minX, height: period.maxY - period.minY });
+
 /**
- * O que o clique em p pega numa forma: a pintura sob o ponto (com gradiente ou bitmap, ou não) e a caixa da parte clicada. Um bitmap
- * sem item na Library (apagado) conta como sólido; o com item leva o ladrilho que contém o ponto.
+ * O que o clique em p pega numa forma: a pintura sob o ponto (com gradiente, bitmap ou hachura, ou não) e a caixa da parte clicada. Um bitmap
+ * sem item na Library (apagado) e uma hachura de símbolo apagado ou vazio contam como sólido; o com item leva o ladrilho que contém o ponto.
  */
-function paintAt(shape: Shape, p: Point, tolerance: number, bitmaps: BitmapSizes): { paint: GradientPaintRef | null; box: Box; parts: SelectionParts; tile?: BitmapTile } | null {
+function paintAt(shape: Shape, p: Point, tolerance: number, bitmaps: BitmapSizes, hatches: HatchBoxes): { paint: GradientPaintRef | null; box: Box; parts: SelectionParts; tile?: BitmapTile; period?: Box } | null {
   const parts = partsAt(shape, p, tolerance, false);
   const hit = hitTest(shape, p, tolerance);
   if (!parts || !hit) return null;
@@ -281,6 +288,11 @@ function paintAt(shape: Shape, p: Point, tolerance: number, bitmaps: BitmapSizes
     const size = bitmaps(fill.bitmap.mediaId);
     const tile = size ? bitmapTileAt(fill.bitmap.matrix, size, p) : null;
     return tile ? { paint: { kind: 'fill', fill }, box, parts, tile } : { paint: null, box, parts };
+  }
+  if (fill.hatch) {
+    const period = hatches(fill.hatch);
+    const tile = period ? bitmapTileAt(hatchCornerMatrix(fill.hatch.matrix, period), periodSize(period), p) : null;
+    return period && tile ? { paint: { kind: 'fill', fill }, box, parts, tile, period } : { paint: null, box, parts };
   }
   return { paint: fill.gradient ? { kind: 'fill', fill } : null, box, parts };
 }
@@ -303,7 +315,7 @@ function shapeOfTarget(content: FrameContent, path: readonly number[]): Shape | 
 }
 
 /** Desce num elemento (Drawing Object ou grupo) procurando a pintura com gradiente sob `p` (coordenadas do pai). Instâncias não entram. */
-function targetInElement(e: GroupElement, p: Point, tolerance: number, path: readonly number[], outer: Matrix, drawingObject: boolean, bitmaps: BitmapSizes): GradientTarget | null | 'solid' {
+function targetInElement(e: GroupElement, p: Point, tolerance: number, path: readonly number[], outer: Matrix, drawingObject: boolean, bitmaps: BitmapSizes, hatches: HatchBoxes): GradientTarget | null | 'solid' {
   const place = e.matrix ? compose(outer, e.matrix) : outer;
   const inv = e.matrix ? invert(e.matrix) : IDENTITY;
   if (!inv) return null;
@@ -311,58 +323,60 @@ function targetInElement(e: GroupElement, p: Point, tolerance: number, path: rea
   // Os de dentro ficam por cima da forma do elemento.
   const inner = pickableGroupAt(e.elements, q, tolerance);
   if (inner !== null && !isMatrixOnly(e.elements[inner]!)) {
-    const found = targetInElement(e.elements[inner]!, q, tolerance, [...path, inner], place, false, bitmaps);
+    const found = targetInElement(e.elements[inner]!, q, tolerance, [...path, inner], place, false, bitmaps, hatches);
     if (found) return found;
   }
-  const at = paintAt(e.shape, q, tolerance, bitmaps);
+  const at = paintAt(e.shape, q, tolerance, bitmaps, hatches);
   if (!at) return null;
   if (!at.paint) return 'solid';
-  return { path, paint: at.paint, box: drawingObject ? (shapeBounds(e.shape) ?? NO_BOX) : at.box, place, ...(at.tile ? { tile: at.tile } : {}) };
+  return { path, paint: at.paint, box: drawingObject ? (shapeBounds(e.shape) ?? NO_BOX) : at.box, place, ...(at.tile ? { tile: at.tile } : {}), ...(at.period ? { period: at.period } : {}) };
 }
 
-export function gradientPickAt(content: FrameContent, p: Point, tolerance: number, bitmaps: BitmapSizes): GradientPick {
+export function gradientPickAt(content: FrameContent, p: Point, tolerance: number, bitmaps: BitmapSizes, hatches: HatchBoxes = NO_HATCH_BOXES): GradientPick {
   const index = pickableGroupAt(content.elements, p, tolerance);
   if (index !== null) {
     const e = content.elements[index]!;
     if (isMatrixOnly(e)) return { hit: true, target: null, selection: null };
-    const found = targetInElement(e, p, tolerance, [index], IDENTITY, e.drawingObject === true, bitmaps);
+    const found = targetInElement(e, p, tolerance, [index], IDENTITY, e.drawingObject === true, bitmaps, hatches);
     const target = found && found !== 'solid' ? found : null;
     return { hit: true, target, selection: target && e.drawingObject ? groupsOnly(content.shape, [index]) : null };
   }
-  const at = paintAt(content.shape, p, tolerance, bitmaps);
+  const at = paintAt(content.shape, p, tolerance, bitmaps, hatches);
   if (!at) return { hit: false, target: null, selection: null };
   if (!at.paint) return { hit: true, target: null, selection: null };
   return {
     hit: true,
-    target: { path: [], paint: at.paint, box: at.box, place: IDENTITY, ...(at.tile ? { tile: at.tile } : {}) },
+    target: { path: [], paint: at.paint, box: at.box, place: IDENTITY, ...(at.tile ? { tile: at.tile } : {}), ...(at.period ? { period: at.period } : {}) },
     selection: { lifted: lift(content.shape, at.parts), groups: [] },
   };
 }
 
-/** A primeira pintura com gradiente (ou bitmap com item na Library) de uma forma: preenchimentos, depois traços (a ordem de arestas). */
-function firstGradientPaint(shape: Shape, bitmaps: BitmapSizes): GradientPaintRef | null {
-  for (const e of shape.edges) for (const f of [e.left, e.right]) if (f?.gradient || (f?.bitmap && bitmaps(f.bitmap.mediaId))) return { kind: 'fill', fill: f };
+/** A primeira pintura com gradiente (ou bitmap com item na Library, ou hachura com período) de uma forma: preenchimentos, depois traços (a ordem de arestas). */
+function firstGradientPaint(shape: Shape, bitmaps: BitmapSizes, hatches: HatchBoxes): GradientPaintRef | null {
+  for (const e of shape.edges) for (const f of [e.left, e.right]) if (f?.gradient || (f?.bitmap && bitmaps(f.bitmap.mediaId)) || (f?.hatch && hatches(f.hatch))) return { kind: 'fill', fill: f };
   for (const e of shape.edges) if (e.stroke?.gradient) return { kind: 'stroke', stroke: e.stroke };
   return null;
 }
 
 /**
- * O alvo de bitmap com o ladrilho: o dado (`tile`, o do clique), senão o do ponto `at` (coordenadas do pai do elemento), senão o que contém o
- * centro da caixa do alvo. O ladrilho dado ou do alvo só vale com o tamanho do bitmap de agora: depois de trocar o bitmap pelo Color (a
- * seleção fica), o do clique é de outro tamanho e as alças sairiam com a moldura e as escalas do bitmap anterior. Alvo que não é de bitmap
- * volta igual; bitmap sem item ou sem inversa: null (sem alças).
+ * O alvo de bitmap ou de hachura com o ladrilho: o dado (`tile`, o do clique), senão o do ponto `at` (coordenadas do pai do elemento), senão o que
+ * contém o centro da caixa do alvo. O ladrilho dado ou do alvo só vale com o tamanho de agora (o do bitmap ou o período da hachura): depois de trocar
+ * o bitmap ou a hachura pelo Color (a seleção fica), o do clique é de outro tamanho e as alças sairiam com a moldura e as escalas anteriores. Alvo que
+ * não é de bitmap nem de hachura volta igual; bitmap sem item, hachura sem período ou matriz sem inversa: null (sem alças).
  */
-function withBitmapTile(t: GradientTarget, at: Point | null, tile: BitmapTile | undefined, bitmaps: BitmapSizes): GradientTarget | null {
+function withTile(t: GradientTarget, at: Point | null, tile: BitmapTile | undefined, bitmaps: BitmapSizes, hatches: HatchBoxes): GradientTarget | null {
   const fill = t.paint.kind === 'fill' ? t.paint.fill : null;
-  if (!fill?.bitmap) return t;
-  const size = bitmaps(fill.bitmap.mediaId);
+  if (!fill?.bitmap && !fill?.hatch) return t;
+  const period = fill.hatch ? hatches(fill.hatch) : undefined;
+  const size = fill.bitmap ? bitmaps(fill.bitmap.mediaId) : period && periodSize(period);
   if (!size) return null;
+  const matrix = fill.bitmap ? fill.bitmap.matrix : hatchCornerMatrix(fill.hatch!.matrix, period!);
   const inverse = invert(t.place);
   const local: Point | null = at && inverse ? applyMatrix(inverse, at) : null;
   const center: Point = [(t.box.minX + t.box.maxX) / 2, (t.box.minY + t.box.maxY) / 2];
   const ofSize = (k: BitmapTile | undefined): BitmapTile | undefined => (k && k.width === size.width && k.height === size.height ? k : undefined);
-  const found = ofSize(tile) ?? ofSize(t.tile) ?? bitmapTileAt(fill.bitmap.matrix, size, local ?? center);
-  return found ? { ...t, tile: found } : null;
+  const found = ofSize(tile) ?? ofSize(t.tile) ?? bitmapTileAt(matrix, size, local ?? center);
+  return found ? { ...t, tile: found, ...(period ? { period } : {}) } : null;
 }
 
 /**
@@ -370,30 +384,30 @@ function withBitmapTile(t: GradientTarget, at: Point | null, tile: BitmapTile | 
  * Object, a pintura com gradiente sob `at` dentro dele, senão a primeira em ordem de arestas), ou, sem seleção, o grupo comum sob `at`
  * (gradientPickAt). null nos outros casos.
  */
-export function gradientTargetNow(content: FrameContent, sel: FrameSelection | null, at: Point | null, tolerance: number, bitmaps: BitmapSizes, tile?: BitmapTile): GradientTarget | null {
+export function gradientTargetNow(content: FrameContent, sel: FrameSelection | null, at: Point | null, tolerance: number, bitmaps: BitmapSizes, tile?: BitmapTile, hatches: HatchBoxes = NO_HATCH_BOXES): GradientTarget | null {
   if (!sel) {
     if (!at) return null;
-    const target = gradientPickAt(content, at, tolerance, bitmaps).target;
-    return target && target.path.length > 0 ? withBitmapTile(target, at, tile, bitmaps) : null;
+    const target = gradientPickAt(content, at, tolerance, bitmaps, hatches).target;
+    return target && target.path.length > 0 ? withTile(target, at, tile, bitmaps, hatches) : null;
   }
   if (hasShapeParts(sel)) {
     if (sel.groups.length > 0 || selectionChanged(sel.lifted)) return null;
     const floating = sel.lifted.floating;
     if (shapeFaces(floating).length > 1) return null;
-    const paint = firstGradientPaint(floating, bitmaps);
+    const paint = firstGradientPaint(floating, bitmaps, hatches);
     if (!paint) return null;
     // Os traços soltos com o preenchimento ao lado: só a pintura achada manda; a caixa é a da parte selecionada.
-    return withBitmapTile({ path: [], paint, box: shapeBounds(floating) ?? NO_BOX, place: IDENTITY }, at, tile, bitmaps);
+    return withTile({ path: [], paint, box: shapeBounds(floating) ?? NO_BOX, place: IDENTITY }, at, tile, bitmaps, hatches);
   }
   if (sel.groups.length !== 1) return null;
   const index = sel.groups[0]!;
   const e = content.elements[index];
   if (!e || isMatrixOnly(e) || !e.drawingObject) return null;
-  const found = at ? targetInElement(e, at, tolerance, [index], IDENTITY, true, bitmaps) : null;
-  if (found && found !== 'solid') return withBitmapTile(found, at, tile, bitmaps);
-  const paint = firstGradientPaint(e.shape, bitmaps);
+  const found = at ? targetInElement(e, at, tolerance, [index], IDENTITY, true, bitmaps, hatches) : null;
+  if (found && found !== 'solid') return withTile(found, at, tile, bitmaps, hatches);
+  const paint = firstGradientPaint(e.shape, bitmaps, hatches);
   if (!paint) return null;
-  return withBitmapTile({ path: [index], paint, box: shapeBounds(e.shape) ?? NO_BOX, place: e.matrix ?? IDENTITY }, at, tile, bitmaps);
+  return withTile({ path: [index], paint, box: shapeBounds(e.shape) ?? NO_BOX, place: e.matrix ?? IDENTITY }, at, tile, bitmaps, hatches);
 }
 
 // ---------- Escrever no quadro ----------
@@ -410,38 +424,50 @@ export function applyGradientEdit(content: FrameContent, sel: FrameSelection | n
 
 // ---------- As duas famílias de alça pelo mesmo caminho (o palco não sabe qual é) ----------
 
-/** As alças do bitmap do alvo (o ladrilho do clique), no palco. Só para alvo de bitmap. */
-export function bitmapTargetHandles(t: GradientTarget & { readonly tile: BitmapTile }): BitmapHandles {
-  return bitmapHandles((t.paint as { readonly fill: Fill }).fill.bitmap!.matrix, t.tile, t.place);
+/** A matriz do canto do ladrilho: a do bitmap; a da hachura é a matriz dela levada ao canto do período (hatchCornerMatrix). */
+export function tiledFillMatrix(t: GradientTarget & { readonly tile: BitmapTile }): Matrix {
+  const fill = (t.paint as { readonly fill: Fill }).fill;
+  return fill.bitmap ? fill.bitmap.matrix : hatchCornerMatrix(fill.hatch!.matrix, t.period!);
 }
 
-/** A alça sob p, do gradiente ou do bitmap do alvo; null = nenhuma. */
+/** As alças do ladrilho do alvo (o do clique), no palco. Só para alvo de bitmap ou de hachura. */
+export function tiledTargetHandles(t: GradientTarget & { readonly tile: BitmapTile }): BitmapHandles {
+  return bitmapHandles(tiledFillMatrix(t), t.tile, t.place);
+}
+
+/** A alça sob p, do gradiente ou do ladrilho do alvo; null = nenhuma. */
 export function targetHandleAt(t: GradientTarget, p: Point, pixel: number): GradientHandle | BitmapHandle | null {
-  return isBitmapTarget(t) ? bitmapHandleAt(bitmapTargetHandles(t), p, pixel) : gradientHandleAt(gradientHandles(t), p, pixel);
+  return isTiledTarget(t) ? bitmapHandleAt(tiledTargetHandles(t), p, pixel) : gradientHandleAt(gradientHandles(t), p, pixel);
 }
 
 /** Os eixos u e v unitários das alças no palco: o giro dos cursores (o do gradiente tem só o eixo e o perpendicular). */
 export function targetAxes(t: GradientTarget): { readonly u: Point; readonly v: Point } {
-  if (isBitmapTarget(t)) {
-    const h = bitmapTargetHandles(t);
+  if (isTiledTarget(t)) {
+    const h = tiledTargetHandles(t);
     return { u: h.axisU, v: h.axisV };
   }
   const { axis } = gradientHandles(t);
   return { u: axis, v: [-axis[1], axis[0]] };
 }
 
-/** O arraste da alça `handle` até o mouse `p` aplicado ao alvo (gradiente ou bitmap): a edição do quadro. */
+/** O arraste da alça `handle` até o mouse `p` aplicado ao alvo (gradiente, bitmap ou hachura): a edição do quadro. */
 export function applyHandleDrag(content: FrameContent, sel: FrameSelection | null, t: GradientTarget, handle: GradientHandle | BitmapHandle, p: Point): FrameEdit {
-  if (isBitmapTarget(t)) return applyBitmapEdit(content, sel, t, dragBitmapHandle((t.paint as { readonly fill: Fill }).fill.bitmap!.matrix, t.tile, t.place, handle as BitmapHandle, p));
+  if (isTiledTarget(t)) return applyTiledEdit(content, sel, t, dragBitmapHandle(tiledFillMatrix(t), t.tile, t.place, handle as BitmapHandle, p));
   return applyGradientEdit(content, sel, t, dragGradientHandle(t, handle as GradientHandle, p));
 }
 
-/** Como retargetPaint: cada lado com sameFill igual a `fill` (de bitmap) ganha o mesmo bitmap com `matrix` (um objeto só, compartilhado). */
-export function retargetBitmap(shape: Shape, fill: Fill, matrix: Matrix): Shape {
-  if (!fill.bitmap) return shape;
+/**
+ * Como retargetPaint, para bitmap ou hachura: cada lado com sameFill igual a `fill` ganha a mesma pintura com a matriz nova (um objeto só,
+ * compartilhado). `cornerMatrix` é a matriz do canto do ladrilho (tiledFillMatrix): a do bitmap é ela mesma; a da hachura volta da do canto
+ * do período `period` para a do preenchimento (gridBitmapMatrix(corner · T(−period.min))).
+ */
+export function retargetTiled(shape: Shape, fill: Fill, cornerMatrix: Matrix, period?: Box): Shape {
+  const hatch = fill.hatch;
+  if (!fill.bitmap && !(hatch && period)) return shape;
+  const hatchMatrix = hatch && period ? gridBitmapMatrix(compose(cornerMatrix, { a: 1, b: 0, c: 0, d: 1, tx: -period.minX, ty: -period.minY })) : cornerMatrix;
   let changed = false;
   let made: Fill | undefined;
-  const swap = (f: Fill): Fill => (made ??= { ...f, bitmap: { ...f.bitmap!, matrix } });
+  const swap = (f: Fill): Fill => (made ??= f.hatch ? { ...f, hatch: { ...f.hatch, matrix: hatchMatrix } } : { ...f, bitmap: { ...f.bitmap!, matrix: hatchMatrix } });
   const edges = shape.edges.map((e): Edge => {
     const left = e.left && sameFill(e.left, fill) ? swap(e.left) : e.left;
     const right = e.right && sameFill(e.right, fill) ? swap(e.right) : e.right;
@@ -449,13 +475,14 @@ export function retargetBitmap(shape: Shape, fill: Fill, matrix: Matrix): Shape 
     changed = true;
     return { ...e, left, right };
   });
-  return !changed || sameBitmapFill(fill.bitmap, made!.bitmap) ? shape : { edges };
+  if (!changed) return shape;
+  return (fill.bitmap ? sameBitmapFill(fill.bitmap, made!.bitmap) : sameHatchFill(hatch, made!.hatch)) ? shape : { edges };
 }
 
-/** Como applyGradientEdit, com a matriz nova do bitmap do alvo (a pintura `t.paint.fill`). */
-export function applyBitmapEdit(content: FrameContent, sel: FrameSelection | null, t: GradientTarget, matrix: Matrix): FrameEdit {
+/** Como applyGradientEdit, com a matriz do canto do ladrilho nova do alvo (a pintura `t.paint.fill`, de bitmap ou de hachura). */
+export function applyTiledEdit(content: FrameContent, sel: FrameSelection | null, t: GradientTarget, cornerMatrix: Matrix): FrameEdit {
   const fill = t.paint.kind === 'fill' ? t.paint.fill : null;
-  return fill ? applyShapeEdit(content, sel, t, (shape) => retargetBitmap(shape, fill, matrix)) : { content, selection: sel };
+  return fill ? applyShapeEdit(content, sel, t, (shape) => retargetTiled(shape, fill, cornerMatrix, t.period)) : { content, selection: sel };
 }
 
 /** A escrita no quadro das duas edições: `retarget` troca a pintura na forma do alvo. */
@@ -483,22 +510,22 @@ function applyShapeEdit(content: FrameContent, sel: FrameSelection | null, t: Gr
 }
 
 /** Escolher a ferramenta com esta seleção a mantém: parada e com alvo (gradientTargetNow sem ponto). Senão quem chama solta. */
-export function gradientToolKeepsSelection(content: FrameContent, sel: FrameSelection | null, tolerance: number, bitmaps: BitmapSizes): boolean {
+export function gradientToolKeepsSelection(content: FrameContent, sel: FrameSelection | null, tolerance: number, bitmaps: BitmapSizes, hatches: HatchBoxes = NO_HATCH_BOXES): boolean {
   if (!sel) return false;
   if (hasShapeParts(sel) && selectionChanged(sel.lifted)) return false;
-  return gradientTargetNow(content, sel, null, tolerance, bitmaps) !== null;
+  return gradientTargetNow(content, sel, null, tolerance, bitmaps, undefined, hatches) !== null;
 }
 
 // ---------- Cursor ----------
 
-/** O cursor: a alça (do gradiente ou do bitmap); 'paint' sobre a pintura do alvo ou a até 2 px de tela de uma reta do linear; null = a seta. */
+/** O cursor: a alça (do gradiente ou do ladrilho); 'paint' sobre a pintura do alvo ou a até 2 px de tela de uma reta do linear; null = a seta. */
 export type GradientHover = GradientHandle | BitmapHandle | 'paint' | null;
 
 const sameAppearance = (a: Gradient, b: Gradient): boolean =>
   a.kind === b.kind && a.stops.length === b.stops.length && a.stops.every((s, i) => s.color === b.stops[i]!.color && s.position === b.stops[i]!.position);
 
 export function gradientHoverAt(content: FrameContent, t: GradientTarget, p: Point, pixel: number, tolerance: number): GradientHover {
-  if (isBitmapTarget(t)) return bitmapHoverAt(content, t, p, pixel, tolerance);
+  if (isTiledTarget(t)) return tiledHoverAt(content, t, p, pixel, tolerance);
   const h = gradientHandles(t);
   const handle = gradientHandleAt(h, p, pixel);
   if (handle) return handle;
@@ -523,10 +550,10 @@ export function gradientHoverAt(content: FrameContent, t: GradientTarget, p: Poi
   return f?.gradient && sameAppearance(f.gradient, g) ? 'paint' : null;
 }
 
-/** O cursor sobre o alvo de bitmap: a alça do ladrilho ou o mesmo bitmap sob o ponto. */
-function bitmapHoverAt(content: FrameContent, t: GradientTarget & { readonly tile: BitmapTile }, p: Point, pixel: number, tolerance: number): GradientHover {
+/** O cursor sobre o alvo de ladrilho: a alça do ladrilho ou o mesmo bitmap (ou a mesma hachura) sob o ponto. */
+function tiledHoverAt(content: FrameContent, t: GradientTarget & { readonly tile: BitmapTile }, p: Point, pixel: number, tolerance: number): GradientHover {
   const fill = (t.paint as { readonly fill: Fill }).fill;
-  const handle = bitmapHandleAt(bitmapHandles(fill.bitmap!.matrix, t.tile, t.place), p, pixel);
+  const handle = bitmapHandleAt(tiledTargetHandles(t), p, pixel);
   if (handle) return handle;
   const shape = shapeOfTarget(content, t.path);
   const inv = invert(t.place);
@@ -534,5 +561,6 @@ function bitmapHoverAt(content: FrameContent, t: GradientTarget & { readonly til
   const q = applyMatrix(inv, p);
   const hit = hitTest(shape, q, tolerance);
   if (!hit || hit.kind === 'stroke') return null;
-  return fillAt(shape, q)?.bitmap?.mediaId === fill.bitmap!.mediaId ? 'paint' : null;
+  const under = fillAt(shape, q);
+  return (fill.bitmap ? under?.bitmap?.mediaId === fill.bitmap.mediaId : !!under?.hatch && sameHatchSource(under.hatch.source, fill.hatch!.source)) ? 'paint' : null;
 }

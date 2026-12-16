@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { compose, rotateAbout, scaleAbout, translation, type Matrix } from './affine';
 import { blankKeyframe, createDocument, createLayer, frameContentAt, setFrameContent, type FrameContent, type GroupElement, type Layer, type SymbolItem } from './document';
 import { libraryInstanceElement } from './symbolEdit';
-import { bitmapElement } from './bitmap';
+import { bitmapBreakShape, bitmapElement } from './bitmap';
 import { applyColorEffects } from './colorEffect';
 import { defaultFilter } from './filters';
 import { gridApply } from './fixedMatrix';
@@ -42,7 +42,7 @@ import {
   translateGroup,
   type FrameSelection,
 } from './group';
-import { marqueeRect, marqueeSelect, moveSelection } from './selection';
+import { lift, marqueeRect, marqueeSelect, moveSelection } from './selection';
 import type { Box, Point } from './geometry';
 import { emptyShape, fillAt, mergeShapes, ovalShape, rectangleShape, shapeBounds, transformShape, type Rect, type Shape } from './shape';
 
@@ -328,6 +328,147 @@ describe('breakApartSelection', () => {
     expect(edit.content.shape.edges).toHaveLength(4);
     expect(edit.selection!.lifted.floating.edges).toHaveLength(4);
     expect(edit.selection!.lifted.floating.edges.every((e) => e.stroke && !e.left && !e.right)).toBe(true);
+  });
+});
+
+describe('breakApartSelection de bitmap', () => {
+  const photo = (id: string, width = 40, height = 30) => ({ kind: 'bitmap', id, name: id, width, height, compression: 'lossless' }) as unknown as Parameters<typeof bitmapElement>[0];
+  const GRAY = { color: '#7b7b7b' };
+  const bitmapAt = (id: string, x: number, y: number, w = 40, h = 30) => bitmapElement(photo(id, w, h), translation(x, y));
+  const fillOf = (shape: Shape, p: Point) => fillAt(shape, p);
+
+  it('a forma funde por cima do desenho solto e só a região do bitmap fica selecionada', () => {
+    // O retângulo cinza com traço fica sob o bitmap: o bitmap corta o preenchimento e o traço; o que sobra do cinza fica solto e não selecionado.
+    const loose = rect(30, 20, 120, 80, GRAY);
+    const bmp = bitmapAt('media-1', 10, 10);
+    const edit = breakApartSelection(content(loose, [bmp]), groupsOnly(loose, [0]))!;
+    expect(edit.content.elements).toHaveLength(0);
+    const piece = bitmapBreakShape(bmp)!;
+    expect(edit.content.shape).toEqual(mergeShapes(loose, piece));
+    expect(fillOf(edit.content.shape, [30, 25])!.bitmap!.mediaId).toBe('media-1');
+    expect(fillOf(edit.content.shape, [100, 50])).toEqual(GRAY);
+    // O traço do retângulo sob o bitmap sumiu; o de fora ficou (o lado direito do retângulo).
+    const middle = (e: { seg: { a: Point; b: Point } }): Point => [(e.seg.a[0] + e.seg.b[0]) / 2, (e.seg.a[1] + e.seg.b[1]) / 2];
+    expect(edit.content.shape.edges.some((e) => e.stroke && e.seg.a[0] === 120 && e.seg.b[0] === 120)).toBe(true);
+    expect(edit.content.shape.edges.some((e) => e.stroke && middle(e)[0] > 10 && middle(e)[0] < 50 && middle(e)[1] > 10 && middle(e)[1] < 40)).toBe(false);
+    expect(edit.content.shape.edges.filter((e) => e.stroke && e.seg.a[0] === 30 && e.seg.b[0] === 30)).toHaveLength(1);
+    const sel = edit.selection!;
+    expect(sel.groups).toEqual([]);
+    expect(shapeBounds(sel.lifted.floating)).toEqual({ minX: 10, minY: 10, maxX: 50, maxY: 40 });
+    expect(sel.lifted.floating.edges.some((e) => e.stroke)).toBe(false);
+    expect(fillOf(sel.lifted.floating, [20, 20])!.bitmap!.mediaId).toBe('media-1');
+    expect(fillOf(sel.lifted.floating, [100, 50])).toBeNull();
+  });
+
+  it('o bitmap sozinho vira uma forma só de preenchimento de bitmap, selecionada inteira', () => {
+    const edit = breakApartSelection(content(emptyShape(), [bitmapAt('media-1', 100, 80, 120, 80)]), groupsOnly(emptyShape(), [0]))!;
+    expect(edit.content.elements).toEqual([]);
+    expect(edit.content.shape.edges).toHaveLength(4);
+    expect(edit.selection!.lifted.floating.edges).toHaveLength(4);
+    expect(edit.selection!.lifted.rest.edges).toHaveLength(0);
+    expect(edit.content.shape.edges.every((e) => e.stroke === null && e.left === null && e.right!.bitmap!.mediaId === 'media-1')).toBe(true);
+  });
+
+  it('com bitmap, grupo e preenchimento solto: o que estava selecionado continua selecionado e o traço solto não', () => {
+    // Retângulo solto com traço, só o preenchimento selecionado; um grupo (oval com traço) e o bitmap. O traço solto e o oval não selecionado ficam de fora.
+    const loose = rect(200, 20, 260, 80, GRAY);
+    const oval = group(ovalShape({ left: 100, top: 100, right: 160, bottom: 140 }, BLUE, BLACK));
+    const bmp = bitmapAt('media-1', 10, 10);
+    const fillsOnly = { fills: new Set(loose.edges.map((_, i) => `${i}R`)), strokes: new Set<number>() };
+    const sel: FrameSelection = { lifted: lift(loose, fillsOnly), groups: [0, 1] };
+    const c = content(loose, [bmp, oval]);
+    const edit = breakApartSelection(c, sel)!;
+    expect(edit.content.elements).toHaveLength(0);
+    const picked = edit.selection!;
+    // A região do bitmap, o preenchimento solto e o conteúdo do grupo (preenchimento e traço) estão selecionados.
+    expect(fillOf(picked.lifted.floating, [20, 20])!.bitmap).toBeDefined();
+    expect(fillOf(picked.lifted.floating, [230, 50])).toEqual(GRAY);
+    expect(fillOf(picked.lifted.floating, [130, 120])).toEqual(BLUE);
+    expect(picked.lifted.floating.edges.some((e) => e.stroke && e.stroke.color === BLACK.color && e.seg.a[0] >= 100 && e.seg.a[0] <= 160 && e.seg.a[1] >= 100)).toBe(true);
+    // O traço do retângulo solto não estava selecionado.
+    expect(picked.lifted.floating.edges.some((e) => e.stroke && e.seg.a[0] >= 200 && e.seg.a[0] <= 260 && e.seg.a[1] <= 80)).toBe(false);
+    expect(picked.lifted.rest.edges.some((e) => e.stroke && e.seg.a[0] >= 200 && e.seg.a[0] <= 260)).toBe(true);
+  });
+
+  it('dois bitmaps: o de cima na pilha corta o de baixo', () => {
+    const bottom = bitmapAt('media-1', 10, 10, 100, 60);
+    const top = bitmapAt('media-2', 60, 30, 100, 60);
+    const edit = breakApartSelection(content(emptyShape(), [bottom, top]), groupsOnly(emptyShape(), [0, 1]))!;
+    expect(edit.content.elements).toHaveLength(0);
+    expect(fillOf(edit.content.shape, [30, 20])!.bitmap!.mediaId).toBe('media-1');
+    expect(fillOf(edit.content.shape, [150, 80])!.bitmap!.mediaId).toBe('media-2');
+    // A área comum é do de cima; trocar a ordem da pilha troca o dono dela.
+    expect(fillOf(edit.content.shape, [70, 50])!.bitmap!.mediaId).toBe('media-2');
+    const swapped = breakApartSelection(content(emptyShape(), [top, bottom]), groupsOnly(emptyShape(), [0, 1]))!;
+    expect(fillOf(swapped.content.shape, [70, 50])!.bitmap!.mediaId).toBe('media-1');
+    expect(edit.selection!.groups).toEqual([]);
+    expect(fillOf(edit.selection!.lifted.floating, [70, 50])!.bitmap!.mediaId).toBe('media-2');
+  });
+
+  it('o bitmap por cima de um grupo: corta o grupo; o grupo por cima do bitmap: o grupo corta o bitmap', () => {
+    const disc = group(ovalShape({ left: 20, top: 15, right: 80, bottom: 55 }, BLUE, null));
+    const bmp = bitmapAt('media-1', 10, 10, 100, 60);
+    const bitmapOnTop = breakApartSelection(content(emptyShape(), [disc, bmp]), groupsOnly(emptyShape(), [0, 1]))!;
+    expect(fillOf(bitmapOnTop.content.shape, [50, 35])!.bitmap).toBeDefined();
+    const groupOnTop = breakApartSelection(content(emptyShape(), [bmp, disc]), groupsOnly(emptyShape(), [0, 1]))!;
+    expect(fillOf(groupOnTop.content.shape, [50, 35])).toEqual(BLUE);
+    expect(fillOf(groupOnTop.content.shape, [100, 60])!.bitmap).toBeDefined();
+  });
+
+  it('o que não estava selecionado continua elemento, na ordem; o grupo não selecionado por cima fica por cima', () => {
+    const before = bitmapAt('media-2', 200, 200);
+    const bmp = bitmapAt('media-1', 10, 10);
+    const after = group(rect(300, 0, 310, 10));
+    const edit = breakApartSelection(content(emptyShape(), [before, bmp, after]), groupsOnly(emptyShape(), [1]))!;
+    expect(edit.content.elements).toEqual([before, after]);
+    expect(edit.content.elements[0]).toBe(before);
+    expect(edit.content.elements[1]).toBe(after);
+    expect(edit.selection!.groups).toEqual([]);
+  });
+
+  it('matriz que achata: o bitmap fica como está, sem forma e sem passo; com outro bitmap junto só o outro separa', () => {
+    const flat = bitmapElement(photo('media-1'), { a: 1, b: 0, c: 0, d: 0, tx: 10, ty: 10 });
+    expect(breakApartSelection(content(emptyShape(), [flat]), groupsOnly(emptyShape(), [0]))).toBeNull();
+    const edit = breakApartSelection(content(emptyShape(), [flat, bitmapAt('media-2', 100, 100)]), groupsOnly(emptyShape(), [0, 1]))!;
+    expect(edit.content.elements).toEqual([flat]);
+    expect(edit.content.shape.edges).toHaveLength(4);
+    expect(edit.selection!.groups).toEqual([]);
+  });
+
+  it('grupo com o bitmap dentro: o 1º Break Apart devolve o bitmap com a matriz composta, selecionado; o 2º o separa', () => {
+    const inside = bitmapAt('media-1', 5, 5);
+    const outer: GroupElement = { ...group(emptyShape(), [inside]), matrix: translation(100, 80) };
+    const first = breakApartSelection(content(emptyShape(), [outer]), groupsOnly(emptyShape(), [0]))!;
+    expect(first.content.elements).toHaveLength(1);
+    expect(first.content.elements[0]!.bitmap).toBeDefined();
+    expect(first.content.elements[0]!.matrix).toEqual(translation(105, 85));
+    expect(first.selection!.groups).toEqual([0]);
+    const second = breakApartSelection(first.content, first.selection)!;
+    expect(second.content.elements).toHaveLength(0);
+    expect(shapeBounds(second.content.shape)).toEqual({ minX: 105, minY: 85, maxX: 145, maxY: 115 });
+    expect(fillOf(second.content.shape, [120, 100])!.bitmap!.matrix).toEqual(translation(105, 85));
+  });
+
+  it('não muda o conteúdo nem a seleção recebidos (o Desfazer guarda o estado de antes)', () => {
+    const loose = rect(30, 20, 120, 80, GRAY);
+    const c = content(loose, [bitmapAt('media-1', 10, 10), group(rect(200, 200, 210, 210))]);
+    const sel: FrameSelection = { lifted: marqueeSelect(loose, { left: 0, top: 0, right: 130, bottom: 90 }), groups: [0] };
+    const frozenContent = JSON.stringify(c);
+    const frozenSel = JSON.stringify(sel);
+    const keep = { shape: c.shape, elements: [...c.elements] };
+    const edit = breakApartSelection(c, sel)!;
+    expect(JSON.stringify(c)).toBe(frozenContent);
+    expect(JSON.stringify(sel)).toBe(frozenSel);
+    expect(c.shape).toBe(keep.shape);
+    expect(c.elements).toEqual(keep.elements);
+    expect(edit.content).not.toBe(c);
+  });
+
+  it('grupo e forma solta sem bitmap continuam sem seleção depois do Break Apart', () => {
+    const loose = rect(300, 100, 400, 200);
+    const sel = { ...marquee(loose, { left: 290, top: 90, right: 410, bottom: 210 }), groups: [0] };
+    const edit = breakApartSelection(content(loose, [group(rect(0, 0, 10, 10))]), sel)!;
+    expect(edit.selection).toBeNull();
   });
 });
 

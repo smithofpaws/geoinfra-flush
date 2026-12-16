@@ -1,6 +1,6 @@
 // A regra dos menus View e Control do Test Movie (testMovieControl.ts).
 import { describe, expect, it } from 'vitest';
-import { FACTORY_SHORTCUT_SET } from './shortcuts';
+import { assignKey, FACTORY_SHORTCUT_SET, testMovieKeys } from './shortcuts';
 import type { SwfDefinition, SwfFontDef, SwfMovie } from './swfMovie';
 import type { FontFaceInfo } from './text/sfnt';
 import {
@@ -10,6 +10,8 @@ import {
   observeMovie,
   movieLinkHref,
   ruffleDefaultFonts,
+  SLIDES_WINDOW_KEYS,
+  slidesWindowKey,
   testMovieCommandOf,
   testMovieDeviceFaces,
   testMovieKeyRoute,
@@ -235,5 +237,27 @@ describe('opções do player', () => {
       warnOnUnsupportedContent: false,
       showSwfDownload: false,
     });
+  });
+});
+
+describe('as teclas da janela da apresentação', () => {
+  const factory = testMovieKeys(FACTORY_SHORTCUT_SET);
+
+  it('a janela da apresentação: Close e Exit pelo conjunto de atalhos, Ctrl+F a tela cheia e o resto fica com a página', () => {
+    expect(SLIDES_WINDOW_KEYS).toEqual({ 'Ctrl+F': 'fullscreen' });
+    expect(slidesWindowKey('Ctrl+W', factory)).toBe('close');
+    expect(slidesWindowKey('Ctrl+Q', factory)).toBe('exit');
+    expect(slidesWindowKey('Ctrl+F', factory)).toBe('fullscreen');
+    // O resto é da página: as teclas dos slides, o F sozinho (tela cheia da página), as dos menus do Test Movie (a janela não tem menu) e o que não tem nome.
+    for (const name of ['Right', 'Left', 'Spacebar', 'Home', 'End', 'F', 'Enter', 'Ctrl+Enter', 'Ctrl+=', 'Ctrl+Shift+F', 'Shift+F', 'Ctrl+B', 'Page Down']) expect(slidesWindowKey(name, factory), name).toBeNull();
+    expect(slidesWindowKey(null, factory)).toBeNull();
+    // Com o Close trocado no conjunto (Edit > Keyboard Shortcuts): vale a tecla nova e a de fábrica deixa de fechar.
+    const moved = testMovieKeys(assignKey({ ...FACTORY_SHORTCUT_SET, name: 'Meu conjunto' }, 'Test Movie > File > Close', 0, 'Ctrl+Alt+X', false));
+    expect(moved.close).toContain('Ctrl+Alt+X');
+    expect(slidesWindowKey('Ctrl+Alt+X', moved)).toBe('close');
+    expect(slidesWindowKey('Ctrl+W', moved)).toBeNull();
+    // O Exit do programa também vem do conjunto; o Close vence o Ctrl+F se o conjunto o der a ele.
+    expect(slidesWindowKey('Ctrl+F', { close: ['Ctrl+F'], exit: [] })).toBe('close');
+    expect(slidesWindowKey('Ctrl+F', { close: [], exit: ['Ctrl+F'] })).toBe('exit');
   });
 });

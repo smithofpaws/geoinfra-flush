@@ -125,6 +125,9 @@ export function parseUpdateOptions(v: unknown): UpdateOptions | null {
 /** O valor guardado, com a caixa "Enable Flush specific options" marcada ou não (como autoRecoveryOf: é proteção do programa). */
 export const updateCheckOf = (p: ExtraPrefs): boolean => p.options.updates.checkAutomatically;
 
+/** Hatch (F8, Type do Color, Eyedropper, barra) só com "Enable Flush specific options" marcada; o documento que já tem hachura desenha sempre. */
+export const hatchOn = (p: ExtraPrefs): boolean => p.enabled;
+
 /** A opção efetiva do Auto-Recovery: sempre o valor guardado, com a caixa do Flush marcada ou não (é proteção, não função extra). */
 export const autoRecoveryOf = (p: ExtraPrefs): AutoRecoveryOptions => p.options.autoRecovery;
 

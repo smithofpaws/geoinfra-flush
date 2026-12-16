@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Matrix } from './affine';
-import { barBitmapFill, type BarBitmap } from './bitmapFill';
+import { barBitmapFill, bitmapSizesOf, type BarBitmap } from './bitmapFill';
 import type { FrameContent, GroupElement, MediaItem } from './document';
 import { DEFAULT_GRADIENT } from './gradient';
 import { groupsOnly } from './group';
@@ -17,13 +17,14 @@ import {
   toolbarAfterBlackWhite,
   toolbarAfterDocumentSwitch,
   toolbarAfterEyedropper,
+  toolbarAfterEyedropperShift,
   toolbarAfterSwap,
   toolbarStyle,
   type PaintChange,
   type ToolbarPaint,
 } from './repaint';
 import { lift, partsAt, selectAll } from './selection';
-import { bitmapFill, gradientFill, mergeShapes, ovalShape, rectangleShape, type Fill, type Shape, type Stroke } from './shape';
+import { bitmapFill, gradientFill, hatchFill, mergeShapes, ovalShape, rectangleShape, type Fill, type Shape, type Stroke } from './shape';
 
 const AZULEJO: BarBitmap = { mediaId: 'media-1', width: 120, height: 80 };
 const FAIXAS: BarBitmap = { mediaId: 'media-2', width: 48, height: 96 };
@@ -208,5 +209,105 @@ describe('a barra com o bitmap', () => {
     expect(toolbarAfterBitmapDelete(plain, left)).toBe(plain);
     // Só o bitmap na barra importa para o traço: ele não muda.
     expect(next.strokeColor).toBe(t.strokeColor);
+  });
+});
+
+describe('o Eyedropper com bitmap', () => {
+  const bar = (over: Partial<ToolbarPaint> = {}): ToolbarPaint => ({ ...DEFAULT_TOOLBAR, ...over });
+  const sizes = bitmapSizesOf([
+    { kind: 'bitmap', id: 'media-1', name: 'azulejo.png', width: 120, height: 80, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) } },
+    { kind: 'bitmap', id: 'media-2', name: 'faixas.png', width: 48, height: 96, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) } },
+  ]);
+  // A origem: 1,2× girado 30°, como o Break Apart o deixa.
+  const origin: Fill = bitmapFill({ mediaId: 'media-1', matrix: M(1.0392, 0.6, -0.6, 1.0392, 90, 20) });
+
+  it('toolbarAfterEyedropper num preenchimento de bitmap: a barra fica com o item e o tamanho dele, Paint Bucket, e o último bitmap da lista não muda', () => {
+    // Antes: faixas escolhida na lista, cor sólida na barra por cima dela e um gradiente e uma hachura lembrados.
+    const before = bar({ fillColor: '#3366cc', lastBitmap: 'media-2', fillGradient: DEFAULT_GRADIENT, noFill: true });
+    const after = toolbarAfterEyedropper(before, { kind: 'fill', fill: origin }, true, sizes);
+    expect(after.tool).toBe('paintBucket');
+    expect(after.toolbar.fillBitmap).toEqual(AZULEJO);
+    expect(after.toolbar.fillGradient).toBeUndefined();
+    expect(after.toolbar.fillHatch).toBeUndefined();
+    expect(after.toolbar.noFill).toBe(false);
+    // A lista do Color continua marcando o último bitmap escolhido nela; a cor sólida de antes fica.
+    expect(after.toolbar.lastBitmap).toBe('media-2');
+    expect(after.toolbar.fillColor).toBe('#3366cc');
+    // O balde pinta a base do bitmap (a matriz da origem vai para o Lock Fill), não a da origem.
+    expect(toolbarStyle(after.toolbar, 'paintBucket').fill).toEqual(barBitmapFill(AZULEJO));
+    // O traço não muda; a barra de antes não é mutada.
+    expect(after.toolbar.strokeColor).toBe(before.strokeColor);
+    expect(before.fillGradient).toBeDefined();
+    // Sem nada lembrado, continua sem lembrar.
+    expect('lastBitmap' in toolbarAfterEyedropper(bar(), { kind: 'fill', fill: origin }, true, sizes).toolbar).toBe(false);
+    // Recortado: a barra não guarda o recorte, vai repetido.
+    const clipped: Fill = { ...origin, bitmap: { ...origin.bitmap!, clipped: true } };
+    expect(toolbarAfterEyedropper(bar(), { kind: 'fill', fill: clipped }, true, sizes).toolbar.fillBitmap).toEqual(AZULEJO);
+    // Depois de um bitmap na barra, outro bitmap pego troca só o item da barra.
+    const withFaixas = toolbarAfter(bar(), change(FAIXAS));
+    const other = toolbarAfterEyedropper(withFaixas, { kind: 'fill', fill: origin }, true, sizes);
+    expect(other.toolbar.fillBitmap).toEqual(AZULEJO);
+    expect(other.toolbar.lastBitmap).toBe('media-2');
+  });
+
+  it('toolbarAfterEyedropper num bitmap de item que não existe: sólido #ff0000', () => {
+    const after = toolbarAfterEyedropper(bar({ fillColor: '#3366cc' }), { kind: 'fill', fill: origin }, true, bitmapSizesOf([]));
+    expect(after.tool).toBe('paintBucket');
+    expect(after.toolbar.fillBitmap).toBeUndefined();
+    expect(after.toolbar.fillColor).toBe('#ff0000');
+    expect(after.toolbar.noFill).toBe(false);
+    // O padrão (testes antigos, sem a lista) também não acha o item.
+    expect(toolbarAfterEyedropper(bar(), { kind: 'fill', fill: origin }).toolbar.fillColor).toBe('#ff0000');
+  });
+
+  it('toolbarAfterEyedropper num pixel: cor sólida com o alfa e Paint Bucket', () => {
+    const t = toolbarAfter(bar({ strokeColor: '#112233' }), change(AZULEJO));
+    const after = toolbarAfterEyedropper(t, { kind: 'pixel', color: '#3c3c5f84' }, true, sizes);
+    expect(after.tool).toBe('paintBucket');
+    expect(after.toolbar.fillColor).toBe('#3c3c5f84');
+    expect(after.toolbar.fillBitmap).toBeUndefined();
+    expect(after.toolbar.noFill).toBe(false);
+    // O traço e o último bitmap da lista ficam.
+    expect(after.toolbar.strokeColor).toBe('#112233');
+    expect(after.toolbar.lastBitmap).toBe('media-1');
+    expect(toolbarStyle(after.toolbar, 'paintBucket').fill).toEqual({ color: '#3c3c5f84' });
+    // O transparente guardado.
+    expect(toolbarAfterEyedropper(bar(), { kind: 'pixel', color: '#01010100' }, true, sizes).toolbar.fillColor).toBe('#01010100');
+  });
+
+  it('toolbarAfterEyedropperShift: a cor nas duas caixas e a ferramenta fica; no preenchimento de bitmap, #ff0000', () => {
+    const before = bar({ fillColor: '#808000', strokeColor: '#000000', noStroke: true, noFill: true, stroke: { ...DEFAULT_TOOLBAR.stroke, thickness: 8 } });
+    const solid = toolbarAfterEyedropperShift(before, { kind: 'fill', fill: { color: '#3366cc' } });
+    expect([solid.fillColor, solid.strokeColor]).toEqual(['#3366cc', '#3366cc']);
+    // Sem No color nas duas caixas; a espessura e o estilo do traço não mudam.
+    expect([solid.noFill, solid.noStroke]).toEqual([false, false]);
+    expect(solid.stroke).toBe(before.stroke);
+    // O pixel de um bitmap não separado: a cor dele.
+    const pixel = toolbarAfterEyedropperShift(before, { kind: 'pixel', color: '#ff00ff' });
+    expect([pixel.fillColor, pixel.strokeColor]).toEqual(['#ff00ff', '#ff00ff']);
+    // O preenchimento de bitmap: a cor lembrada no registro, onde quer que seja o clique; o bitmap sai das duas caixas, e o último da lista fica.
+    const withBitmap = toolbarAfter(before, change(FAIXAS));
+    const shifted = toolbarAfterEyedropperShift(withBitmap, { kind: 'fill', fill: origin });
+    expect([shifted.fillColor, shifted.strokeColor]).toEqual(['#ff0000', '#ff0000']);
+    expect(shifted.fillBitmap).toBeUndefined();
+    expect(shifted.lastBitmap).toBe('media-2');
+    // Gradiente: a cor sólida lembrada, senão a do 1º ponteiro; sai das duas caixas.
+    const grad = { ...before, fillGradient: DEFAULT_GRADIENT, strokeGradient: DEFAULT_GRADIENT };
+    const remembered = toolbarAfterEyedropperShift(grad, { kind: 'fill', fill: gradientFill(DEFAULT_GRADIENT, '#336699') });
+    expect([remembered.fillColor, remembered.strokeColor]).toEqual(['#336699', '#336699']);
+    expect(remembered.fillGradient).toBeUndefined();
+    expect(remembered.strokeGradient).toBeUndefined();
+    const first = toolbarAfterEyedropperShift(before, { kind: 'fill', fill: gradientFill(DEFAULT_GRADIENT) });
+    expect(first.fillColor).toBe(DEFAULT_GRADIENT.stops[0]!.color);
+    // Traço: a pintura dele nas duas caixas.
+    const stroke = toolbarAfterEyedropperShift(before, { kind: 'stroke', stroke: { color: '#aa5500', thickness: 3 } });
+    expect([stroke.fillColor, stroke.strokeColor]).toEqual(['#aa5500', '#aa5500']);
+    expect(stroke.stroke).toBe(before.stroke);
+    // Hachura: as linhas da pronta; a de símbolo, o vermelho lembrado como o bitmap.
+    const preset = toolbarAfterEyedropperShift(before, { kind: 'fill', fill: hatchFill({ source: { preset: 'diagonal' }, matrix: M(1, 0, 0, 1, 0, 0), color: '#00aa00' }) });
+    expect(preset.fillColor).toBe('#00aa00');
+    const symbol = toolbarAfterEyedropperShift(before, { kind: 'fill', fill: hatchFill({ source: { symbolId: 'sym-1' }, matrix: M(1, 0, 0, 1, 0, 0) }) });
+    expect(symbol.fillColor).toBe('#ff0000');
+    expect(symbol.fillHatch).toBeUndefined();
   });
 });

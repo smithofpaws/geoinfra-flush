@@ -7,20 +7,24 @@ import type { FrameContent, FrameElement } from './document';
 import { isDrawingObject, type PaintColors, type StrokeSummary } from './drawingObject';
 import { isEmptyGroup } from './editInPlace';
 import { groupsOnly, hasShapeParts, type FrameEdit, type FrameSelection } from './group';
+import { IDENTITY } from './affine';
 import { canonicalColor } from './color';
 import { tidyRuns } from './text/edit';
 import { ROUGH_DEFAULTS, type HatchedParams, type RaggedParams, type StippleParams } from './roughParams';
 import { gradientLook, withMatrix, type Gradient } from './gradient';
 import { fittedSideBitmapFills, fittedSideFills, wholeShapeStrokeGradient } from './gradientPlace';
-import { barBitmapFill, type BarBitmap } from './bitmapFill';
-import type { MediaItem } from './document';
+import { barBitmapFill, MISSING_BITMAP_FILL_COLOR, NO_BITMAPS, type BarBitmap, type BitmapSizes } from './bitmapFill';
+import type { MediaItem, SymbolItem } from './document';
 import type { PickedStyle } from './paint';
 import { commitSelection, reliftParts, toggleParts, type LiftedSelection, type SelectionParts } from './selection';
 import {
   HAIRLINE_THICKNESS,
   cleanupShape,
   gradientFill,
+  hatchFill,
   sameFill,
+  sameHatchFill,
+  sameHatchSource,
   sameStroke,
   strokeCap,
   strokeJoin,
@@ -32,6 +36,7 @@ import {
   type CapType,
   type Edge,
   type Fill,
+  type HatchSource,
   type JoinType,
   type Shape,
   type Stroke,
@@ -103,6 +108,8 @@ export type PaintChange =
   | { kind: 'fillGradient'; gradient: Gradient; fit: GradientFit; gesture: GradientGesture; solid?: string }
   /** O Color em Type Bitmap (a lista ou o Type): o bitmap 1:1 centrado na caixa de cada região. */
   | { kind: 'fillBitmap'; bitmap: BarBitmap }
+  /** O Color em Type Hatch (a lista ou o Type) ou a cor das linhas de uma pronta: a hachura, com a cor só da pronta. A região que já tem a mesma fonte mantém a matriz; as outras recebem a identidade. */
+  | { kind: 'fillHatch'; source: HatchSource; color?: string }
   | { kind: 'strokeGradient'; gradient: Gradient; fit: GradientFit; gesture: GradientGesture };
 
 /** "Sem cor": a mudança que apaga e solta a seleção (no original nada fica selecionado depois dela). */
@@ -117,7 +124,7 @@ interface Reach {
 const EVERYTHING: Reach = { left: true, right: true, stroke: true };
 
 // A cor sólida nova tira o gradiente: só é "igual" quem não tem gradiente e já tem a cor.
-const recolor = (f: Fill | null, color: string): Fill | null => (f && (f.gradient || f.bitmap || f.color !== color) ? { color } : f);
+const recolor = (f: Fill | null, color: string): Fill | null => (f && (f.gradient || f.bitmap || f.hatch || f.color !== color) ? { color } : f);
 
 /** O traço com só o atributo da mudança trocado; o mesmo objeto quando o valor efetivo já é o pedido. */
 function restyle(t: Stroke, c: PaintChange): Stroke | null {
@@ -158,6 +165,16 @@ interface Fit {
   stroke?: Gradient;
   /** Os traços já trocados, um por traço de origem: as arestas de um mesmo traço continuam compartilhando o objeto. */
   inked: Map<Stroke, Stroke>;
+  /** As hachuras já postas, um Fill por Fill de origem (as regiões que dividiam o objeto continuam dividindo). */
+  hatched?: Map<Fill, Fill>;
+}
+
+/** O preenchimento com a hachura da mudança: a mesma fonte mantém a matriz (só a cor muda), outra fonte recebe a identidade; o mesmo Fill se nada muda. */
+function hatchedFill(old: Fill, c: Extract<PaintChange, { kind: 'fillHatch' }>): Fill {
+  const color = 'preset' in c.source && c.color !== undefined ? c.color : undefined;
+  const matrix = old.hatch && sameHatchSource(old.hatch.source, c.source) ? old.hatch.matrix : IDENTITY;
+  const next = { source: c.source, matrix, ...(color !== undefined ? { color } : {}) };
+  return sameHatchFill(next, old.hatch) ? old : hatchFill(next);
 }
 
 /** O traço com a tinta em gradiente do Fit: com 'keep' quem já tem gradiente mantém a matriz dele. */
@@ -181,6 +198,15 @@ function paintEdge(e: Edge, c: PaintChange, reach: Reach, index: number, fit: Fi
     };
     if (reach.left) left = pick(left, `${index}L`);
     if (reach.right) right = pick(right, `${index}R`);
+  } else if (c.kind === 'fillHatch') {
+    const pick = (old: Fill | null): Fill | null => {
+      if (!old) return old;
+      let next = fit.hatched!.get(old);
+      if (!next) fit.hatched!.set(old, (next = hatchedFill(old, c)));
+      return next;
+    };
+    if (reach.left) left = pick(left);
+    if (reach.right) right = pick(right);
   } else if (c.kind === 'strokeGradient') {
     if (reach.stroke && stroke) stroke = inkedStroke(stroke, c, fit);
   } else if (c.kind === 'fillColor') {
@@ -223,6 +249,7 @@ function fitFor(shape: Shape, change: PaintChange, sides: ReadonlySet<string> | 
   if (change.kind === 'fillGradient') return { fills: fittedSideFills(shape, sides, change.gradient, change.fit === 'keep', change.solid), inked: new Map() };
   if (change.kind === 'fillBitmap') return { fills: fittedSideBitmapFills(shape, sides, change.bitmap), inked: new Map() };
   if (change.kind === 'strokeGradient') return { stroke: wholeShapeStrokeGradient(whole, change.gradient), inked: new Map() };
+  if (change.kind === 'fillHatch') return { hatched: new Map(), inked: new Map() };
   return { inked: new Map() };
 }
 
@@ -254,7 +281,7 @@ export function repaintLifted(s: LiftedSelection, change: PaintChange): LiftedSe
     }));
     keep = next.size ? next : undefined;
   }
-  if (change.kind === 'fillColor' || change.kind === 'fillGradient' || change.kind === 'fillBitmap') {
+  if (change.kind === 'fillColor' || change.kind === 'fillGradient' || change.kind === 'fillBitmap' || change.kind === 'fillHatch') {
     const next = new Set(s.keep);
     s.original.edges.forEach((e, i) => {
       const painted = original.edges[i]!;
@@ -341,6 +368,10 @@ export interface ToolbarPaint {
   fillBitmap?: BarBitmap;
   /** O último bitmap escolhido (o Type Bitmap volta a ele, também depois de Solid ou de um gradiente). Ausente = o primeiro da lista. */
   lastBitmap?: string;
+  /** O preenchimento da barra é esta hachura (com a identidade; a cor das linhas da pronta é `fillColor`). Nunca junto de `fillGradient` nem de `fillBitmap`. */
+  fillHatch?: HatchSource;
+  /** A última hachura escolhida (o Type Hatch volta a ela). Ausente = DEFAULT_HATCH. */
+  lastHatch?: HatchSource;
 }
 /** Barra de um documento novo: preenchimento #7b7b7b, traço #000000 e DEFAULT_STROKE_SETTINGS. */
 export const DEFAULT_TOOLBAR: ToolbarPaint = { fillColor: '#7b7b7b', noFill: false, strokeColor: '#000000', noStroke: false, stroke: DEFAULT_STROKE_SETTINGS };
@@ -361,17 +392,21 @@ export function withBarSolid(change: PaintChange, t: ToolbarPaint): PaintChange 
 export function toolbarAfter(t: ToolbarPaint, change: PaintChange): ToolbarPaint {
   switch (change.kind) {
     case 'fillGradient': {
-      const { fillBitmap: _b, ...rest } = t;
+      const { fillBitmap: _b, fillHatch: _h, ...rest } = t;
       return { ...rest, fillGradient: gradientLook(change.gradient), lastGradient: gradientLook(change.gradient), noFill: false };
     }
     case 'fillBitmap': {
-      const { fillGradient: _g, ...rest } = t;
+      const { fillGradient: _g, fillHatch: _h, ...rest } = t;
       return { ...rest, fillBitmap: change.bitmap, lastBitmap: change.bitmap.mediaId, noFill: false };
+    }
+    case 'fillHatch': {
+      const { fillGradient: _g, fillBitmap: _b, ...rest } = t;
+      return { ...rest, fillHatch: change.source, lastHatch: change.source, fillColor: change.color ?? t.fillColor, noFill: false };
     }
     case 'strokeGradient':
       return { ...t, strokeGradient: gradientLook(change.gradient), lastGradient: gradientLook(change.gradient), noStroke: false };
     case 'fillColor': {
-      const { fillGradient: _g, fillBitmap: _b, ...rest } = t;
+      const { fillGradient: _g, fillBitmap: _b, fillHatch: _h, ...rest } = t;
       return { ...rest, fillColor: change.color, noFill: false };
     }
     case 'noFill':
@@ -514,11 +549,14 @@ export function toolbarStrokeSummary(t: ToolbarPaint): StrokeSummary {
  * traço leva os quatro ajustes.
  */
 export function toolbarStyle(t: ToolbarPaint, tool: ToolId): { fill: Fill | null; stroke: Stroke | null } {
-  const fill = t.noFill && !FILL_ONLY_TOOLS.has(tool) ? null : t.fillBitmap ? barBitmapFill(t.fillBitmap) : t.fillGradient ? gradientFill(t.fillGradient, t.fillColor) : { color: t.fillColor };
+  const fill = t.noFill && !FILL_ONLY_TOOLS.has(tool) ? null : t.fillBitmap ? barBitmapFill(t.fillBitmap) : t.fillHatch ? barHatchFill(t.fillHatch, t.fillColor) : t.fillGradient ? gradientFill(t.fillGradient, t.fillColor) : { color: t.fillColor };
   const base: Stroke = toolbarStroke(t);
   const stroke = t.noStroke && !STROKE_ONLY_TOOLS.has(tool) ? null : t.strokeGradient ? withStrokePaint(base, gradientFill(t.strokeGradient)) : base;
   return { fill, stroke };
 }
+
+/** O preenchimento da barra com a hachura escolhida: a identidade (o desenho fica preso à origem); a pronta leva a cor das linhas, a de símbolo não tem cor. */
+const barHatchFill = (source: HatchSource, color: string): Fill => hatchFill({ source, matrix: IDENTITY, ...('preset' in source ? { color } : {}) });
 
 /** Limites da espessura do traço no Properties (campo e slider): 0,1 a 200 px. Única fonte; o SidePanels importa daqui. */
 export const STROKE_THICKNESS_LIMITS = { min: 0.1, max: 200 } as const;
@@ -580,8 +618,18 @@ export function swatchesChange(target: PaintTarget, shown: string | null, swatch
   return shown === null ? null : colorChangeFor(target, canonicalColor(swatch) ?? swatch);
 }
 
-/** Eyedropper: o estilo pego vai para a barra, com o alfa (a cor inteira), e a ferramenta seguinte é o Ink Bottle ou o Paint Bucket. */
-export function toolbarAfterEyedropper(t: ToolbarPaint, picked: PickedStyle): { toolbar: ToolbarPaint; tool: 'inkBottle' | 'paintBucket' } {
+/**
+ * Eyedropper: o estilo pego vai para a barra, com o alfa (a cor inteira), e a ferramenta seguinte é o Ink Bottle ou o Paint Bucket. Preenchimento de bitmap:
+ * a barra fica com { mediaId, width, height } do item (`bitmaps`), repetido, sem gradiente nem hachura e com o preenchimento ligado; o último bitmap escolhido na
+ * lista (`lastBitmap`) e a cor sólida da barra não mudam (a matriz da origem vai para o Lock Fill). Item que não existe: sólido MISSING_BITMAP_FILL_COLOR, como
+ * o original o deixa. Pixel de um bitmap não separado: a cor sólida dele, com o alfa. O padrão de `bitmaps` não acha item nenhum: quem pode pegar bitmap passa o dele.
+ */
+export function toolbarAfterEyedropper(
+  t: ToolbarPaint,
+  picked: PickedStyle,
+  hatchOn = true,
+  bitmaps: BitmapSizes = NO_BITMAPS,
+): { toolbar: ToolbarPaint; tool: 'inkBottle' | 'paintBucket' } {
   if (picked.kind === 'stroke') {
     const { color, thickness, cap = 'round', join = 'round', miterLimit = 3, gradient, pattern } = picked.stroke;
     const item = strokeStyleItem(picked.stroke);
@@ -604,12 +652,42 @@ export function toolbarAfterEyedropper(t: ToolbarPaint, picked: PickedStyle): { 
     };
     return { toolbar: { ...painted, stroke }, tool: 'inkBottle' };
   }
+  if (picked.kind === 'pixel') return { toolbar: toolbarAfter(t, { kind: 'fillColor', color: picked.color }), tool: 'paintBucket' };
+  const bitmap = picked.fill.bitmap;
+  if (bitmap) {
+    const size = bitmaps(bitmap.mediaId);
+    if (!size) return { toolbar: toolbarAfter(t, { kind: 'fillColor', color: MISSING_BITMAP_FILL_COLOR }), tool: 'paintBucket' };
+    const { fillGradient: _g, fillHatch: _h, ...rest } = t;
+    return { toolbar: { ...rest, fillBitmap: { mediaId: bitmap.mediaId, width: size.width, height: size.height }, noFill: false }, tool: 'paintBucket' };
+  }
   // (decisão 10): a barra do preenchimento fica com a aparência (identidade); a matriz da origem vai para o Lock Fill (lockFillAfterEyedropper).
   if (picked.fill.gradient) {
-    const { fillBitmap: _b, ...rest } = t;
+    const { fillBitmap: _b, fillHatch: _h, ...rest } = t;
     return { toolbar: { ...rest, fillGradient: gradientLook(picked.fill.gradient), lastGradient: gradientLook(picked.fill.gradient), noFill: false }, tool: 'paintBucket' };
   }
-  return { toolbar: toolbarAfter(t, { kind: 'fillColor', color: picked.fill.color }), tool: 'paintBucket' };
+  const hatch = picked.fill.hatch;
+  // A hachura pega com as opções do Flush marcadas: a barra a recebe (a pronta com a cor das linhas). Desmarcadas, a cor é a das linhas da pronta ou a amostra.
+  if (hatch && hatchOn) return { toolbar: toolbarAfter(t, { kind: 'fillHatch', source: hatch.source, ...(hatch.color !== undefined ? { color: hatch.color } : {}) }), tool: 'paintBucket' };
+  return { toolbar: toolbarAfter(t, { kind: 'fillColor', color: hatch?.color ?? picked.fill.color }), tool: 'paintBucket' };
+}
+
+/** A cor sólida de uma pintura pega com o Shift: a da cor sólida; do gradiente, a lembrada (`solid`) ou a do 1º ponteiro; do bitmap, a lembrada no registro dele; da hachura, a das linhas da pronta (a de símbolo, a do bitmap). */
+function solidOfPaint(fill: Fill): string {
+  if (fill.bitmap) return MISSING_BITMAP_FILL_COLOR;
+  if (fill.gradient) return fill.solid ?? fill.color;
+  if (fill.hatch) return fill.hatch.color ?? ('symbolId' in fill.hatch.source ? MISSING_BITMAP_FILL_COLOR : fill.color);
+  return fill.color;
+}
+
+/**
+ * Eyedropper com o Shift: a ferramenta fica (quem chama não troca) e a mesma cor sólida vai para o traço e o preenchimento, sem gradiente, bitmap, hachura nem
+ * "No color" nas duas caixas; a espessura e o estilo do traço não mudam. A cor: pixel → a dele; sólida → a dela; bitmap → MISSING_BITMAP_FILL_COLOR (a lembrada no
+ * registro do preenchimento, a mesma de quando o item some); gradiente → a sólida lembrada, senão a do 1º ponteiro; hachura → a das linhas da pronta, a de símbolo
+ * MISSING_BITMAP_FILL_COLOR; traço → a cor dele.
+ */
+export function toolbarAfterEyedropperShift(t: ToolbarPaint, picked: PickedStyle): ToolbarPaint {
+  const color = picked.kind === 'pixel' ? picked.color : picked.kind === 'stroke' ? picked.stroke.color : solidOfPaint(picked.fill);
+  return toolbarAfter(toolbarAfter(t, { kind: 'fillColor', color }), { kind: 'strokeColor', color });
 }
 
 // ---------- Trocar as cores, preto e branco, documento novo e bitmap apagado ----------
@@ -620,13 +698,13 @@ export function toolbarAfterEyedropper(t: ToolbarPaint, picked: PickedStyle): { 
  * bitmap escolhido continua lembrado.
  */
 export function toolbarAfterSwap(t: ToolbarPaint): ToolbarPaint {
-  const { fillGradient, strokeGradient, fillBitmap: _b, ...rest } = t;
+  const { fillGradient, strokeGradient, fillBitmap: _b, fillHatch: _h, ...rest } = t;
   return { ...rest, strokeColor: t.fillColor, fillColor: t.strokeColor, noStroke: t.noFill, noFill: t.noStroke, ...(fillGradient ? { strokeGradient: fillGradient } : {}), ...(strokeGradient ? { fillGradient: strokeGradient } : {}) };
 }
 
-/** Black and white: traço preto e preenchimento branco, opacos, sem gradiente nem bitmap. */
+/** Black and white: traço preto e preenchimento branco, opacos, sem gradiente, bitmap nem hachura. */
 export function toolbarAfterBlackWhite(t: ToolbarPaint): ToolbarPaint {
-  const { fillGradient: _f, strokeGradient: _s, fillBitmap: _b, ...rest } = t;
+  const { fillGradient: _f, strokeGradient: _s, fillBitmap: _b, fillHatch: _h, ...rest } = t;
   return { ...rest, strokeColor: '#000000', fillColor: '#ffffff', noStroke: false, noFill: false }; // doc-color: Black and white: o preto e o branco de fábrica
 }
 
@@ -638,9 +716,39 @@ const BAR_AFTER_BITMAP = '#000000'; // doc-color: o preto de fábrica da barra
  * #000000 e o último bitmap é esquecido. O mesmo objeto quando nada disso estava na barra.
  */
 export function toolbarAfterDocumentSwitch(t: ToolbarPaint): ToolbarPaint {
-  if (!t.fillBitmap && t.lastBitmap === undefined) return t;
-  const { fillBitmap, lastBitmap: _l, ...rest } = t;
-  return fillBitmap ? { ...rest, fillColor: BAR_AFTER_BITMAP } : rest;
+  // A hachura de símbolo é de um documento (o id); a pronta serve em qualquer um.
+  const symbolHatch = t.fillHatch !== undefined && 'symbolId' in t.fillHatch;
+  const symbolLast = t.lastHatch !== undefined && 'symbolId' in t.lastHatch;
+  if (!t.fillBitmap && t.lastBitmap === undefined && !symbolHatch && !symbolLast) return t;
+  const { fillBitmap, lastBitmap: _l, fillHatch, lastHatch, ...rest } = t;
+  return {
+    ...rest,
+    ...(fillBitmap ? { fillColor: BAR_AFTER_BITMAP } : {}),
+    ...(fillHatch && !symbolHatch ? { fillHatch } : {}),
+    ...(lastHatch && !symbolLast ? { lastHatch } : {}),
+  };
+}
+
+/** Um símbolo de hachura que a Library não oferece mais: apagado ou que deixou de ser Hatch. */
+const hatchSymbolGone = (s: HatchSource | undefined, library: readonly SymbolItem[]): boolean => s !== undefined && 'symbolId' in s && !library.some((i) => i.id === s.symbolId && i.hatch);
+
+/**
+ * A Library perdeu um símbolo Hatch (`library` é o que ficou): a barra com a hachura dele volta a sólido (a cor da barra fica) e a última hachura que
+ * a Library não oferece mais é esquecida. O mesmo objeto quando nada muda.
+ */
+export function toolbarAfterHatchDelete(t: ToolbarPaint, library: readonly SymbolItem[]): ToolbarPaint {
+  const barGone = hatchSymbolGone(t.fillHatch, library);
+  const lastGone = hatchSymbolGone(t.lastHatch, library);
+  if (!barGone && !lastGone) return t;
+  const { fillHatch, lastHatch, ...rest } = t;
+  return { ...rest, ...(fillHatch && !barGone ? { fillHatch } : {}), ...(lastHatch && !lastGone ? { lastHatch } : {}) };
+}
+
+/** As opções do Flush desmarcadas: a hachura sai da barra (a cor fica) e a última continua lembrada. O mesmo objeto sem hachura. */
+export function toolbarWithoutHatch(t: ToolbarPaint): ToolbarPaint {
+  if (t.fillHatch === undefined) return t;
+  const { fillHatch: _h, ...rest } = t;
+  return rest;
 }
 
 /**

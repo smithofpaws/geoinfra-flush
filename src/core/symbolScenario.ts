@@ -109,14 +109,16 @@ export interface SceneIO {
    * de antes, e os .nfl que elas geram, continuam iguais); a barra de fábrica é DEFAULT_TOOLBAR.fillColor.
    */
   readonly barFill?: string;
-  /** O item da Library de ['import', caminho, x, y]; sem ele, o passo é ignorado. */
+  /** O item da Library de ['import', caminho, x, y] e de ['importLib', caminho]; sem ele, os passos são ignorados. */
   readonly bitmap?: (path: string) => BitmapItem;
 }
 
 /**
  * `start`: o documento de onde a montagem parte (o swfScenario monta a timeline de um símbolo nele); sem ele, um documento novo.
  * ['outline', i] põe a camada i em contorno (0 = a de cima, como no original); ['import', caminho, x, y] põe o bitmap de `io.bitmap` no topo da
- * camada atual com o centro em (x, y); os gradientes nascem com a cor sólida da barra (`solid`, o que o Info mostra sobre eles).
+ * camada atual com o centro em (x, y); ['importLib', caminho, manter?] só o põe na raiz da Library (id nextMediaId, nada no palco; o `manter` do original, que
+ * não mexe na compressão, não muda nada aqui) e, como ['import'], é ignorado sem `io.bitmap`; ['libExpand', pasta] e ['docsize', l, a] só mudam a tela e são ignorados;
+ * os gradientes nascem com a cor sólida da barra (`solid`, o que o Info mostra sobre eles).
  */
 export function buildSymbolScene(steps: readonly unknown[], start?: Doc, io: SceneIO = {}): SymbolScene {
   let doc = start ?? createDocument();
@@ -205,6 +207,9 @@ export function buildSymbolScene(steps: readonly unknown[], start?: Doc, io: Sce
       const [tx, ty] = quantize([(s[2] as number) - item.width / 2, (s[3] as number) - item.height / 2]);
       const c = content();
       doc = setFrameContent({ ...doc, media: [...mediaOf(doc), item] }, layers.current, frame, { shape: c.shape, elements: [...c.elements, bitmapElement(item, translation(tx, ty))] });
+    } else if (kind === 'importLib') {
+      if (!io.bitmap) continue;
+      doc = { ...doc, media: [...mediaOf(doc), { ...io.bitmap(s[1] as string), id: nextMediaId(doc) }] };
     } else if (kind === 'lock') {
       const t = doc.timelines[0]!;
       doc = { ...doc, timelines: [{ ...t, layers: t.layers.map((l, i) => (i === s[1] ? { ...l, locked: true } : l)) }] };

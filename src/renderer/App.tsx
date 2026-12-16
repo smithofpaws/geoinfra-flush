@@ -25,8 +25,10 @@ import { DEFAULT_OVAL_OPTIONS } from '../core/ovalOptions';
 import { DEFAULT_RECTANGLE_OPTIONS } from '../core/rectangleOptions';
 import { DEFAULT_BRUSH_OPTIONS, brushStroke } from '../core/brush';
 import { gradientToolKeepsSelection } from '../core/gradientTransform';
+import { hatchBoxesOf } from '../core/hatch';
 import { bitmapSizesOf } from '../core/bitmapFill';
 import { BitmapLookupContext, bitmapLookupOf } from './bitmapLookup';
+import { HatchLibraryContext, NO_LIBRARY } from './hatchLibraryContext';
 import { FACTORY_LOCK_FILL, lockFillAfterBarGradient, lockFillAfterEyedropper, lockFillAfterPaint, lockedMatrix, toggleLockFill } from '../core/lockFill';
 import { DEFAULT_ERASER_OPTIONS, eraseAllOnLayers, type EraserOptions } from '../core/eraser';
 import { DEFAULT_PENCIL_OPTIONS } from '../core/pencil';
@@ -162,7 +164,7 @@ import {
 } from '../core/symbolEdit';
 import { TRANSFORM_COMMANDS, type TransformCommand } from '../core/freeTransform';
 import { REMOVE_TRANSFORM_LABEL, alignDistortedFrameSelection, redoneSelection, removeTransformEnabled, removeTransformOnFrame, resizeSelectionTo, transformCommandOnFrame, transformMenuState, type SizeAxis } from '../core/groupTransform';
-import { bitmapTypeStep, colorBitmapList, colorPanelPaint, gradientSwatchChange, importedBitmapChange, bitmapCellChange, type BitmapChoice } from '../core/colorPanel';
+import { bitmapTypeStep, colorBitmapList, colorHatchList, colorPanelPaint, gradientSwatchChange, hatchCellChange, hatchColorChange, hatchTypeStep, importedBitmapChange, bitmapCellChange, markedBitmapCell, mixerColorOf, type BitmapChoice, type HatchChoice } from '../core/colorPanel';
 import { FACTORY_SWATCHES, keepSwatches, setSwatches, swatchesOf, type SwatchList } from '../core/swatches';
 import { readClr } from '../core/swatchFiles';
 import type { Gradient } from '../core/gradient';
@@ -170,7 +172,7 @@ import { SwatchesContext } from './swatchesContext';
 import { useSwatchesActions } from './swatchesActions';
 import { spectrumRecordsUnchanged } from '../core/colorSpectrum';
 import { strokePaintOf } from '../core/shape';
-import { DEFAULT_TOOLBAR, miterFieldStep, toolbarAfter, toolbarAfterBitmapDelete, toolbarAfterBlackWhite, toolbarAfterDocumentSwitch, toolbarAfterEyedropper, toolbarAfterSwap, toolbarStroke, toolbarWithHinting, swatchesChange, toolbarStyle, withBarSolid, type MiterFieldGesture, type PaintChange, type ToolbarPaint } from '../core/repaint';
+import { DEFAULT_TOOLBAR, miterFieldStep, toolbarAfter, toolbarAfterBitmapDelete, toolbarAfterBlackWhite, toolbarAfterDocumentSwitch, toolbarAfterEyedropper, toolbarAfterEyedropperShift, toolbarAfterHatchDelete, toolbarAfterSwap, toolbarStroke, toolbarWithHinting, toolbarWithoutHatch, swatchesChange, toolbarStyle, withBarSolid, type MiterFieldGesture, type PaintChange, type ToolbarPaint } from '../core/repaint';
 import { isolatedOrigin } from '../core/infoPanel';
 import { openStrokeDialog, type StrokeDialogOpen } from '../core/strokeStyle';
 import { type PlacedSelection, clickTolerancePx, isMultiFrame, isMultiLayer, mainKeyFrame, partOn, withLayerPart } from '../core/selection';
@@ -289,6 +291,7 @@ import { useSymbolEditing } from './symbolEditActions';
 import { useStageMenu } from './stageMenuActions';
 import { stageBreakApartAction, type StageMenuItem } from '../core/stageContextMenu';
 import { useFileActions, type DocumentTarget } from './fileActions';
+import { useCliRun } from './cliRun';
 import { useDocumentViews } from './documentTabsActions';
 import { savedDocumentOf, stageOnLeave, stageOnReturn, windowMenuItems, type DocumentEditorState, type SwitchVia } from '../core/openDocuments';
 import { adoptViewContext, documentTabs, duplicateViewEditor, lastUsedView, viewContextOf, viewsOfDocument, type ViewContext } from '../core/documentViews';
@@ -324,8 +327,8 @@ import { useDocumentProperties } from './documentPropertiesActions';
 import { stageAreaBox, usePreferences } from './preferencesActions';
 import { FACTORY_PREFERENCES, interfaceScaleChange, strokeHintingAfterPrefs, themePrefOf, themeSwitcherOf, type Preferences } from '../core/preferences';
 import { UiThemeContext, useUiTheme } from './themeActions';
-import { FACTORY_NEW_DOCUMENT_MEMORY, parseNewDocumentMemory, serializeNewDocumentMemory, type NewDocumentMemory } from '../core/newDocument';
-import { autoRecoveryOf, extraOption } from '../core/extraOptions';
+import { FACTORY_NEW_DOCUMENT_MEMORY, parseNewDocumentMemory, serializeNewDocumentMemory, type NewDocumentMemory, type NewDocumentOpening } from '../core/newDocument';
+import { autoRecoveryOf, extraOption, hatchOn } from '../core/extraOptions';
 import { recoveryDialogStep, recoveryRows, type RecoveryAnswer, type RecoveryDialogState, type RecoveryStep } from '../core/autoRecovery';
 import { useAutoRecovery } from './autoRecoveryActions';
 import { RecoveryDialog } from './components/RecoveryDialog';
@@ -420,20 +423,25 @@ import type { SpellSelection } from '../core/spell/places';
 import type { SpellChange, SpellStop } from '../core/spell/session';
 import { FindReplacePanel } from './components/FindReplacePanel';
 import { ScreenOutline } from './components/ScreenOutline';
+import { canInsertScreen, deleteScreen, INSERT_SCREEN_COMMANDS, insertScreen, moveScreen, renameScreen, revealScreen, screenDropAt, screenNameMessage, type ScreenDrop, type ScreenDropPointer, type ScreenEdit, type ScreenInsertMode } from '../core/screenEdit';
 import { drawScreenThumbnail } from './screenThumbnail';
 import {
   currentScreen,
   initialScreenSession,
   planScreenHistoryStep,
+  SCREEN_MENU_ROUTES,
   screenById,
+  screenContextMenu,
   screenMatrix,
   screenOutlineKey,
+  TEST_FROM_CURRENT_SLIDE_LABEL,
   screenOutlineRows,
   screenProperties,
   screenStage,
   screensMenuState,
   sceneNames,
   switchScreen,
+  type ScreenMenuItem,
   type ScreenOutlineKey,
   type ScreenSession,
 } from '../core/screens';
@@ -592,6 +600,9 @@ export function App() {
   const [screenSession, setScreenSession] = useState<ScreenSession>(initialScreenSession);
   const screenSessionRef = useRef(screenSession);
   screenSessionRef.current = screenSession;
+  // O painel Screen Outline tem o foco (o Insert pelo menu o põe lá; com ele o Edit > Clear fica cinza) e o pedido de renomear (F2, duplo clique no nome).
+  const [screenOutlineActive, setScreenOutlineActive] = useState(false);
+  const [screenRename, setScreenRename] = useState<{ id: string; seq: number } | null>(null);
   /** O palco da tela atual (null no documento comum): só muda com a árvore das telas (a timeline da atual não entra no fundo). */
   const screenOnStage = useMemo(() => screenStage(realDoc), [realDoc.screens]);
   const screenRows = useMemo(() => screenOutlineRows(realDoc, screenSession.collapsed), [realDoc.screens, screenSession.collapsed]);
@@ -870,7 +881,7 @@ export function App() {
     library: LibraryUiState;
   };
   /** Uma sessão de documento novo ou aberto: histórico, seleção, quadro e camada do zero; `view` (o .fla aberto) começa na camada e no quadro atuais do arquivo. */
-  const freshSession = (next: Doc, nextFile: DocumentFile, view?: FlaOpenView): DocumentSession => {
+  const freshSession = (next: Doc, nextFile: DocumentFile, view?: FlaOpenView, opening?: NewDocumentOpening): DocumentSession => {
     const id = ++docCounter.current;
     // As cenas do documento novo; New e o Open de um .nfl começam na primeira, o .fla na cena atual dele (a camada e o quadro de cada uma na memória).
     const track = initialTrack(next, sceneSerial.current, view?.scene ?? 0);
@@ -885,6 +896,8 @@ export function App() {
         symbolLevels: [],
         symbolMemory: new Map(),
         stage: { selection: null, subselection: null, pen: null, scope: null, layers: singleLayer(view?.layer ?? 0), parked: [], frame: view?.frame ?? 0, cells: null },
+        // A apresentação nova abre com o painel "Screen" no Properties (a tela 1 já está escolhida).
+        ...(opening?.screenPicked ? { screens: { ...initialScreenSession(), picked: true } } : {}),
       },
       history: emptyHistory<Snapshot>(stepsForUndoLevels(undoLevelsRef.current)),
       historyPick: NO_PICK,
@@ -1012,10 +1025,12 @@ export function App() {
   /** O que cada painel Library mostra, a ordem dos painéis a mais e as Libraries externas abertas. */
   const libraryPanels = useLibraryPanels();
   /** Abre `next` numa aba nova no fim, que vira a da frente (New, Open, Open Recent, o argumento): o de antes continua aberto, sem pergunta. */
-  const openDocumentTab = (next: Doc, nextFile: DocumentFile, view?: FlaOpenView) => {
+  const openDocumentTab = (next: Doc, nextFile: DocumentFile, view?: FlaOpenView, opening?: NewDocumentOpening) => {
     playback.halt();
-    const session = freshSession(next, nextFile, view);
-    latestTabs.current.open(session, { context: viewContextOf(session.editor), stage: null });
+    const session = freshSession(next, nextFile, view, opening);
+    // O Fit in Window da apresentação nova: a vista nasce no modo (o 'reset' da vista nova a ajusta ao palco), sem rolagem lembrada.
+    const stage: StageViewSlice | null = opening?.fitInWindow ? { state: { zoom: 100, fitInWindow: true, listName: null }, frame: null, hideEdges: false } : null;
+    latestTabs.current.open(session, { context: viewContextOf(session.editor), stage });
     // Todo caminho de abrir passa por aqui (New, Open, Open Recent, argumento, reabrir, MCP, tela): a sessão vazia sai e a tela some.
     if (homeRef.current) {
       latestTabs.current.removeDocument(phantomId.current);
@@ -1150,6 +1165,7 @@ export function App() {
     tell: files.tell,
     // As linhas da Export HTML Canvas vão ao Output (appendOutputLines vem mais abaixo; o gesto só chama depois da exportação).
     output: (lines) => appendOutputLines(lines),
+    slideNumber: () => preferencesRef.current.extras.enabled,
   });
 
   // Export Movie, Publish, Test Movie e a janela Publish Settings. Nenhum é passo de Desfazer; o OK das Publish Settings muda o documento e o asterisco
@@ -1169,8 +1185,10 @@ export function App() {
     openFileInfo: () => printer.openFileInfo(),
     tell: files.tell,
     showOutput: () => ws.showInFront('output'),
+    output: (lines) => appendOutputLines(lines),
     testMovieTab: () => (preferencesRef.current.openTestMovieInTabs ? stageAreaBox() : null),
     onTestMovieTab: (title) => setMovieTab({ title, active: true, opener: docSerial.current }),
+    slideNumber: () => preferencesRef.current.extras.enabled,
     docKey: () => String(docSerial.current),
   });
 
@@ -1485,6 +1503,7 @@ export function App() {
   /** Símbolos e Library: a janela Convert to Symbol (F8), o item selecionado na Library, renomear e apagar. */
   const symbols = useSymbolActions({
     documentPath: documentPathOf(file),
+    hatchOn: () => hatchOn(preferencesRef.current.extras),
     fonts: () => ({ env: fontEnvironment(), attrs: textAttrs, english: preferencesRef.current.text.showFontNamesInEnglish }),
     state: framesState,
     setState: setFramesState,
@@ -1877,6 +1896,10 @@ export function App() {
       alive = false;
     };
   }, [welcomeShown, files.recent]);
+  // A exportação pela linha de comando (a janela escondida do modo): abre o arquivo sem aba, troca os textos e entrega o arquivo ao main. A tela de boas-vindas nunca deve aparecer aqui; a sonda do e2e confere.
+  const welcomeSeen = useRef(false);
+  if (welcomeShown) welcomeSeen.current = true;
+  useCliRun({ enabled: launchInfo.cli === true, prefsLoaded: preferences.loaded, loadQuiet: files.loadQuiet, slideNumber: () => preferencesRef.current.extras.enabled, welcomeShown: () => welcomeSeen.current });
   // O servidor MCP: a foto estável do documento da frente (a de antes do arraste) e o estado do servidor para a janela Preferences.
   const mcpFront = useMcpFrontSnapshot(liveDocument.current);
   // Auto-Recovery. O documento da frente é lido pela foto estável (a de antes do arraste); os de trás, pelo estado guardado.
@@ -1971,7 +1994,7 @@ export function App() {
       // Nenhum passo de Desfazer (New e Open abrem uma aba, Save tira o asterisco, exportar não mexe no documento).
       files: {
         // Com só a janela de progresso de uma exportação aberta, o export_image e o export_movie entram na fila de exportação (runFileTool).
-        env: () => ({ busy: mcpBusyNow(), fileBusy: files.mcp.busy(), platform: window.host.platform, exporting: exportProgressOpen && !otherModalOpen }),
+        env: () => ({ busy: mcpBusyNow(), fileBusy: files.mcp.busy(), platform: window.host.platform, exporting: exportProgressOpen && !otherModalOpen, slideNumber: preferencesRef.current.extras.enabled }),
         newDocument: files.mcp.newDocument,
         open: files.mcp.open,
         save: files.mcp.save,
@@ -2142,6 +2165,24 @@ export function App() {
   // ---- telas (Screen Outline, teclado do painel e Window > Other Panels > Screens) ----
   // Trocar de tela não grava passo nem "*" (como no original): o documento só gira as timelines (switchScreen) e a tela que sai lembra o quadro e a camada.
   /** Clique numa linha, tecla do painel, caminho da barra de edição e a seta de voltar: torna `id` a tela atual. Sai da edição de símbolo e da no lugar. */
+  /** O que sai da tela atual: a cena deixada (leavingScene) e a memória de quadro e camada das telas com a que sai dentro. */
+  const leavingScreen = () => {
+    const out = leavingScene();
+    const left = out.memory.get(sceneTrack.ids[sceneTrack.current]!);
+    const memory = new Map(screenSession.memory);
+    if (left) memory.set(currentScreen(out.real)!.id, { frame: left.state.frame, layerId: left.layerId });
+    return { out, memory };
+  };
+  /** O documento de telas `next` entra na frente: a tela atual dele volta no quadro e na camada lembrados (senão o quadro 1 e a camada de cima), sem seleção; o Properties passa a mostrar "Screen". */
+  const enteringScreen = (next: Doc, out: ReturnType<typeof leavingScene>, memory: Map<string, { frame: number; layerId: string }>, collapsed?: ReadonlySet<string>) => {
+    const back = memory.get(currentScreen(next)!.id);
+    const stage = enterScene(
+      sceneView(next, sceneTrack.current),
+      back ? { state: { selection: null, subselection: null, pen: null, scope: null, layers: singleLayer(0), parked: [], frame: back.frame, cells: null }, layerId: back.layerId, contents: [] } : undefined,
+    );
+    setScreenSession((s) => ({ ...s, picked: true, memory, ...(collapsed ? { collapsed } : {}) }));
+    enteringScene(next, sceneTrack, out.memory, undefined, out.symbolMemory, out.edited, stage);
+  };
   const pickScreen = (id: string) => {
     if (!realDoc.screens || !screenById(realDoc, id)) return;
     if (currentScreen(realDoc)?.id === id && symbolLevels.length === 0) {
@@ -2149,20 +2190,52 @@ export function App() {
       return;
     }
     playback.halt();
-    const out = leavingScene();
-    const from = currentScreen(out.real)!;
-    const left = out.memory.get(sceneTrack.ids[sceneTrack.current]!);
-    const memory = new Map(screenSession.memory);
-    if (left) memory.set(from.id, { frame: left.state.frame, layerId: left.layerId });
-    const next = switchScreen(out.real, id);
-    const back = memory.get(id);
-    // A tela que volta: o quadro e a camada lembrados (senão o quadro 1 e a camada de cima), sem seleção.
-    const stage = enterScene(
-      sceneView(next, sceneTrack.current),
-      back ? { state: { selection: null, subselection: null, pen: null, scope: null, layers: singleLayer(0), parked: [], frame: back.frame, cells: null }, layerId: back.layerId, contents: [] } : undefined,
-    );
-    setScreenSession((s) => ({ ...s, picked: true, memory }));
-    enteringScene(next, sceneTrack, out.memory, undefined, out.symbolMemory, out.edited, stage);
+    const { out, memory } = leavingScreen();
+    enteringScreen(switchScreen(out.real, id), out, memory);
+  };
+  /**
+   * Uma ação que muda a árvore (inserir, apagar, mover): um passo de Desfazer com o nome que o core deu (checkpoint ANTES de mudar), a seleção levantada se funde e a edição de
+   * símbolo se fecha (leavingScreen), e a tela que fica atual entra do zero. `make` roda no documento de agora (para saber se vale: recusa não grava passo) e no que sai da cena.
+   * `forget` é o id que perde a memória de quadro e camada (o id novo do Insert pode ter sido de uma tela apagada). false = nada mudou.
+   */
+  const runScreenEdit = (make: (doc: Doc) => ScreenEdit | null, forget?: (edit: ScreenEdit) => string): boolean => {
+    const first = realDoc.screens ? make(realDoc) : null;
+    if (!first) return false;
+    playback.halt();
+    checkpoint(first.action);
+    const { out, memory } = leavingScreen();
+    const edit = make(out.real)!;
+    if (forget) memory.delete(forget(edit));
+    enteringScreen(edit.doc, out, memory, revealScreen(edit.doc, screenSession.collapsed, currentScreen(edit.doc)!.id));
+    return true;
+  };
+  /** O + do painel e Insert > Screen e Nested Screen. O painel fica com o foco (o original o deixa lá). */
+  const insertScreenCommand = (mode: ScreenInsertMode) => {
+    if (runScreenEdit((d) => insertScreen(d, mode), (edit) => edit.id)) setScreenOutlineActive(true);
+  };
+  /** O − do painel, Delete, Backspace e o Delete Screen do menu de contexto. A raiz não se apaga. */
+  const deleteScreenCommand = (id: string) => runScreenEdit((d) => deleteScreen(d, id, screenSession.collapsed));
+  /** Soltar a linha arrastada: a tela vai para o lugar do indicador e fica atual. */
+  const moveScreenCommand = (id: string, drop: ScreenDrop) => runScreenEdit((d) => moveScreen(d, id, drop));
+  /** Duplo clique no nome, F2 e o campo do Properties: o nome vale ou o aviso do motivo (false: o campo fica aberto). Só troca o documento: a tela atual não muda. */
+  const renameScreenCommand = (id: string, name: string): boolean => {
+    const edit = renameScreen(realDoc, id, name);
+    if (!edit) return true;
+    if ('problem' in edit) {
+      symbols.showDialog({ kind: 'warning', text: screenNameMessage(edit.problem, name), ok: () => symbols.showDialog(null) });
+      return false;
+    }
+    checkpoint(edit.action);
+    setRealDoc(edit.doc);
+    return true;
+  };
+  /** O arraste mede o ponteiro no painel e pergunta ao core onde a linha cairia. */
+  const screenDropAtPointer = (dragged: string, pointer: ScreenDropPointer) => screenDropAt(realDoc, screenRows, dragged, pointer);
+  /** O menu de contexto da linha: o que cada item pede é a tabela do core; os sem rota ficam visíveis e inertes. */
+  const pickScreenMenu = (item: ScreenMenuItem, id: string) => {
+    const route = SCREEN_MENU_ROUTES[item];
+    if (route === 'insert' || route === 'insertNested') insertScreenCommand(route === 'insert' ? 'screen' : 'nested');
+    else if (route === 'delete') deleteScreenCommand(id);
   };
   const toggleScreen = (id: string) =>
     setScreenSession((s) => {
@@ -2174,6 +2247,8 @@ export function App() {
     const move = screenOutlineKey(screenRows, key);
     if (move.kind === 'pick') pickScreen(move.id);
     else if (move.kind === 'collapse' || move.kind === 'expand') toggleScreen(move.id);
+    else if (move.kind === 'delete') deleteScreenCommand(move.id);
+    else if (move.kind === 'rename') setScreenRename((r) => ({ id: move.id, seq: (r?.seq ?? 0) + 1 }));
   };
   // A sonda do acervo dos .fla reais (só existe com ?e2e). As dependências vêm de uma ref que cada renderização renova e cada passo da navegação roda em
   // flushSync: o passo seguinte lê os fechamentos novos (como o MCP). Nenhum passo grava Desfazer nem marca o documento.
@@ -2613,7 +2688,7 @@ export function App() {
       else if (id === 'gradientTransform') {
         // A Gradient Transform mantém uma região, um trecho ou um Drawing Object com gradiente ou bitmap, parado e numa camada só; senão solta.
         const content = selection && !isMultiLayer(selection) && selection.frame === stageFrame ? frameContentAt(view, selection.layer, stageFrame) : undefined;
-        if (!content || !gradientToolKeepsSelection(content, frameSelectionOf(selection!), clickTolerancePx(preferencesRef.current.drawing.clickAccuracy) * screenPx, bitmapSizesOf(realDoc.media ?? []))) commit();
+        if (!content || !gradientToolKeepsSelection(content, frameSelectionOf(selection!), clickTolerancePx(preferencesRef.current.drawing.clickAccuracy) * screenPx, bitmapSizesOf(realDoc.media ?? []), hatchBoxesOf(realDoc.library ?? []))) commit();
       } else if (!keepsSelectionOnSwitch(activeTool, id)) commit();
     }
     setActiveTool(id);
@@ -2632,11 +2707,21 @@ export function App() {
   // Trocar as cores e preto e branco só mexem na barra, como nas versões anteriores (o original não foi conferido com seleção).
   // Trocar as cores troca também os gradientes; preto e branco os tira.
   // O bitmap não vai para o traço: trocar o devolve a sólido (o traço não guarda bitmap), preto e branco também o tira (toolbarAfterSwap e toolbarAfterBlackWhite).
+  /** As opções do Flush estão marcadas: o Hatch é escolha (Type e lista do Color, Library, F8); desmarcadas, só o que já está no documento desenha. */
+  const hatchEnabled = hatchOn(preferences.prefs.extras);
   const swapColors = () => setToolbar(toolbarAfterSwap);
   const blackWhite = () => setToolbar(toolbarAfterBlackWhite);
-  /** Eyedropper: o estilo pego vai para a barra, e a ferramenta vira o Ink Bottle ou o Paint Bucket. Não repinta a seleção. */
-  const pickStyle = (picked: PickedStyle) => {
-    const after = toolbarAfterEyedropper(toolbar, picked);
+  /**
+   * Eyedropper: o estilo pego vai para a barra, e a ferramenta vira o Ink Bottle ou o Paint Bucket (preenchimento de bitmap: a barra fica com o bitmap, e
+   * o Lock Fill liga com a matriz da origem). Com o Shift só a barra muda: a mesma cor vai para o traço e o preenchimento e a ferramenta continua. Não
+   * repinta a seleção nem grava passo no Desfazer.
+   */
+  const pickStyle = (picked: PickedStyle, shift: boolean) => {
+    if (shift) {
+      setToolbar((t) => toolbarAfterEyedropperShift(t, picked));
+      return;
+    }
+    const after = toolbarAfterEyedropper(toolbar, picked, hatchEnabled, bitmapSizesOf(realDoc.media ?? []));
     setToolbar(after.toolbar);
     setLockFill((s) => lockFillAfterEyedropper(s, picked));
     selectTool(after.tool);
@@ -2911,8 +2996,8 @@ export function App() {
    * mudou (atributo que a seleção não tem ou valor igual não grava nada). Num gesto contínuo só a primeira mudança grava.
    */
   const applyPaint = (picked: PaintChange, opts: { recordUnchanged?: boolean } = {}) => {
-    // O gradiente guarda no estilo a cor sólida da barra naquele momento (o Info a mostra sobre ele).
-    const change = withBarSolid(picked, toolbar);
+    // O gradiente guarda no estilo a cor sólida da barra naquele momento (o Info a mostra sobre ele). Com uma hachura pronta mostrada a cor pedida recolore as linhas dela.
+    const change = withBarSolid(hatchColorChange(picked, panelFillPaint, hatchEnabled), toolbar);
     setToolbar((t) => toolbarAfter(t, change));
     // Um gradiente escolhido que reajusta (Type, amostra do Swatches e do seletor) devolve a matriz travada à identidade.
     if ((change.kind === 'fillGradient' && change.fit === 'refit') || change.kind === 'fillBitmap') setLockFill(lockFillAfterBarGradient);
@@ -2971,6 +3056,25 @@ export function App() {
     const change = bitmapCellChange(colorTarget, b);
     if (change) applyPaint(change);
   };
+  /** As hachuras da lista do Type Hatch do Color: as oito prontas e os símbolos Hatch da Library. */
+  const hatchList = useMemo(() => colorHatchList(realDoc.library ?? []), [realDoc.library]);
+  /** Type > Hatch: a última hachura (ou Diagonal) no preenchimento; sem efeito na caixa do traço ou com as opções do Flush desmarcadas. */
+  const chooseHatchType = () => {
+    const change = hatchTypeStep(colorTarget, panelFillPaint, toolbar, hatchList, hatchEnabled);
+    if (change) applyPaint(change);
+  };
+  const chooseHatchCell = (h: HatchChoice) => {
+    const change = hatchCellChange(colorTarget, h, panelFillPaint, toolbar, hatchEnabled);
+    if (change) applyPaint(change);
+  };
+  // Um símbolo Hatch que sai da Library (Delete, ou o Desfazer de um Duplicate ou New Symbol): a barra com a hachura dele volta a sólido e a última é esquecida (toolbarAfterHatchDelete).
+  useEffect(() => {
+    setToolbar((t) => toolbarAfterHatchDelete(t, realDoc.library ?? []));
+  }, [realDoc.library]);
+  // Desmarcar as opções do Flush tira a hachura da barra (a cor fica): o que já está nas formas continua desenhado.
+  useEffect(() => {
+    if (!hatchEnabled) setToolbar(toolbarWithoutHatch);
+  }, [hatchEnabled]);
   // Um bitmap que sai da Library (Delete, ou o Desfazer de um Import): a barra volta a sólido, como o original (toolbarAfterBitmapDelete).
   const lastMedia = useRef(realDoc.media);
   useEffect(() => {
@@ -2989,7 +3093,7 @@ export function App() {
   const applySwatch = (paint: { color: string } | { gradient: Gradient }) => {
     if ('color' in paint) {
       const shown = colorTarget === 'stroke' ? panelStrokePaint : panelFillPaint;
-      const change = swatchesChange(colorTarget, shown === null ? null : shown.color, paint.color);
+      const change = swatchesChange(colorTarget, shown === null ? null : (mixerColorOf(shown) ?? shown.color), paint.color);
       if (change) applyPaint(change);
       return;
     }
@@ -3286,8 +3390,6 @@ export function App() {
   for (const label of ['Cut', 'Copy', 'Paste in Center', 'Paste in Place', 'Paste Special...', 'Clear', 'Duplicate', 'Deselect All'] as const satisfies readonly StageClipboardLabel[]) if (!stageEnabled.has(label)) disabledLabels.add(label);
   const ungroupOk = !(frameSel && combineContent && frameSel.groups.length > 0 && !ungroupEnabled(combineContent, frameSel));
   if (!ungroupOk) disabledLabels.add('Ungroup');
-  // O Break Apart de bitmap faria preenchimento de bitmap (fora do escopo): desabilitado, como o Ungroup.
-  if (frameSel && combineContent && frameSel.groups.some((i) => combineContent.elements[i]?.bitmap)) disabledLabels.add('Break Apart');
   // Modify > Arrange: os quatro comandos só com elementos selecionados e nenhuma parte solta. Modify > Transform: nada sem seleção; Distort e
   // Envelope só com parte solta (num grupo ou Drawing Object sozinhos o original os desabilita).
   if (!arrangeEnabled(frameSel)) for (const c of ARRANGE_COMMANDS) disabledLabels.add(ARRANGE_LABELS[c]);
@@ -3355,8 +3457,10 @@ export function App() {
     ...(ws.hideLabel === 'Show Panels' ? ([['Hide Panels', 'Show Panels']] as const) : []),
   ]);
   // O que um documento de telas muda nos menus (desliga as saídas do filme até o esconde Insert Scene, marca Screens).
-  const screensMenu = screensMenuState(realDoc, screenSession.outlineHidden);
+  const screensMenu = screensMenuState(realDoc, screenSession.outlineHidden, preferences.prefs.extras.enabled);
   for (const label of screensMenu.disabled) disabledLabels.add(label);
+  // Com o painel das telas ativo o Backspace é dele (apaga a tela): o Clear do Edit fica cinza.
+  if (realDoc.screens && screenOutlineActive && !screenSession.outlineHidden) disabledLabels.add('Clear');
   const hiddenLabels = new Set([...(tweenMenu.removeTween ? [] : ['Remove Tween']), ...screensMenu.hidden]);
   // Sem documento a barra é a curta (ao abrir o programa) ou a completa com tudo o que precisa de documento cinza (depois de fechar o último).
   const noDocumentBar = home ? noDocumentMenus(menus, home.phase) : null;
@@ -3485,6 +3589,7 @@ export function App() {
     else if (label === 'Export Movie...') void publisher.exportMovie();
     else if (label === 'Export HTML Canvas...') void exporter.exportHtml();
     else if (label === 'Test Movie') void publisher.testMovie();
+    else if (label === TEST_FROM_CURRENT_SLIDE_LABEL) void publisher.testMovie('current');
     else if (label === 'Publish Settings...') publisher.openSettings();
     // File > Page Setup..., Print... (Ctrl+P) e File Info...; nenhum é passo (o asterisco vem do OK ou de imprimir).
     else if (label === 'Page Setup...') printer.openPageSetup();
@@ -3526,6 +3631,7 @@ export function App() {
     else if (label === 'History') ws.windowCommand('history');
     // Insert > Scene (o command próprio separa do Window > Other Panels > Scene, que mostra o painel).
     else if (label === 'Insert Scene') insertSceneCommand();
+    else if (label in INSERT_SCREEN_COMMANDS) insertScreenCommand(INSERT_SCREEN_COMMANDS[label]!);
     else if (label === 'Scene') ws.windowCommand('scene');
     // Window > Other Panels > Screens esconde e mostra o Screen Outline (só no documento de telas).
     else if (label === 'Screens') {
@@ -4072,10 +4178,10 @@ export function App() {
           };
           drop();
         },
-        // Tira-se item da externa só arrastando: para o palco (a instância com o centro no mouse) ou para a lista de um documento.
-        onDropOnStage: (id, x, y) => {
+        // Tira-se item da externa só arrastando: para o palco (a instância com o centro no mouse) ou para a lista de um documento. Só o item agarrado vai.
+        onDropOnStage: (_ids, grabbed, x, y) => {
           const pt = stageApi.current?.clientToView(x, y);
-          if (pt) symbolEditing.dropFromForeignLibrary(ext.doc, -ext.serial, id, pt);
+          if (pt) symbolEditing.dropFromForeignLibrary(ext.doc, -ext.serial, grabbed, pt);
         },
       };
     }
@@ -4195,11 +4301,12 @@ export function App() {
         };
         drop();
       },
-      onDropOnStage: (id, x, y) => {
+      onDropOnStage: (ids, grabbed, x, y) => {
         const pt = stageApi.current?.clientToView(x, y);
         if (!pt || inert) return;
-        if (isFront) symbolEditing.dropFromLibrary(id, pt);
-        else symbolEditing.dropFromForeignLibrary(shown, v.doc, id, pt);
+        // Os itens do documento da frente entram todos; os de outro documento, só o agarrado.
+        if (isFront) symbolEditing.dropFromLibrary(ids, pt);
+        else symbolEditing.dropFromForeignLibrary(shown, v.doc, grabbed, pt);
       },
     };
   };
@@ -4219,6 +4326,7 @@ export function App() {
   return (
     <UiThemeContext.Provider value={uiTheme}>
     <BitmapLookupContext.Provider value={bitmapLookup}>
+    <HatchLibraryContext.Provider value={realDoc.library ?? NO_LIBRARY}>
     <UnavailableContext.Provider value={u}>
     <SwatchesContext.Provider value={swatchesOf(realDoc)}>
     <div className="workspace" data-no-document={home ? home.phase : undefined}>
@@ -4467,6 +4575,17 @@ export function App() {
                   onToggle={toggleScreen}
                   onKey={screenOutlineKeyDown}
                   onResize={(width) => setScreenSession((s) => ({ ...s, outlineWidth: width }))}
+                  canInsert={canInsertScreen(realDoc)}
+                  onInsert={insertScreenCommand}
+                  onDelete={() => deleteScreenCommand(currentScreen(realDoc)!.id)}
+                  onRename={renameScreenCommand}
+                  dropAt={screenDropAtPointer}
+                  onMove={moveScreenCommand}
+                  menuFor={(id) => screenContextMenu(realDoc, id, u.screenMenuItems)}
+                  onMenu={pickScreenMenu}
+                  active={screenOutlineActive}
+                  onActiveChange={setScreenOutlineActive}
+                  renameRequest={screenRename}
                 />
               ) : null
             }
@@ -4657,9 +4776,14 @@ export function App() {
             onBlackWhite={blackWhite}
             swatches={swatches}
             bitmaps={bitmapList}
+            bitmapCell={markedBitmapCell(colorTarget, selectionPaints, toolbar)}
             onBitmapType={chooseBitmapType}
             onBitmapCell={chooseBitmapCell}
             onImportBitmap={importBitmap}
+            hatches={hatchList}
+            hatchOn={hatchEnabled}
+            onHatchType={chooseHatchType}
+            onHatchCell={chooseHatchCell}
           />
           <AlignPanel transform={tpanel} info={info} toStage={align.toStage} onAlign={(cmd: AlignCommand) => gate('stageCommand') && align.run(cmd)} onToStage={align.toggleStage} />
           <PropertiesPanel
@@ -4686,6 +4810,7 @@ export function App() {
             target={selectedTarget()}
             text={textPanelProps()}
             screen={screenSession.picked && realDoc.screens ? screenProperties(realDoc, currentScreen(realDoc)!.id) : null}
+            onScreenRename={(name) => renameScreenCommand(currentScreen(realDoc)!.id, name)}
             frame={framePanelShown(doc.timelines[0]!, playback.playing ? null : cells)}
             frameLabel={labelField(doc.timelines[0]!, playback.playing ? null : cells)}
             frameLabelKey={`${layers.current}:${currentFrame}:${JSON.stringify(cells?.rows ?? null)}`}
@@ -4753,6 +4878,7 @@ export function App() {
           strokeGradient={drawStyle.stroke?.gradient}
           fillGradient={drawStyle.fill?.gradient}
           fillBitmap={drawStyle.fill?.bitmap?.mediaId}
+          fillHatch={drawStyle.fill?.hatch ? drawStyle.fill : undefined}
           strokeAlpha={alphaOf(toolbar.strokeColor)}
           fillAlpha={alphaOf(toolbar.fillColor)}
           onPaint={applyPaint}
@@ -4811,6 +4937,7 @@ export function App() {
     </div>
     </SwatchesContext.Provider>
     </UnavailableContext.Provider>
+    </HatchLibraryContext.Provider>
     </BitmapLookupContext.Provider>
     </UiThemeContext.Provider>
   );

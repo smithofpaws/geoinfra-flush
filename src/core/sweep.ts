@@ -3,7 +3,7 @@
 
 import { distanceToSegment, hullBox, pointAt, reverse, type Box, type Point, type Segment } from './geometry';
 import { floatingAtOffset, lift, type LiftedSelection, type SelectionParts } from './selection';
-import { buildEdgeIndex, cleanupShape, fillAt, mergeShapes, sameFill, sameStroke, shapeBounds, sideKey, sideSamples, type Edge, type Fill, type Shape, type Stroke } from './shape';
+import { buildEdgeIndex, cleanupShape, fillAt, mergeShapes, sameFill, sameStroke, shapeBounds, sideKey, sideSamples, type Edge, type EdgeIndex, type Fill, type Shape, type Stroke } from './shape';
 
 /** Marcador interno de uma chamada: o traço do cortador nunca fica no resultado. Comparado por identidade. */
 const CUT_STROKE: Stroke = { color: '#cut', thickness: 0.001 };
@@ -14,6 +14,34 @@ const CUT_STROKE: Stroke = { color: '#cut', thickness: 0.001 };
  * curva, cai do outro lado da aresta de antes e o lado sai com a região (a cor) errada (laços de preenchimento abertos).
  */
 const REMAINING_SAMPLE_EPS = 0.05;
+
+/** Até onde um pedaço do contorno ainda é da reta da passada (o arredondamento dos cortes o tira até meio twip dela) e quanto o ângulo pode variar (um pedaço curto muda mais). */
+const ON_SWEEP_LINE = 0.1;
+const SAME_DIRECTION = 0.02;
+
+/**
+ * Diz se um pedaço do contorno saiu virado do `mergeShapes` (o lado de dentro é o esquerdo): o pedaço reto vem na direção contrária à da reta da passada que passa por ele (o cortador
+ * leva a área varrida à direita). Pela reta, sem lançar raio: o contorno denso (a hachura em vetor) tem milhares de arestas por faixa e cada raio custa dezenas de vezes mais. O pedaço sem
+ * reta paralela por perto (curto demais para ter direção) é decidido por uma amostra dos dois lados, longe da borda. Curva nunca é juntada pelo `joinCollinear`, nunca vira.
+ */
+function turnedFinder(sweep: Shape, index: EdgeIndex, inside: (p: Point) => boolean): (piece: Segment) => boolean {
+  const boxes = sweep.edges.map((e) => hullBox(e.seg));
+  return (piece) => {
+    if (!piece.line) return false;
+    const mid = pointAt(piece, 0.5);
+    const [dx, dy] = [piece.b[0] - piece.a[0], piece.b[1] - piece.a[1]];
+    for (const j of index.bands[Math.floor((mid[1] - index.minY) / index.band)] ?? []) {
+      const s = sweep.edges[j]!;
+      const h = boxes[j]!;
+      if (!s.seg.line || mid[0] < h.minX - ON_SWEEP_LINE || mid[0] > h.maxX + ON_SWEEP_LINE) continue;
+      const [sx, sy] = [s.seg.b[0] - s.seg.a[0], s.seg.b[1] - s.seg.a[1]];
+      if (Math.abs(dx * sy - dy * sx) > SAME_DIRECTION * Math.hypot(dx, dy) * Math.hypot(sx, sy) || distanceToSegment(s.seg, mid) > ON_SWEEP_LINE) continue;
+      return (dx * sx + dy * sy) * (s.right ? 1 : -1) < 0;
+    }
+    const far = sideSamples(piece, 0.5, REMAINING_SAMPLE_EPS);
+    return !inside(far.right) && inside(far.left);
+  };
+}
 
 /** O que fazer com cada pedaço de aresta já cortado pelo contorno da passada (cada pedaço está inteiro dentro ou fora). */
 export interface SweepRules {
@@ -40,8 +68,9 @@ export interface SweepRules {
  */
 export function rewriteInSweep(shape: Shape, sweep: Shape, rules: SweepRules): Shape | null {
   // Cada aresta do cortador é orientada com a área varrida à direita: o `mergeShapes` mantém o sentido dos
-  // pedaços, então o lado de dentro dos pedaços do contorno é sempre o direito, sem depender de amostras
-  // (um ponto de cruzamento arredondado ao twip desvia a reta mais que a amostra de 0,004 px).
+  // pedaços, então o lado de dentro dos pedaços do contorno é o direito, sem depender de amostras
+  // (um ponto de cruzamento arredondado ao twip desvia a reta mais que a amostra de 0,004 px); só o pedaço que o
+  // `joinCollinear` vira (adiante) é conferido por amostra.
   const cutter: Shape = { edges: sweep.edges.map((e) => ({ seg: e.right ? e.seg : reverse(e.seg), left: null, right: null, stroke: CUT_STROKE })) };
   const cut = mergeShapes(shape, cutter);
 
@@ -65,6 +94,7 @@ export function rewriteInSweep(shape: Shape, sweep: Shape, rules: SweepRules): S
 
   const index = buildEdgeIndex(sweep);
   const inside = (p: Point) => fillAt(sweep, p, index) !== null;
+  const turnedContour = turnedFinder(sweep, index, inside);
   const box = shapeBounds(sweep)!;
   const margin = 1e-3;
   let changed = false;
@@ -79,12 +109,15 @@ export function rewriteInSweep(shape: Shape, sweep: Shape, rules: SweepRules): S
     const samples = sideSamples(e.seg);
     const ruleSamples = contour.has(i) && !border.has(i) ? samples : sideSamples(e.seg, 0.5, REMAINING_SAMPLE_EPS);
     const onContour = contour.has(i);
+    // O `mergeShapes` mantém o sentido do pedaço do contorno, menos quando o `joinCollinear` junta dois pedaços exatamente alinhados (o corte leva os cruzamentos à grade de
+    // twips, e dois trechos de uma linha quebrada passam a cair na mesma reta) e o vira: o lado de dentro passa a ser o esquerdo.
+    const turned = onContour && turnedContour(e.seg);
     let { left, right, stroke } = e;
-    if (!onContour && inside(samples.left)) {
+    if (turned || (!onContour && inside(samples.left))) {
       left = rules.side(ruleSamples.left, e.left);
       if (!sameFill(left, e.left)) changed = true;
     }
-    if (onContour || inside(samples.right)) {
+    if (onContour ? !turned : inside(samples.right)) {
       right = rules.side(ruleSamples.right, e.right);
       if (!sameFill(right, e.right)) changed = true;
     }

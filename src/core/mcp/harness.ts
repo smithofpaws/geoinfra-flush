@@ -22,12 +22,16 @@ import { markChanged, untitledFile } from '../session';
 import { unSymbolView } from '../symbolEdit';
 import { TEXT_TOOL_FACTORY, type TextToolAttributes } from '../text/textTool';
 import type { FontEnvironment } from '../text/fonts';
+import type { FontFaceInfo } from '../text/sfnt';
+import { preferUserFaces, type FontLoadResult } from '../text/userFonts';
 import { keepTweenSymbols } from '../tweenFrames';
 import { planCapture } from './capture';
 import { MCP_BUSY_TEXT, editResult, runEditTool, type McpBusy, type McpEdit, type McpDxfRead, type McpImportFile, type McpSvgFile, type McpSvgRead } from './edit';
 import { isEditTool } from './editTools';
 import { fileDoneResult, runFileTool, type McpFileEnv } from './files';
 import { isFileTool } from './fileTools';
+import { fontToolResult, runFontTool, type McpFontEnv } from './fonts';
+import { isFontTool } from './fontTools';
 import { dxfPathProblem } from './importDxf';
 import { svgPathProblem } from './importSvg';
 import type { McpToolResult } from './protocol';
@@ -59,6 +63,10 @@ export interface McpHarnessOptions {
   readonly dxfFiles?: Readonly<Record<string, Uint8Array>>;
   /** A leitura do DXF que o renderer faz antes da chamada (McpEditEnv.dxfRead), passada a toda chamada de import_dxf. Nenhuma. */
   readonly dxfRead?: McpDxfRead;
+  /** As faces de <userData>/fonts no começo (as que o list_fonts diz carregadas). Nenhuma. */
+  readonly loadedFonts?: readonly FontFaceInfo[];
+  /** O que o main responde ao load_font (o renderer chama loadFontFile). Padrão: ok sem faces, com o arquivo guardado = o caminho (o plano aceito, sem E/S, como as de arquivo). */
+  readonly fontLoad?: (path: string) => FontLoadResult;
   /** Congela fundo cada estado do editor antes de cada chamada (os Uint8Array ficam): mutação vira TypeError (invariante 1). Padrão true. */
   readonly freeze?: boolean;
 }
@@ -76,7 +84,7 @@ export interface McpHarness {
   /**
    * Uma chamada como o mcpActions.callTool: leitura (runReadTool), capture_stage (checkToolArguments + planCapture), edição (runEditTool, aplicado
    * como o App.applyMcpEdit), Timeline (runTimelineTool, aplicado como o App.applyMcpTimeline, com o stopFirst e o playback do callTimelineTool),
-   * arquivo (runFileTool: o plano não é executado, sem E/S). `busy` = o mcpBusyNow; 'playing' vem sozinho com a reprodução ligada. Não pega
+   * arquivo (runFileTool: o plano não é executado, sem E/S), fonte (runFontTool: o load_font passa pelo `fontLoad` e o catálogo vale na chamada seguinte). `busy` = o mcpBusyNow; 'playing' vem sozinho com a reprodução ligada. Não pega
    * exceção do core (quem chama conta como defeito).
    */
   call(name: string, args: Readonly<Record<string, unknown>>, busy?: Exclude<McpBusy, 'playing'> | null): McpHarnessCall;
@@ -99,8 +107,14 @@ const errorResult = (text: string): McpToolResult => ({ content: [{ type: 'text'
 const realFromView = (ed: DocumentEditorState, view: Doc): Doc =>
   unSceneView(unSymbolView(sceneView(ed.real, ed.scenes.current), ed.symbolLevels, view), ed.scenes.current);
 
+/** O nome do arquivo do caminho (o texto depois do último separador). */
+const fileNameOfPath = (path: string): string => path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+
 export function createMcpHarness(start: DocumentEditorState, opts: McpHarnessOptions): McpHarness {
-  const fonts = opts.fonts;
+  // O catálogo muda com o load_font (o refreshFontCatalog do renderer): o add_text seguinte vê a família.
+  let fonts = opts.fonts;
+  let loaded: readonly FontFaceInfo[] = opts.loadedFonts ?? [];
+  const fontLoad = opts.fontLoad ?? ((path: string): FontLoadResult => ({ ok: true, name: fileNameOfPath(path), stored: path, removed: [], faces: [] }));
   const toolbar = opts.toolbar ?? DEFAULT_TOOLBAR;
   const textAttrs = opts.textAttrs ?? { ...TEXT_TOOL_FACTORY, face: fonts.catalog[0]?.family ?? TEXT_TOOL_FACTORY.face };
   const objectDrawing = opts.objectDrawing ?? false;
@@ -178,7 +192,7 @@ export function createMcpHarness(start: DocumentEditorState, opts: McpHarnessOpt
     return { action: e.action, recorded };
   }
 
-  // ---- As cinco portas ----
+  // ---- As seis portas ----
 
   function callEdit(name: string, args: Readonly<Record<string, unknown>>, busy: McpBusy | null): McpHarnessCall {
     // mcpActions.callEditTool: o arquivo do import_svg é conferido e lido antes da chamada.
@@ -231,11 +245,25 @@ export function createMcpHarness(start: DocumentEditorState, opts: McpHarnessOpt
   }
 
   function callFile(name: string, args: Readonly<Record<string, unknown>>, busy: McpBusy | null): McpHarnessCall {
-    const env: McpFileEnv = { busy, fileBusy: false, platform, exporting: false, exportPrefs: FACTORY_EXPORT_PREFS, videoFormats: ['mp4', 'webm'] };
+    const env: McpFileEnv = { busy, fileBusy: false, platform, exporting: false, exportPrefs: FACTORY_EXPORT_PREFS, videoFormats: ['mp4', 'webm'], slideNumber: false };
     const outcome = runFileTool(world(), env, name, args)!;
     // O plano não é executado: nenhuma janela, nenhum arquivo, nenhum passo de Desfazer.
     const result = outcome.ok ? fileDoneResult(outcome.value, okOutcome({}), world()) : errorResult(outcome.message);
     return { result, step: null, recorded: null };
+  }
+
+  function callFont(name: string, args: Readonly<Record<string, unknown>>, busy: McpBusy | null): McpHarnessCall {
+    // mcpActions.callFontTool: a regra confere o pedido; o load_font vai ao main (fontLoad) e, com ok, o catálogo e as carregadas passam a ter as faces novas na frente.
+    const env: McpFontEnv = { busy, fileBusy: false, platform, catalog: fonts.catalog, loaded };
+    const outcome = runFontTool(env, name, args)!;
+    if (!outcome.ok) return { result: errorResult(outcome.message), step: null, recorded: null };
+    if (outcome.value.kind === 'list') return { result: fontToolResult(outcome.value), step: null, recorded: null };
+    const done = fontLoad(outcome.value.path);
+    if (done.ok) {
+      loaded = preferUserFaces(done.faces, loaded);
+      fonts = { ...fonts, catalog: preferUserFaces(done.faces, fonts.catalog) };
+    }
+    return { result: fontToolResult(outcome.value, done), step: null, recorded: null };
   }
 
   function callCapture(args: Readonly<Record<string, unknown>>): McpHarnessCall {
@@ -257,6 +285,7 @@ export function createMcpHarness(start: DocumentEditorState, opts: McpHarnessOpt
       if (isEditTool(name)) return callEdit(name, args, effective);
       if (isTimelineTool(name)) return callTimeline(name, args, effective);
       if (isFileTool(name)) return callFile(name, args, effective);
+      if (isFontTool(name)) return callFont(name, args, effective);
       if (name === 'capture_stage') return callCapture(args);
       const outcome = runReadTool(world(), name, args);
       return { result: outcome === null ? errorResult(`Unknown tool: ${name}`) : outcomeResult(outcome), step: null, recorded: null };

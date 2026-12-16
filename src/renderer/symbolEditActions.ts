@@ -1,15 +1,16 @@
 // A fiação da edição de símbolo com o App: entrar e sair (isolado e no lugar), Ctrl+E, arrastar da Library para o palco, Insert > New Symbol e
 // Swap. Nenhuma regra mora aqui: está em core/symbolEdit.ts e é testada em symbolEdit.test.ts. Precedente: symbolActions.ts.
 import { useRef } from 'react';
-import type { Doc, SymbolType } from '../core/document';
+import type { Doc } from '../core/document';
 import { focusDocument, unfocusDocument } from '../core/editInPlace';
 import { exitEditing, stageSpanCells, type FramesStageState } from '../core/frames';
 import type { Point } from '../core/geometry';
 import type { StepAction } from '../core/historyPanel';
 import { checkLibraryName, libraryFoldersOf, suggestedDuplicateName } from '../core/library';
-import { DUPLICATE_NAME_TAKEN_TEXT, nameTakenText, createEmptySymbol, libraryOf, suggestedSymbolName } from '../core/symbol';
+import { DUPLICATE_NAME_TAKEN_TEXT, nameTakenText, createEmptySymbol, libraryOf, suggestedSymbolName, type SymbolKind } from '../core/symbol';
 import { placeForeignLibraryItem, type LibraryConflictChoice } from '../core/stageClipboard';
 import {
+  dropLibraryItemsOnStage,
   duplicateAndSwap,
   duplicateForSwap,
   editSymbolTarget,
@@ -17,7 +18,6 @@ import {
   enterSymbolIsolated,
   exitSymbolLevels,
   hostSymbol,
-  placeLibraryItem,
   planSwapWithCopies,
   swapDialogItems,
   swapTarget,
@@ -56,9 +56,10 @@ export interface SymbolEditing {
   enterInPlace: (layer: number, index: number, route: Extract<SymbolEditRoute, 'doubleClick' | 'editInPlace'>) => void;
   /** Sai até sobrarem `depth` itens da barra inteira: primeiro os símbolos, depois os grupos de dentro. `route` diz de onde veio a saída (a transição só vale para algumas). */
   exitTo: (depth: number, route: SymbolEditRoute) => void;
-  dropFromLibrary: (symbolId: string, viewPoint: Point) => void;
-  /** Soltar no palco um símbolo de outra Library (documento de trás ou externa): leva o símbolo e o que ele usa; nome repetido abre a janela de conflito. */
-  dropFromForeignLibrary: (source: Doc, sourceId: number, symbolId: string, viewPoint: Point) => void;
+  /** Soltar no palco os itens da Library (símbolos, bitmaps e pastas, `ids` na ordem da seleção): um passo "Add Library Item To Document", só as instâncias novas selecionadas. */
+  dropFromLibrary: (ids: readonly string[], viewPoint: Point) => void;
+  /** Soltar no palco um símbolo ou bitmap de outra Library (documento de trás ou externa): leva o item e o que ele usa; nome repetido abre a janela de conflito. */
+  dropFromForeignLibrary: (source: Doc, sourceId: number, itemId: string, viewPoint: Point) => void;
   openNewSymbol: () => void;
   openSwap: () => void;
   /** Modify > Symbol > Duplicate Symbol...: a janela, o OK cria a cópia e a instância selecionada passa a ela (um passo "Duplicate Library Item"). */
@@ -130,38 +131,35 @@ export function useSymbolEditing(args: Args): SymbolEditing {
     a.symbols.showDialog({ kind: 'warning', text: "A symbol can't be placed inside itself.", ok: () => a.symbols.showDialog(null) });
   };
 
-  const dropFromLibrary = (symbolId: string, point: Point) => {
+  const dropFromLibrary = (ids: readonly string[], point: Point) => {
     const a = latest.current;
     const s = a.session.state;
     a.halt();
-    const view = viewOf(s);
-    const layer = s.scope ? s.scope.layer : s.layers.current;
-    const placed = placeLibraryItem(view, s.selection, { layer, frame: s.frame }, symbolId, point, hostSymbol(a.session.levels));
-    if ('refused' in placed) {
-      if (placed.refused === 'cycle') warnCycle();
+    const dropped = dropLibraryItemsOnStage(s, ids, point, hostSymbol(a.session.levels));
+    if ('refused' in dropped) {
+      if (dropped.refused === 'cycle') warnCycle();
       return;
     }
+    // A seleção da Library fica como está: o aperto no item já a pôs, e o soltar não a mexe.
     a.endNudge();
-    a.checkpoint('symbol.place');
-    const doc = s.scope ? unfocusDocument(s.doc, s.scope, placed.doc) : placed.doc;
-    a.setState({ ...s, doc, selection: placed.selection, subselection: null, pen: null, cells: s.scope ? s.cells : stageSpanCells(doc.timelines[0]!, layer, s.frame) });
-    a.symbols.selectLibraryItems([symbolId]);
+    a.checkpoint(dropped.action);
+    a.setState(dropped.state);
   };
 
-  const dropFromForeignLibrary = (source: Doc, sourceId: number, symbolId: string, point: Point, choice?: LibraryConflictChoice): void => {
+  const dropFromForeignLibrary = (source: Doc, sourceId: number, itemId: string, point: Point, choice?: LibraryConflictChoice): void => {
     const a = latest.current;
     const s = a.session.state;
     a.halt();
     const view = viewOf(s);
     const layer = s.scope ? s.scope.layer : s.layers.current;
-    const placed = placeForeignLibraryItem(view, s.selection, { layer, frame: s.frame }, source, sourceId, symbolId, point, { host: hostSymbol(a.session.levels), ...(choice ? { choice } : {}) });
+    const placed = placeForeignLibraryItem(view, s.selection, { layer, frame: s.frame }, source, sourceId, itemId, point, { host: hostSymbol(a.session.levels), ...(choice ? { choice } : {}) });
     if ('conflict' in placed) {
       // Nada muda e nenhum passo é gravado até o OK; o Cancel não solta nada.
       a.symbols.showDialog({
         kind: 'conflict',
         ok: (picked) => {
           a.symbols.showDialog(null);
-          dropFromForeignLibrary(source, sourceId, symbolId, point, picked);
+          dropFromForeignLibrary(source, sourceId, itemId, point, picked);
         },
         cancel: () => a.symbols.showDialog(null),
       });
@@ -185,7 +183,8 @@ export function useSymbolEditing(args: Args): SymbolEditing {
       kind: 'newSymbol' as const,
       name: suggestedSymbolName(libraryOf(view), libraryFoldersOf(view)),
       type: a.symbols.rememberedType.get(),
-      ok: (o: { name: string; type: SymbolType }) => {
+      kinds: a.symbols.kindList(a.symbols.rememberedType.get()),
+      ok: (o: { name: string; type: SymbolKind }) => {
         const now = latest.current;
         const s = now.session.state;
         const here = viewOf(s);

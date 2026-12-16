@@ -3,6 +3,8 @@
 
 import type { BitmapItem, Doc, FrameElement } from '../document';
 import type { FontPayload } from '../exportJob';
+import { convertHatchDocument, isEmptyHatchReport, type HatchConversionReport } from '../hatchConvert';
+import { screenTimelines } from '../screenTree';
 import { embeddedFaceInfo, EMBEDDED_FONT_FILE, type EmbeddedFont } from '../text/embeddedFonts';
 import type { TextField } from '../text/field';
 import { faceKey, fieldFaces, type FontEnvironment } from '../text/fonts';
@@ -17,6 +19,18 @@ export const HTML_PROGRESS_TITLE = 'Exporting HTML Canvas';
 export interface HtmlExportOptions {
   readonly title: string;
   readonly fitToWindow: boolean;
+  /** Numa apresentação, o número do slide ("3 / 12") no canto da página (Enable Flush specific options). Sem apresentação não muda nada. */
+  readonly slideNumber: boolean;
+  /** Numa apresentação, a parada em que a página começa (slideStopFrom; índice em `stops`); vai nos dados só quando > 0, presa às paradas. Sem apresentação, nada. */
+  readonly start?: number;
+}
+
+/**
+ * As opções da página do Test Movie de uma apresentação: o título da janela, Fit to window ligado (a tela cheia faz o slide crescer mantendo a proporção), o número do slide pela opção do Flush
+ * e a parada do começo (0 = a primeira, o que o original faz).
+ */
+export function testMovieHtmlOptions(title: string, slideNumber: boolean, start: number): HtmlExportOptions {
+  return { title, fitToWindow: true, slideNumber, start };
 }
 
 export interface HtmlExportReport extends HtmlBuildReport {
@@ -34,11 +48,16 @@ export interface HtmlExportDeps {
   readonly player: string;
   gate(): 'go' | 'stop' | Promise<'go' | 'stop'>;
   progress(done: number, total: number): void;
+  /**
+   * O que a conversão da hachura fez (só a hachura de símbolo vira forma na página; as prontas a página desenha), chamado uma vez com o relatório não vazio antes do 1º passo: o Output do programa avisa a hachura que passou do teto de densidade.
+   * Sem hachura, nunca é chamado.
+   */
+  onHatch?(report: HatchConversionReport): void;
 }
 
 // ---- Passos ----
 
-/** Os ids das mídias de bitmap que algum elemento do documento (cenas e símbolos) usa. */
+/** Os ids das mídias de bitmap que algum elemento do documento (cenas, telas e símbolos) usa. */
 function bitmapIdsIn(doc: Doc): Set<string> {
   const ids = new Set<string>();
   const known = new Set((doc.media ?? []).filter((m) => m.kind === 'bitmap').map((m) => m.id));
@@ -49,7 +68,7 @@ function bitmapIdsIn(doc: Doc): Set<string> {
       else if (!e.instance) walk(e.elements);
     }
   };
-  const timelines = [...doc.timelines, ...(doc.library ?? []).map((s) => s.timeline)];
+  const timelines = [...doc.timelines, ...screenTimelines(doc), ...(doc.library ?? []).map((s) => s.timeline)];
   for (const t of timelines) for (const layer of t.layers) for (const k of layer.keyframes) walk(k.elements);
   return ids;
 }
@@ -57,6 +76,12 @@ function bitmapIdsIn(doc: Doc): Set<string> {
 /** Passos: htmlBuildSteps (os quadros da raiz e dos símbolos) + os bitmaps usados + 1 (fontes e montagem). */
 export function htmlStepsTotal(doc: Doc): number {
   return htmlBuildSteps(doc) + bitmapIdsIn(doc).size + 1;
+}
+
+/** A chave `start` dos slides: só quando a parada do começo não é a primeira, presa às paradas que existem. */
+function startOf(start: number | undefined, stops: number): { readonly start?: number } {
+  const at = Number.isInteger(start) ? Math.min(Math.max(0, start!), stops - 1) : 0;
+  return at > 0 ? { start: at } : {};
 }
 
 // ---- Fontes ----
@@ -94,6 +119,10 @@ const EMPTY_REPORT: HtmlExportReport = { movieFrames: 0, storedFrames: 0, symbol
 export async function exportHtml(doc: Doc, options: HtmlExportOptions, deps: HtmlExportDeps): Promise<{ readonly bytes: Uint8Array | null; readonly report: HtmlExportReport }> {
   const total = htmlStepsTotal(doc);
   let done = 0;
+  if (deps.onHatch) {
+    const { report } = convertHatchDocument(doc, 'symbol');
+    if (!isEmptyHatchReport(report)) deps.onHatch(report);
+  }
   const steps = buildHtmlMovieSteps(doc);
   let build: HtmlBuild;
   for (;;) {
@@ -118,7 +147,8 @@ export async function exportHtml(doc: Doc, options: HtmlExportOptions, deps: Htm
   }
   if ((await deps.gate()) === 'stop') return { bytes: null, report: EMPTY_REPORT };
   const fonts = htmlFontsOf(build.fields, deps.fonts, deps.payload, doc.embeddedFonts ?? []);
-  const movie: HtmlMovie = { ...build.movie, fit: options.fitToWindow, bitmaps, fonts };
+  const { slides, ...part } = build.movie;
+  const movie: HtmlMovie = { ...part, fit: options.fitToWindow, bitmaps, fonts, ...(slides ? { slides: { ...slides, number: options.slideNumber, ...startOf(options.start, slides.stops.length) } } : {}) };
   const page = utf8.encode(htmlCanvasPage({ title: options.title, background: doc.backgroundColor, fitToWindow: options.fitToWindow, movie, player: deps.player }));
   deps.progress(total, total);
   const sum = (uris: readonly string[]): number => uris.reduce((n, u) => n + u.length, 0);
@@ -148,23 +178,42 @@ export const HTML_APPROXIMATION_TEXT: Readonly<Record<HtmlApproximation, (count:
   textLink: (n) => (n === 1 ? '1 text field has a link that does not open.' : `${n} text fields have links that do not open.`),
   menuItem: (n) => (n === 1 ? '1 button tracked as menu item behaves as a button.' : `${n} buttons tracked as menu item behave as buttons.`),
   innerTween: (n) => (n === 1 ? '1 symbol with tweens inside shows its keyframes, as on the stage.' : `${n} symbols with tweens inside show their keyframes, as on the stage.`),
+  screenScript: (n) => (n === 1 ? '1 screen has a script that does not run.' : `${n} screens have scripts that do not run.`),
+  screenParams: (n) => (n === 1 ? '1 screen has settings other than the defaults; it plays with the defaults.' : `${n} screens have settings other than the defaults; they play with the defaults.`),
 };
 
-const APPROXIMATION_ORDER: readonly HtmlApproximation[] = ['inputText', 'textLink', 'menuItem', 'innerTween'];
+const APPROXIMATION_ORDER: readonly HtmlApproximation[] = ['inputText', 'textLink', 'menuItem', 'innerTween', 'screenScript', 'screenParams'];
 
 /**
  * As linhas que o Output mostra no fim: o tamanho do arquivo e de onde ele vem, os quadros guardados e uma linha por aproximação.
  * "<nome>: written, <total> (movie …, bitmaps …, fonts …, player …)." e "<nome>: <guardados> frames stored for <filme> frames in <cenas> scene(s); <s> symbol frames, <p> paths, <q> paints."
+ * Numa apresentação a segunda diz `screen(s)` no lugar de `scene(s)` e vem a linha das teclas: "<nome>: <N> slide(s). Right Arrow, Space or a click: next; ...".
  */
 export function htmlOutputLines(fileName: string, report: HtmlExportReport): string[] {
   const b = report.bytes;
+  const timelines = report.slides ? plural(report.scenes, 'screen', 'screens') : plural(report.scenes, 'scene', 'scenes');
   const lines = [
     `${fileName}: written, ${formatByteSize(b.total)} (movie ${formatByteSize(b.movie)}, bitmaps ${formatByteSize(b.bitmaps)}, fonts ${formatByteSize(b.fonts)}, player ${formatByteSize(b.player)}).`,
-    `${fileName}: ${plural(report.storedFrames, 'frame', 'frames')} stored for ${plural(report.movieFrames, 'frame', 'frames')} in ${plural(report.scenes, 'scene', 'scenes')}; ${plural(report.symbolFrames, 'symbol frame', 'symbol frames')}, ${plural(report.paths, 'path', 'paths')}, ${plural(report.paints, 'paint', 'paints')}.`,
+    `${fileName}: ${plural(report.storedFrames, 'frame', 'frames')} stored for ${plural(report.movieFrames, 'frame', 'frames')} in ${timelines}; ${plural(report.symbolFrames, 'symbol frame', 'symbol frames')}, ${plural(report.paths, 'path', 'paths')}, ${plural(report.paints, 'paint', 'paints')}.`,
   ];
+  if (report.slides) lines.push(`${fileName}: ${plural(report.slides.stops, 'slide', 'slides')}. Right Arrow, Space or a click: next; Left Arrow: previous; Home and End: first and last; F: full screen.`);
+  return [...lines, ...approximationLines(fileName, report)];
+}
+
+/** Uma linha por aproximação, na ordem de APPROXIMATION_ORDER. */
+function approximationLines(name: string, report: Pick<HtmlBuildReport, 'approximations'>): string[] {
+  const lines: string[] = [];
   for (const kind of APPROXIMATION_ORDER) {
     const count = report.approximations[kind];
-    if (count) lines.push(`${fileName}: ${HTML_APPROXIMATION_TEXT[kind](count)}`);
+    if (count) lines.push(`${name}: ${HTML_APPROXIMATION_TEXT[kind](count)}`);
   }
   return lines;
+}
+
+/**
+ * O Output do Test Movie de uma apresentação: só as linhas das aproximações, na ordem de htmlOutputLines, com `name` (o título da janela). Nada é gravado e as teclas são as da janela, então não
+ * há a linha do arquivo, a dos quadros guardados nem a das teclas.
+ */
+export function htmlTestMovieLines(name: string, report: HtmlBuildReport): string[] {
+  return approximationLines(name, report);
 }

@@ -265,6 +265,7 @@ const DRAWING: readonly ShortcutCommand[] = [
   d('Control > Step Backward One Frame', [','], 'Moves the playhead one frame back.'),
   d('Control > Test Movie', ['Ctrl+Enter'], 'Plays the animation in the player.'),
   d('Control > Test Scene', ['Ctrl+Alt+Enter'], 'Plays only the current scene in the player.'),
+  d('Control > Test Movie from Current Slide', none, 'Plays the presentation from the current slide.'),
   d('Control > Delete ASO Files', none, 'Script cache cleaning, not available in this program.', { off }),
   d('Control > Delete ASO Files and Test Movie', none, 'Script cache cleaning, not available in this program.', { off }),
   d('Control > Loop Playback', none, 'Makes the animation start over when it reaches the end.'),

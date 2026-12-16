@@ -15,6 +15,7 @@ import {
   folderPathEnabled,
   folderStartDirs,
   extraOption,
+  hatchOn,
   parseFolderPref,
   parseExtraPrefs,
   type ExtraPrefs,
@@ -205,5 +206,14 @@ describe('Hinting padrão do traço (categoria Flush)', () => {
 
   it('rótulo da caixa do Hinting padrão', () => {
     expect(STROKE_HINTING_LABEL).toBe('Stroke hinting on by default');
+  });
+});
+
+describe('Hatch (categoria Flush)', () => {
+  it('hatchOn segue a caixa das opções do Flush', () => {
+    expect(hatchOn(FACTORY_EXTRA_PREFS)).toBe(true);
+    expect(hatchOn({ ...FACTORY_EXTRA_PREFS, enabled: false })).toBe(false);
+    // Os valores guardados não mudam a resposta: só a caixa decide.
+    expect(hatchOn({ enabled: true, options: { ...FACTORY_EXTRA_PREFS.options, hideUnavailable: false } })).toBe(true);
   });
 });

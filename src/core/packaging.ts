@@ -62,6 +62,8 @@ export interface PackageListing {
 export const ICON_LICENSE_FILE = 'LICENCA-ICONE.md';
 /** A licença do programa, os avisos de terceiros e a licença do ícone, na pasta do programa (zip) e na raiz do AppImage. */
 export const PROGRAM_NOTICE_FILES: readonly string[] = ['LICENSE.txt', 'TERCEIROS.md', ICON_LICENSE_FILE];
+/** O comando da linha de comando no zip do Windows (flush --export ...): chama o Flush.exe da pasta de cima e devolve o código de saída dele (o programa é de janela: sozinho o cmd não o espera). */
+export const CLI_COMMAND_FILE = 'bin/flush.cmd';
 /** O ano do aviso: o da primeira publicação; não muda sozinho. */
 export const COPYRIGHT_YEAR = 2026;
 /** A licença do código (a mesma do campo license do package.json). */
@@ -124,6 +126,7 @@ export function packageProblems(listing: PackageListing): string[] {
     else if (listing.runtime.format !== 'elf' || listing.runtime.arch !== listing.arch) problems.push(`o runtime do AppImage é ${listing.runtime.arch}, esperado ${listing.arch}`);
   }
   for (const f of PROGRAM_NOTICE_FILES) if (!listing.files.includes(f)) problems.push(`falta a licença no pacote: ${f}`);
+  if (listing.platform === 'win' && !listing.files.includes(CLI_COMMAND_FILE)) problems.push(`falta o comando da linha de comando: ${CLI_COMMAND_FILE}`);
   const present = new Set<string>();
   for (const f of listing.files) {
     const m = /^locales\/([^/]+)\.pak$/.exec(f);

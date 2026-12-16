@@ -3,6 +3,7 @@
 // Código puro e imutável; a interface (infoPanelActions.ts, infoCursor.ts, InfoPanel.tsx, StageArea.tsx) só mostra e repassa. Precedente: transformPanel.ts.
 
 import { applyMatrix, compose, invert, scaleAbout, translation, type Matrix } from './affine';
+import { bitmapPixelUnder, type PixelSource } from './bitmap';
 import { alphaFieldText, parseColor } from './color';
 import { frameContentAt, isInterpolatedFrame, keyframeAt, type Doc, type FrameElement } from './document';
 import { stagePropertiesTarget } from './drawingObject';
@@ -220,8 +221,8 @@ export interface InfoColor {
   readonly b: number;
   readonly a: number;
 }
-/** O pixel guardado do bitmap `mediaId` em (x, y) inteiros locais: [r, g, b, a]; null = ainda não decodificado. */
-export type PixelSource = (mediaId: string, x: number, y: number) => readonly [number, number, number, number] | null;
+// O PixelSource mora em bitmap.ts (o Eyedropper também lê pixel); quem importa daqui não muda.
+export type { PixelSource };
 export interface InfoColorContext {
   /** O quadro atual da vista. */
   readonly frame: number;
@@ -264,9 +265,9 @@ function elementColorAt(e: FrameElement, p: Point, ctx: InfoColorContext, outlin
   if (!hitsGroup(e, p, 0)) return undefined;
   const inv = invert(e.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 });
   if (e.bitmap) {
-    if (!ctx.pixelOf || !inv) return null;
-    const [x, y] = applyMatrix(inv, p);
-    const px = ctx.pixelOf(e.bitmap.mediaId, Math.min(e.bitmap.width - 1, Math.max(0, Math.floor(x))), Math.min(e.bitmap.height - 1, Math.max(0, Math.floor(y))));
+    const at = bitmapPixelUnder(e, p);
+    if (!ctx.pixelOf || !at) return null;
+    const px = ctx.pixelOf(e.bitmap.mediaId, at[0], at[1]);
     return px ? { r: px[0], g: px[1], b: px[2], a: px[3] } : null;
   }
   if (!e.drawingObject || e.instance || !inv) return null;

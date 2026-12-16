@@ -13,11 +13,12 @@ import type { Gradient } from './gradient';
 import { bitmapQuad } from './bitmap';
 import { bakeElement, isEmptyInstance, isLoopBlank } from './group';
 import { guideLayerOf } from './guidePath';
+import { convertHatchDocument } from './hatchConvert';
 import { isFolder } from './layers';
 import { buttonStateFrame, classicMiddleAt, shownLayerAt, shownSymbolFrame, symbolFrameCount, type ButtonState } from './looping';
 import { maskClipAt, isTweenPart } from './mask';
 import type { PlayerVersion, ScriptVersion } from './publish';
-import { emptyShape, type CapType, type JoinType, type Shape } from './shape';
+import { emptyShape, type BitmapFill, type CapType, type JoinType, type Shape } from './shape';
 import { isTweenFrame, pairTween, tweenFraction, tweenFrameShape, tweenSources, tweenState } from './shapeTween';
 import { definitionKey, swfMorphOf, swfStyleGroups } from './swfShape';
 import type { FontEnvironment } from './text/fonts';
@@ -34,8 +35,11 @@ export type SwfPaint =
   | { readonly kind: 'gradient'; readonly gradient: Gradient; readonly matrix: Matrix };
 export type SwfFill =
   | SwfPaint
-  /** Preenchimento de bitmap recortado; `character` null = o id 65535 (o vazio que abre cada grupo); matriz em px (bitmap → nível). */
-  | { readonly kind: 'bitmap'; readonly character: string | null; readonly matrix: Matrix; readonly smoothing: boolean };
+  /**
+   * Preenchimento de bitmap: recortado (0x41, 0x43 sem suavização) como o de um bitmap solto no palco, ou `repeat` (0x40, 0x42 sem suavização) como o da forma preenchida
+   * com um bitmap; `character` null = o id 65535 (o vazio que abre cada grupo); matriz em px (bitmap → nível).
+   */
+  | { readonly kind: 'bitmap'; readonly character: string | null; readonly matrix: Matrix; readonly smoothing: boolean; readonly repeat?: true };
 export interface SwfLine {
   /** px; Hairline = 0,05 (1 twip). */
   readonly width: number;
@@ -367,8 +371,16 @@ function flush(lv: Level, ctx: Ctx): void {
   lv.out.push({ slot: run.slot, character: register(ctx, definitionKey(def), def), matrix: lv.matrix, ...cxOrUndefined(lv.cxform) });
 }
 
-function addShape(lv: Level, shape: Shape, segment: number): void {
-  const groups = swfStyleGroups(shape, { inInstance: lv.inInstance });
+/** O preenchimento de bitmap de uma forma como o SWF o grava: o bitmap da Library definido antes da forma e o estilo repetido (ou recortado, se o preenchimento é); sem o item, o transparente de antes. */
+function shapeBitmapFill(b: BitmapFill, ctx: Ctx): SwfFill | null {
+  if (!ctx.smoothing.has(b.mediaId)) return null;
+  const key = `bitmap:${b.mediaId}`;
+  register(ctx, key, { kind: 'bitmap', mediaId: b.mediaId });
+  return { kind: 'bitmap', character: key, matrix: b.matrix, smoothing: ctx.smoothing.get(b.mediaId)!, ...(b.clipped ? {} : { repeat: true as const }) };
+}
+
+function addShape(lv: Level, shape: Shape, segment: number, ctx: Ctx): void {
+  const groups = swfStyleGroups(shape, { inInstance: lv.inInstance, bitmap: (b) => shapeBitmapFill(b, ctx) });
   if (!groups.length) return;
   if (!lv.run) lv.run = { slot: [...lv.base, segment], groups: [] };
   lv.run.groups.push(...groups);
@@ -446,7 +458,7 @@ function emitInstance(e: FrameElement, lv: Level, ctx: Ctx, slotTail: readonly n
 /** Grupo ou Drawing Object: a matriz vai para a geometria (o traço não escala) e os de dentro seguem a mesma regra. */
 function emitGroup(e: FrameElement, lv: Level, ctx: Ctx, seg: number, path: readonly number[]): void {
   const baked = bakeElement(e);
-  addShape(lv, baked.shape, seg);
+  addShape(lv, baked.shape, seg, ctx);
   baked.elements.forEach((c, i) => emitElement(c, lv, ctx, seg, [...path, i]));
 }
 
@@ -501,7 +513,7 @@ function emitElement(e: FrameElement, lv: Level, ctx: Ctx, seg: number, path: re
 }
 
 function emitContent(content: FrameContent, lv: Level, ctx: Ctx): void {
-  if (content.shape.edges.length) addShape(lv, content.shape, 0);
+  if (content.shape.edges.length) addShape(lv, content.shape, 0, ctx);
   // Segmentos: o desenho solto e os grupos até a primeira instância são o 0; cada instância, índice + 1; os grupos depois de uma instância, o índice do primeiro + 1.
   let afterInstance = false;
   content.elements.forEach((e, idx) => {
@@ -631,11 +643,13 @@ export function* buildSwfMovieSteps(doc: Doc, opts: SwfBuildOptions): Generator<
   const hit = byOpts.get(key);
   if (hit) return hit;
   const smoothing = new Map((doc.media ?? []).flatMap((m) => (m.kind === 'bitmap' ? [[m.id, m.smoothing === true] as const] : [])));
-  const ctx: Ctx = { library: doc.library ?? [], opts, definitions: new Map(), sprites: new Map(), buttons: new Map(), smoothing, exact: null, time: 0, fontUses: [], fontItems: (doc.media ?? []).filter((m): m is FontItem => m.kind === 'font') };
+  // O arquivo não tem hachura: ela entra como o vetor recortado (a cópia convertida; o memo acima segue pelo documento de partida).
+  const flat = convertHatchDocument(doc).doc;
+  const ctx: Ctx = { library: flat.library ?? [], opts, definitions: new Map(), sprites: new Map(), buttons: new Map(), smoothing, exact: null, time: 0, fontUses: [], fontItems: (doc.media ?? []).filter((m): m is FontItem => m.kind === 'font') };
   // As cenas em sequência (as definições são do filme todo): o rótulo de cada quadro vem da cena dele e o índice em `frames` já é o quadro do filme.
   const frames: SwfFrame[] = [];
   const scenes: { name: string; start: number }[] = [];
-  for (const t of doc.timelines) {
+  for (const t of flat.timelines) {
     scenes.push({ name: t.name, start: frames.length });
     for (let f = 0, count = Math.max(1, timelineFrameCount(t)); f < count; f++) {
       frames.push(buildFrame(ctx, t, f, true));

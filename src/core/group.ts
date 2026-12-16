@@ -5,7 +5,7 @@ import { compose, IDENTITY, isIdentity, translation, type Matrix } from './affin
 import { hasPixelBuffer, type ChainLevel } from './bitmapSampling';
 import { gridApply } from './fixedMatrix';
 import { frameContentAt, type Doc, type FrameContent, type FrameElement, type GroupElement } from './document';
-import { bitmapBox, bitmapTouchesRect, hitsBitmap } from './bitmap';
+import { bitmapBox, bitmapBreakShape, bitmapTouchesRect, hitsBitmap } from './bitmap';
 import { hitsText, textBox, textTouchesRect } from './text/element';
 import { breakApartTexts } from './text/breakApart';
 import type { FontEnvironment } from './text/fonts';
@@ -636,7 +636,6 @@ function withoutMasking(list: readonly FrameElement[]): FrameElement[] {
 /** Modify > Ungroup (Ctrl+Shift+G) e Break Apart (Ctrl+B) nos grupos selecionados. null = nenhum grupo selecionado. */
 export function breakApartSelection(content: FrameContent, sel: FrameSelection | null, env?: FontEnvironment): FrameEdit | null {
   if (!sel || sel.groups.length === 0) return null;
-  if (sel.groups.some((i) => content.elements[i]?.bitmap)) return null;
   // O campo de texto quebra pela regra própria (letras e depois forma); o que sobra da seleção segue pela regra dos grupos.
   if (sel.groups.some((i) => content.elements[i]?.text)) {
     if (!env) return null;
@@ -651,13 +650,34 @@ export function breakApartSelection(content: FrameContent, sel: FrameSelection |
   const hadParts = hasShapeParts(sel);
   const base = hadParts ? commitSelection(sel.lifted) : content.shape;
   const chosen = new Set(sel.groups);
+  // O bitmap vira a forma preenchida com ele; o que a matriz achata não vira nada e fica como está.
+  const bitmapPieces = new Map<number, Shape>();
+  for (const i of chosen) {
+    const piece = content.elements[i]?.bitmap ? bitmapBreakShape(content.elements[i]!) : null;
+    if (piece) bitmapPieces.set(i, piece);
+  }
+  const withBitmap = bitmapPieces.size > 0;
+  // Só bitmaps que não viram forma: nada muda, sem passo.
+  if (!withBitmap && sel.groups.every((i) => content.elements[i]?.bitmap)) return null;
   let shape = base;
-  let contents = emptyShape();
+  // Com bitmap na seleção a parte solta selecionada continua selecionada: o original a deixa com o que saiu dos elementos (sem bitmap ela se perde).
+  let contents = hadParts && withBitmap ? floatingAtOffset(sel.lifted) : emptyShape();
   const elements: FrameElement[] = [];
   const inner: number[] = [];
   content.elements.forEach((element, i) => {
     if (!chosen.has(i)) {
       elements.push(element);
+      return;
+    }
+    if (element.bitmap) {
+      const piece = bitmapPieces.get(i);
+      if (!piece) {
+        elements.push(element);
+        return;
+      }
+      // Na ordem da pilha, como o grupo: o de cima funde por último e corta o de baixo.
+      shape = mergeShapes(shape, piece);
+      contents = mergeShapes(contents, piece);
       return;
     }
     // O conteúdo sai com a transformação do grupo aplicada; o de dentro leva a matriz composta.
@@ -672,7 +692,7 @@ export function breakApartSelection(content: FrameContent, sel: FrameSelection |
     }
   });
   const next: FrameContent = { shape, elements };
-  if (hadParts) return { content: next, selection: null };
+  if (hadParts && !withBitmap) return { content: next, selection: null };
   const lifted = liftContent(shape, contents);
   return { content: next, selection: { lifted, groups: inner } };
 }
@@ -680,7 +700,7 @@ export function breakApartSelection(content: FrameContent, sel: FrameSelection |
 /** Ungroup habilitado: algum elemento selecionado e nenhuma instância entre eles. */
 export function ungroupEnabled(content: FrameContent, sel: FrameSelection | null): boolean {
   if (!sel || sel.groups.length === 0) return false;
-  // O Break Apart de bitmap faria preenchimento de bitmap (fora do escopo): desabilitado, como na instância.
+  // Como no original, o Ungroup fica desabilitado no bitmap e na instância (o Break Apart é que os separa; o do bitmap é o que dá a forma preenchida com ele).
   // Texto também desabilita o Ungroup (o Break Apart de texto é outro comando).
   return !sel.groups.some((i) => content.elements[i] && isMatrixOnly(content.elements[i]!));
 }

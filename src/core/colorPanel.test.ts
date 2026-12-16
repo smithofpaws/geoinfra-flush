@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { BITMAP_CELL_PX, BITMAP_THUMB_PX, COLOR_MENU_COMMANDS, FACTORY_COLOR_PANEL_PREFS, bitmapCellChange, bitmapThumbBox, bitmapTypeEnabled, bitmapTypeStep, chosenBitmap, colorBitmapList, colorMenuMarks, importedBitmapChange, colorPanelPaint, gradientEditChange, gradientSwatchChange, paintTypeOf, parseColorPanelPrefs, pickerGradientChange, serializeColorPanelPrefs, typeChange } from './colorPanel';
+import { BITMAP_CELL_PX, BITMAP_THUMB_PX, COLOR_MENU_COMMANDS, FACTORY_COLOR_PANEL_PREFS, PAINT_TYPES, bitmapCellChange, bitmapThumbBox, bitmapTypeEnabled, bitmapTypeStep, chosenBitmap, chosenHatch, colorBitmapList, colorHatchList, colorMenuMarks, hatchCellChange, hatchCellFill, hatchColorChange, hatchListShown, hatchTypeOption, hatchTypeStep, importedBitmapChange, markedBitmapCell, colorPanelPaint, gradientEditChange, gradientSwatchChange, mixerColorOf, mixerFieldsShown, paintTypeOf, parseColorPanelPrefs, pickerGradientChange, serializeColorPanelPrefs, typeChange } from './colorPanel';
+import { HATCH_PRESETS } from './hatch';
 import { DEFAULT_GRADIENT, gradientLook, withMatrix } from './gradient';
-import type { MediaItem } from './document';
+import type { MediaItem, SymbolItem } from './document';
 import { DEFAULT_TOOLBAR, toolbarAfter, toolbarStyle, type ToolbarPaint } from './repaint';
-import { bitmapFill, gradientFill } from './shape';
+import { bitmapFill, gradientFill, hatchFill } from './shape';
 import { GRADIENT_SWATCHES } from './swatches';
 import { IDENTITY } from './affine';
 
@@ -171,11 +172,154 @@ describe('Type Bitmap', () => {
     expect(bitmapThumbBox(2, 2000)).toEqual({ x: 12, y: 0, w: 1, h: 26 });
   });
 
+  it('markedBitmapCell: a barra marca o último escolhido na lista, não o bitmap pego pelo Eyedropper; a seleção marca o dela', () => {
+    const faixas = { mediaId: 'media-2', width: 48, height: 96 };
+    const azulejo = { mediaId: 'media-1', width: 120, height: 80 };
+    // Escolhido na lista ou pelo Type: a barra e o último escolhido são o mesmo item.
+    const fromList = toolbarAfter(bar, { kind: 'fillBitmap', bitmap: faixas });
+    expect(markedBitmapCell('fill', null, fromList)).toBe('media-2');
+    // O Eyedropper pôs o azulejo na barra sem mexer no último escolhido: a célula marcada é a de antes (nenhuma, se nenhuma foi clicada).
+    expect(markedBitmapCell('fill', null, { ...fromList, fillBitmap: azulejo })).toBe('media-2');
+    expect(markedBitmapCell('fill', null, { ...bar, fillBitmap: azulejo })).toBeUndefined();
+    // Sem bitmap na barra não há lista; a caixa do traço nunca marca.
+    expect(markedBitmapCell('fill', null, { ...bar, lastBitmap: 'media-2' })).toBeUndefined();
+    expect(markedBitmapCell('stroke', null, fromList)).toBeUndefined();
+    // Mostrando a seleção: o bitmap dela, qualquer que seja a barra.
+    const selected = { fill: bitmapFill({ mediaId: 'media-1', matrix: IDENTITY }), stroke: null };
+    expect(markedBitmapCell('fill', selected, fromList)).toBe('media-1');
+    // A seleção sem preenchimento mostra a barra; com preenchimento sólido, nada.
+    expect(markedBitmapCell('fill', { fill: null, stroke: { color: '#000000' } }, fromList)).toBe('media-2');
+    expect(markedBitmapCell('fill', { fill: { color: '#112233' }, stroke: null }, fromList)).toBeUndefined();
+    expect(markedBitmapCell('stroke', selected, fromList)).toBeUndefined();
+  });
+
   it('Add Swatch fica cinza com Type Bitmap', () => {
     const shown = bitmapFill({ mediaId: 'media-1', matrix: IDENTITY });
     expect([...colorMenuMarks('rgb', shown).disabled]).toEqual(['Add Swatch']);
     expect([...colorMenuMarks('rgb', shown).checked]).toEqual(['RGB']);
     expect([...colorMenuMarks('hsb', { color: '#ff0000' }).disabled]).toEqual([]);
     expect(paintTypeOf(shown)).toBe('bitmap');
+  });
+});
+
+describe('Type Hatch', () => {
+  const sym = (id: string, name: string, hatch = true): SymbolItem => ({ id, name, symbolType: 'graphic', ...(hatch ? { hatch: true as const } : {}), timeline: { name, layers: [] } });
+  const library = [sym('sym-3', 'Xadrez'), sym('sym-1', 'bolinhas'), sym('sym-2', 'Botão', false), sym('sym-4', 'Alpha')];
+  const grid = hatchFill({ source: { preset: 'grid' }, matrix: IDENTITY, color: '#336699' });
+  const bySymbol = hatchFill({ source: { symbolId: 'sym-1' }, matrix: IDENTITY });
+
+  it('o Type tem Hatch depois de Bitmap só na caixa do preenchimento', () => {
+    expect(PAINT_TYPES).toEqual(['none', 'solid', 'linear', 'radial', 'bitmap', 'hatch']);
+    expect(paintTypeOf(grid)).toBe('hatch');
+    expect(paintTypeOf(bySymbol)).toBe('hatch');
+    expect(hatchTypeOption('fill', true, null)).toBe('enabled');
+    expect(hatchTypeOption('stroke', true, null)).toBe('absent');
+    expect(hatchTypeOption('stroke', true, grid)).toBe('absent');
+    // O Type escolhido não vira mudança pelo typeChange: o caminho é próprio, como o do Bitmap.
+    expect(typeChange('fill', 'hatch', { color: '#ff0000' }, bar)).toBeNull();
+    expect(typeChange('fill', 'solid', grid, bar)).toEqual({ kind: 'fillColor', color: '#ff0000' });
+    expect(typeChange('fill', 'linear', grid, bar)).toMatchObject({ kind: 'fillGradient', gesture: 'typeFromSolid' });
+  });
+
+  it('com as opções do Flush desligadas o Type não oferece Hatch e só mostra a que já está', () => {
+    expect(hatchTypeOption('fill', false, null)).toBe('absent');
+    expect(hatchTypeOption('fill', false, { color: '#ff0000' })).toBe('absent');
+    expect(hatchTypeOption('fill', false, grid)).toBe('disabled');
+    expect(hatchTypeOption('fill', false, bySymbol)).toBe('disabled');
+    expect(hatchTypeOption('stroke', false, grid)).toBe('absent');
+    const list = colorHatchList(library);
+    expect(hatchTypeStep('fill', null, bar, list, false)).toBeNull();
+    expect(hatchCellChange('fill', list[0]!, null, bar, false)).toBeNull();
+    // A lista no pé só aparece com a hachura mostrada e as opções ligadas.
+    expect(hatchListShown(grid, true)).toBe(true);
+    expect(hatchListShown(grid, false)).toBe(false);
+    expect(hatchListShown({ color: '#ff0000' }, true)).toBe(false);
+    expect(hatchListShown(null, true)).toBe(false);
+    // A cor do Color dá sólido com a caixa desmarcada.
+    expect(hatchColorChange({ kind: 'fillColor', color: '#00ff00' }, grid, false)).toEqual({ kind: 'fillColor', color: '#00ff00' });
+  });
+
+  it('a lista de hachuras traz as oito prontas e depois os símbolos Hatch por nome', () => {
+    const list = colorHatchList(library);
+    expect(list.slice(0, 8).map((c) => c.name)).toEqual(['Diagonal', 'Diagonal Reverse', 'Crosshatch', 'Horizontal', 'Vertical', 'Grid', 'Dots', 'Brick']);
+    expect(list.slice(0, 8).map((c) => c.source)).toEqual(HATCH_PRESETS.map((preset) => ({ preset })));
+    // Só os símbolos com a marca, por nome (sem diferenciar maiúsculas), desempate pelo id.
+    expect(list.slice(8)).toEqual([
+      { source: { symbolId: 'sym-4' }, name: 'Alpha' },
+      { source: { symbolId: 'sym-1' }, name: 'bolinhas' },
+      { source: { symbolId: 'sym-3' }, name: 'Xadrez' },
+    ]);
+    expect(colorHatchList([sym('b', 'a'), sym('a', 'a')]).slice(8).map((c) => c.source)).toEqual([{ symbolId: 'a' }, { symbolId: 'b' }]);
+    expect(colorHatchList([])).toHaveLength(8);
+  });
+
+  it('Type Hatch escolhe a última hachura ou Diagonal', () => {
+    const list = colorHatchList(library);
+    expect(chosenHatch(bar, list).source).toEqual({ preset: 'diagonal' });
+    expect(chosenHatch({ ...bar, lastHatch: { preset: 'brick' } }, list).source).toEqual({ preset: 'brick' });
+    expect(chosenHatch({ ...bar, lastHatch: { symbolId: 'sym-1' } }, list).name).toBe('bolinhas');
+    // A que saiu da lista (símbolo apagado) cai em Diagonal.
+    expect(chosenHatch({ ...bar, lastHatch: { symbolId: 'sym-9' } }, list).source).toEqual({ preset: 'diagonal' });
+    // O passo: a pronta pega a cor da barra; o símbolo não leva cor; nada na caixa do traço nem com Hatch já mostrado.
+    expect(hatchTypeStep('fill', { color: '#ff0000' }, bar, list, true)).toEqual({ kind: 'fillHatch', source: { preset: 'diagonal' }, color: '#ff0000' });
+    expect(hatchTypeStep('fill', null, { ...bar, lastHatch: { symbolId: 'sym-1' } }, list, true)).toEqual({ kind: 'fillHatch', source: { symbolId: 'sym-1' } });
+    expect(hatchTypeStep('stroke', { color: '#ff0000' }, bar, list, true)).toBeNull();
+    expect(hatchTypeStep('fill', grid, bar, list, true)).toBeNull();
+    // Vindo de gradiente ou de bitmap também escolhe.
+    expect(hatchTypeStep('fill', gradientFill(DEFAULT_GRADIENT), bar, list, true)).toMatchObject({ kind: 'fillHatch' });
+  });
+
+  it('a célula de uma pronta pega a cor da barra ou a da pronta mostrada', () => {
+    const list = colorHatchList(library);
+    const dots = list.find((c) => c.name === 'Dots')!;
+    // Sem pronta mostrada: a cor da barra.
+    expect(hatchCellFill(dots, { color: '#123456' }, bar)).toEqual(hatchFill({ source: { preset: 'dots' }, matrix: IDENTITY, color: '#ff0000' }));
+    expect(hatchCellFill(dots, null, bar).hatch!.color).toBe('#ff0000');
+    // Com uma pronta mostrada: a cor dela.
+    expect(hatchCellFill(dots, grid, bar)).toEqual(hatchFill({ source: { preset: 'dots' }, matrix: IDENTITY, color: '#336699' }));
+    // Com a de símbolo mostrada (sem cor): a da barra. O símbolo da lista não leva cor, com o que estiver mostrado.
+    expect(hatchCellFill(dots, bySymbol, bar).hatch!.color).toBe('#ff0000');
+    const symbolCell = list.find((c) => c.name === 'Xadrez')!;
+    expect(hatchCellFill(symbolCell, grid, bar)).toEqual(hatchFill({ source: { symbolId: 'sym-3' }, matrix: IDENTITY }));
+    // A mudança da célula: a fonte e a cor da miniatura.
+    expect(hatchCellChange('fill', dots, grid, bar, true)).toEqual({ kind: 'fillHatch', source: { preset: 'dots' }, color: '#336699' });
+    expect(hatchCellChange('fill', symbolCell, grid, bar, true)).toEqual({ kind: 'fillHatch', source: { symbolId: 'sym-3' } });
+    expect(hatchCellChange('stroke', dots, grid, bar, true)).toBeNull();
+  });
+
+  it('com uma pronta mostrada a cor do Color recolore as linhas', () => {
+    const asFill = (color: string) => ({ kind: 'fillColor', color }) as const;
+    expect(hatchColorChange(asFill('#00ff00'), grid, true)).toEqual({ kind: 'fillHatch', source: { preset: 'grid' }, color: '#00ff00' });
+    // A cor com alfa vai inteira.
+    expect(hatchColorChange(asFill('#00ff0080'), grid, true)).toEqual({ kind: 'fillHatch', source: { preset: 'grid' }, color: '#00ff0080' });
+    // O resto volta igual: sem pronta mostrada, com a de símbolo, com sólido, e as outras mudanças.
+    expect(hatchColorChange(asFill('#00ff00'), bySymbol, true)).toEqual(asFill('#00ff00'));
+    expect(hatchColorChange(asFill('#00ff00'), { color: '#ff0000' }, true)).toEqual(asFill('#00ff00'));
+    expect(hatchColorChange(asFill('#00ff00'), null, true)).toEqual(asFill('#00ff00'));
+    expect(hatchColorChange({ kind: 'strokeColor', color: '#00ff00' }, grid, true)).toEqual({ kind: 'strokeColor', color: '#00ff00' });
+    expect(hatchColorChange({ kind: 'noFill' }, grid, true)).toEqual({ kind: 'noFill' });
+  });
+
+  it('a hachura de símbolo esconde os campos de cor', () => {
+    expect(mixerFieldsShown(grid)).toBe(true);
+    expect(mixerColorOf(grid)).toBe('#336699');
+    expect(mixerColorOf(hatchFill({ source: { preset: 'dots' }, matrix: IDENTITY }))).toBe('#000000');
+    expect(mixerFieldsShown(bySymbol)).toBe(false);
+    expect(mixerColorOf(bySymbol)).toBeNull();
+    // O bitmap segue sem campos; o sólido e o gradiente, como hoje; None não tem cor.
+    const bitmap = bitmapFill({ mediaId: 'media-1', matrix: IDENTITY });
+    expect(mixerFieldsShown(bitmap)).toBe(false);
+    expect(mixerColorOf(bitmap)).toBeNull();
+    expect(mixerFieldsShown({ color: '#ff0000' })).toBe(true);
+    expect(mixerColorOf({ color: '#ff0000' })).toBe('#ff0000');
+    expect(mixerFieldsShown(null)).toBe(false);
+    expect(mixerColorOf(null)).toBeNull();
+    expect(mixerColorOf(gradientFill(DEFAULT_GRADIENT))).toBe(gradientFill(DEFAULT_GRADIENT).color);
+  });
+
+  it('Add Swatch fica cinza com Type Hatch', () => {
+    expect([...colorMenuMarks('rgb', grid).disabled]).toEqual(['Add Swatch']);
+    expect([...colorMenuMarks('hsb', bySymbol).disabled]).toEqual(['Add Swatch']);
+    expect([...colorMenuMarks('rgb', grid).checked]).toEqual(['RGB']);
   });
 });

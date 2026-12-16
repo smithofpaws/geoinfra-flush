@@ -18,9 +18,9 @@ import type { PlacedSelection } from '../selection';
 import { DEFAULT_OVAL_OPTIONS, ovalFieldValue, ovalSpan, type OvalField, type OvalOptions } from '../ovalOptions';
 import { RECTANGLE_RADIUS_LIMIT, ZERO_RADII, cornerRadiusValue, type CornerRadii } from '../rectangleOptions';
 import type { Fill, Shape, Stroke } from '../shape';
-import { clampFontSize } from '../text/textProps';
+import { clampFontSize, styleFlagsOf } from '../text/textProps';
 import { addTextElement, newTextFieldWithText, textColorOf, type TextToolAttributes } from '../text/textTool';
-import { faceInFamily, isDeviceName, type FontEnvironment } from '../text/fonts';
+import { faceInFamily, faceStyleName, isDeviceName, type FontEnvironment } from '../text/fonts';
 import type { McpEdit, McpEditEnv } from './edit';
 import { readColor, readPoint, toolbarWith } from './args';
 import { failOutcome, objectIdAt, okOutcome, resolveLayerArg, type McpOutcome } from './world';
@@ -284,25 +284,38 @@ export function drawPath(view: Doc, at: DrawTarget, env: McpEditEnv, args: Args)
 
 // ---- add_text ----
 
-/** Os atributos do campo de add_text (a fonte conferida no catálogo: família instalada ou fonte de dispositivo). O renderer chama antes para carregar a fonte. */
+/** O erro da família que o catálogo não tem: diz por onde achar uma (a lista e o arquivo de fonte). */
+const notInstalledText = (name: string): string => `Font "${name}" is not installed. Call list_fonts to see the fonts, or load_font to load a font file.`;
+
+/**
+ * Os atributos do campo de add_text (a fonte conferida no catálogo: família instalada, carregada ou fonte de dispositivo). O renderer chama antes para carregar a fonte.
+ * `style` escolhe a face da família (`font` ou a da Text) pelo nome do estilo da lista Style, como o Style do Properties: a face dá negrito, itálico e PostScript; sem ela os
+ * quatro nomes padrão viram negrito e itálico e a face vem do catálogo. O PostScript que a Text guardava só vale enquanto a face e os flags não mudam.
+ */
 export function addTextAttrs(base: TextToolAttributes, fonts: FontEnvironment, args: Args): McpOutcome<TextToolAttributes> {
+  if (args.style !== undefined && (args.bold !== undefined || args.italic !== undefined)) return bad('give style or bold and italic, not both');
   let face = base.face;
   if (args.font !== undefined) {
     const name = args.font as string;
     const installed = isDeviceName(name) || fonts.catalog.some((f) => faceInFamily(f, name));
-    if (!installed) return failOutcome(`Font "${name}" is not installed.`);
+    if (!installed) return failOutcome(notInstalledText(name));
     face = name;
   }
   const size = args.size === undefined ? base.size : clampFontSize(args.size as number);
   if (size === null) return bad('size must be a number');
-  return okOutcome({
-    ...base,
-    face,
-    size,
-    bold: typeof args.bold === 'boolean' ? args.bold : base.bold,
-    italic: typeof args.italic === 'boolean' ? args.italic : base.italic,
-    textType: 'static',
-  });
+  let bold = typeof args.bold === 'boolean' ? args.bold : base.bold;
+  let italic = typeof args.italic === 'boolean' ? args.italic : base.italic;
+  let postScript = base.postScript;
+  if (typeof args.style === 'string') {
+    const style = args.style;
+    const hit = isDeviceName(face) ? undefined : fonts.catalog.find((f) => faceInFamily(f, face) && faceStyleName(f).toLowerCase() === style.toLowerCase());
+    const flags = hit ?? styleFlagsOf(style);
+    if (!flags) return failOutcome(`Font "${face}" has no style "${style}".`);
+    bold = flags.bold;
+    italic = flags.italic;
+    postScript = hit ? hit.postScript : '';
+  } else if (face !== base.face || bold !== base.bold || italic !== base.italic) postScript = '';
+  return okOutcome({ ...base, face, size, bold, italic, postScript, textType: 'static' });
 }
 
 export function addText(view: Doc, at: DrawTarget, env: McpEditEnv, args: Args): McpOutcome<McpEdit> {

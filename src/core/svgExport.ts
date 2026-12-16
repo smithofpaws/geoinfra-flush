@@ -12,6 +12,7 @@ import { childInsideLayer, rasterOf } from './filterRaster';
 import { segmentBounds, type Box, type Point, type Segment } from './geometry';
 import { gradientCanvasStops, gradientSpan, GRADIENT_HALF_PX, linearAxis, overflowScale, radialCircle, type Gradient } from './gradient';
 import { isEmptyInstance, isLoopBlank } from './group';
+import { convertHatchSource } from './hatchConvert';
 import { isFolder } from './layers';
 import { maskClipAt, isTweenPart } from './mask';
 import { roughPaint } from './roughStroke';
@@ -283,7 +284,9 @@ function clipPathMarkup(id: string, parts: readonly (Shape | TweenFrame)[]): str
  * O miolo do SVG de um quadro: os <defs> (gradientes e clipPaths, ids com o prefixo) e o corpo (uma <g> por camada), sem o <svg> em volta.
  * `exportSvg` embrulha isto; a impressão põe vários quadros num documento só, cada um com o seu prefixo.
  */
-export function frameSvgParts(source: ExportSource, idPrefix: string, fonts?: FontEnvironment): { readonly defs: string; readonly body: string } {
+export function frameSvgParts(original: ExportSource, idPrefix: string, fonts?: FontEnvironment): { readonly defs: string; readonly body: string } {
+  // A hachura entra como o vetor recortado (o SVG e a impressão não têm hachura); sem hachura a fonte é a mesma.
+  const source = convertHatchSource(original).source;
   const w = new Writer(idPrefix, fonts);
   const t = exportTimeline(source.timeline);
   const roles = exportMaskRoles(t);

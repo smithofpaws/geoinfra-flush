@@ -100,7 +100,7 @@ const DXF_TEXTS = [SAMPLE_DXF, SAMPLE_DXF.replace('$EXTMAX', '$X'), '0\nSECTION\
 /** Os SVG do sorteio: bom, com o que não é lido (as notas), malformado, sem nada e com o viewBox que desliga o desenho. */
 const SVG_TEXTS = [SAMPLE_SVG, '<svg><text>a</text><rect width="5" height="5" stroke="red" stroke-dasharray="2"/></svg>', '<svg><g></svg>', '<svg/>', '<svg viewBox="0 0 0 0"><rect width="1" height="1"/></svg>'];
 
-/** Uma chamada que dá certo no começo, para cada uma das 48 (o Record obriga ferramenta nova a entrar). */
+/** Uma chamada que dá certo no começo, para cada uma das 53 (o Record obriga ferramenta nova a entrar). */
 export const MCP_VALID_ARGS: Readonly<Record<McpToolName, Readonly<Record<string, unknown>>>> = {
   list_documents: {},
   get_document: {},
@@ -153,6 +153,8 @@ export const MCP_VALID_ARGS: Readonly<Record<McpToolName, Readonly<Record<string
   export_image: { path: `${DIR}\\a.png` },
   export_movie: { path: `${DIR}\\a.gif` },
   export_html: { path: `${DIR}\\a.html` },
+  list_fonts: {},
+  load_font: { path: `${DIR}\\a.ttf` },
 };
 
 /**
@@ -314,6 +316,8 @@ const WEIGHTS: Readonly<Record<McpToolName, number>> = {
   export_image: 1,
   export_movie: 1,
   export_html: 1,
+  list_fonts: 1,
+  load_font: 1,
 };
 const TOOL_NAMES = Object.keys(WEIGHTS) as McpToolName[];
 const TOTAL_WEIGHT = TOOL_NAMES.reduce((sum, name) => sum + WEIGHTS[name], 0);
@@ -321,6 +325,8 @@ const TOTAL_WEIGHT = TOOL_NAMES.reduce((sum, name) => sum + WEIGHTS[name], 0);
 const COLORS = ['#ff0000', '#00ff00', '#0000ff', '#000000', '#ffffff', '#ffcc00', '#f0f', '#336699'];
 const WORDS = ['Hello', 'W', 'Ab\nCd', 'a b c', 'Wide  words', '1234567890', ' ', 'WWWWWWWWWWWWWWWWWWWW'];
 const NAMES = ['Sky', 'Layer 9', 'Ball', 'Sym', 'x', 'A very long name for a layer or a label'];
+/** Os caminhos do load_font do sorteio: de fonte, de coleção, de WOFF (o main recusa pelo conteúdo), nome reservado, relativo e com `:`. */
+const FONT_PATHS = ['C:\\flush-hostile\\a.ttf', 'C:\\flush-hostile\\b.otc', 'C:\\flush-hostile\\c.woff', 'C:\\flush-hostile\\CON.ttf', 'relative.ttf', 'C:\\flush-hostile\\a:b.ttf'];
 const PATHS = ['C:\\flush-hostile\\a.nfl', 'C:\\flush-hostile\\a.flu', 'C:\\flush-hostile\\b.png', 'C:\\flush-hostile\\c.gif', 'C:\\flush-hostile\\d.svg', 'C:\\flush-hostile\\f.dxf', 'C:\\flush-hostile\\e.swf', 'C:\\flush-hostile\\CON.nfl', 'C:\\flush-hostile\\a.fla', 'C:\\flush-hostile\\CON.fla', 'relative.nfl', 'C:\\flush-hostile\\a:b.png'];
 
 /** As ferramentas do sorteio e os pontos por chamada: o argumento hostil entra em 25 % das chamadas e o `busy`, em 5 %. */
@@ -431,7 +437,7 @@ const GENERATORS: Readonly<Record<McpToolName, Generator>> = {
     y: coord(d),
     text: d.pick(WORDS),
     ...(d.chance(0.4) ? { size: d.pick([0, 1, 8, 12, 24, 60, 200]) } : {}),
-    ...(d.chance(0.2) ? { bold: d.chance(0.5), italic: d.chance(0.5) } : {}),
+    ...(d.chance(0.2) ? { bold: d.chance(0.5), italic: d.chance(0.5) } : d.chance(0.2) ? { style: d.pick(['Regular', 'Bold', 'Black']) } : {}),
     ...(d.chance(0.4) ? { color: color(d) } : {}),
     ...onLayer(d, f),
   }),
@@ -496,6 +502,8 @@ const GENERATORS: Readonly<Record<McpToolName, Generator>> = {
   export_image: (d) => ({ path: d.pick(PATHS), ...(d.chance(0.3) ? { width: d.int(1, 600) } : {}), ...(d.chance(0.2) ? { frame: frame(d) } : {}) }),
   export_movie: (d) => ({ path: d.pick(PATHS), ...(d.chance(0.2) ? { overwrite: true } : {}) }),
   export_html: (d) => ({ path: d.pick(PATHS), ...(d.chance(0.2) ? { overwrite: true } : {}), ...(d.chance(0.3) ? { fitToWindow: d.chance(0.5) } : {}) }),
+  list_fonts: (d) => (d.chance(0.5) ? { source: d.pick(['installed', 'loaded', 'device']) } : {}),
+  load_font: (d) => ({ path: d.pick(FONT_PATHS) }),
 };
 
 /** Troca um argumento por um valor hostil: um do nível de cima, um campo aninhado de objeto, o 1º item de uma lista, ou uma chave de nome de propriedade. */

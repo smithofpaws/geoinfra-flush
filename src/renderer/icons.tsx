@@ -716,6 +716,8 @@ export const Icon = {
   ),
   symbolMovieClip: svg(<><rect x="2.5" y="6.5" width="12" height="8" /><path d="M2.5 6.5 L3.5 2.5 L14.5 4.5 L14.5 6.5 M6.5 3.5 L5.5 6.5 M10.5 4.5 L9.5 6.5" /></>),
   symbolButton: svg(<><rect x="1.5" y="5.5" width="12" height="7" rx="2" /><path d="M5.5 8.5 L11.5 8.5" /></>),
+  // Hatch (função do Flush): uma moldura cortada por linhas diagonais (desenho próprio).
+  symbolHatch: svg(<><rect x="1.5" y="2.5" width="13" height="11" /><path d="M1.5 9.5 L8.5 2.5 M1.5 13.5 L12.5 2.5 M5.5 13.5 L14.5 4.5 M9.5 13.5 L14.5 8.5" /></>),
   // Bitmap e som na Library (desenhos próprios): uma moldura com um sol e uma colina; um alto-falante com duas ondas.
   bitmap: svg(<><rect x="1.5" y="2.5" width="13" height="11" /><circle cx="5.5" cy="6.5" r="1" /><path d="M2.5 12.5 L6.5 8.5 L9.5 11.5 L11.5 9.5 L14.5 12.5" /></>),
   /** O "T" do cabeçalho do Properties de um campo de texto (desenho próprio): a barra de cima e o pé. */

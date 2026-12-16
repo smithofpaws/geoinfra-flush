@@ -29,9 +29,11 @@ import {
   directedSeg,
   emptyShape,
   gradientFill,
+  hatchFill,
   loopArea,
   mergeShapes,
   paintKey,
+  sameHatchSource,
   shapeFaces,
   strokePaintOf,
   withStrokePaint,
@@ -457,8 +459,19 @@ function lerpGradient(a: Gradient, b: Gradient, f: number): Gradient {
   };
 }
 
-/** Cada canal (com o alfa) em linha reta, arredondado; gradientes pelos ponteiros e pela matriz (grad-*). */
+/** Cada canal (com o alfa) em linha reta, arredondado; gradientes pelos ponteiros e pela matriz (grad-*); a hachura da mesma fonte pela matriz e pela cor das linhas, qualquer outro par com hachura fica na pintura de partida. */
 export function lerpFill(a: Fill, b: Fill, f: number): Fill {
+  if (a.hatch || b.hatch) {
+    if (!a.hatch || !b.hatch || !sameHatchSource(a.hatch.source, b.hatch.source)) return a;
+    const [m, k] = [a.hatch.matrix, b.hatch.matrix];
+    // Só a pronta tem cor (o símbolo traz as próprias); sem a cor num dos lados, o preto de uma pronta sem cor.
+    const color = 'preset' in a.hatch.source && (a.hatch.color !== undefined || b.hatch.color !== undefined) ? lerpColor(a.hatch.color ?? '#000000', b.hatch.color ?? '#000000', f) : undefined; // doc-color: a pronta sem cor desenha em preto
+    return hatchFill({
+      source: a.hatch.source,
+      matrix: { a: lerp(m.a, k.a, f), b: lerp(m.b, k.b, f), c: lerp(m.c, k.c, f), d: lerp(m.d, k.d, f), tx: lerp(m.tx, k.tx, f), ty: lerp(m.ty, k.ty, f) },
+      ...(color !== undefined ? { color } : {}),
+    });
+  }
   if (!a.gradient && !b.gradient) return { color: lerpColor(a.color, b.color, f) };
   const ga = a.gradient ?? solidAs(a.color, b.gradient!);
   const gb = b.gradient ?? solidAs(b.color, a.gradient!);
@@ -566,6 +579,7 @@ const quantSeg = (s: Segment): Segment => (s.line ? lineSeg(quantize(s.a), quant
 const collapsed = (s: Segment): boolean => s.a[0] === s.b[0] && s.a[1] === s.b[1] && (s.line || (s.c[0] === s.a[0] && s.c[1] === s.a[1]));
 
 function gridPaint(p: Fill): Fill {
+  if (p.hatch) return { ...p, hatch: { ...p.hatch, matrix: gridMatrix(p.hatch.matrix) } };
   return p.gradient ? { ...p, gradient: { ...p.gradient, matrix: gridMatrix(p.gradient.matrix) } } : p;
 }
 

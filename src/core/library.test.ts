@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { IDENTITY } from './affine';
 import { MISSING_BITMAP_FILL_COLOR } from './bitmapFill';
 import { createDocument, frameContentAt, setFrameContent, type Doc, type FrameElement, type GroupElement, type MediaItem, type SymbolItem } from './document';
-import { bitmapFill, mergeShapes, rectangleShape, type Fill, type Shape } from './shape';
+import { bitmapFill, hatchFill, mergeShapes, rectangleShape, type Fill, type Shape } from './shape';
 import {
   LIBRARY_COLUMNS,
   checkLibraryName,
@@ -19,6 +19,8 @@ import {
   selectUnusedPlan,
   unusedLibraryItems,
   libraryCountLabel,
+  libraryDragIds,
+  libraryDropStaysAtRoot,
   libraryFolderTree,
   libraryPath,
   libraryRows,
@@ -32,7 +34,7 @@ import {
   setAllFoldersExpanded,
   setFoldersExpanded,
   setSymbolProperties,
-  solidifyMissingBitmapFills,
+  solidifyMissingFills,
   suggestedCopyName,
   suggestedDuplicateName,
   suggestedFolderName,
@@ -647,11 +649,132 @@ describe('apagar bitmap com preenchimentos usando', () => {
     const unused: Doc = { ...doc, media: [...doc.media!, item('media-3', 'grade.png')] };
     const out = deleteLibraryItems(unused, ['media-3'])!.doc;
     expect(frameContentAt(out, 0, 0)!.shape).toBe(frameContentAt(unused, 0, 0)!.shape);
-    expect(solidifyMissingBitmapFills(doc, new Set())).toBe(doc);
-    expect(solidifyMissingBitmapFills(doc, new Set(['media-9']))).toBe(doc);
+    expect(solidifyMissingFills(doc, new Set())).toBe(doc);
+    expect(solidifyMissingFills(doc, new Set(['media-9']))).toBe(doc);
     // Apagar os dois deixa tudo vermelho.
     const gone = deleteLibraryItems(doc, ['media-1', 'media-2'])!.doc;
     expect(gone.media).toBeUndefined();
     expect(fillsIn(frameContentAt(gone, 0, 0)!.shape).every((f) => f.color === MISSING_BITMAP_FILL_COLOR && !f.bitmap)).toBe(true);
+  });
+});
+
+describe('hachura de símbolo na Library', () => {
+  const hatchItem = (id: string, name: string, base: Doc): SymbolItem => ({
+    id,
+    name,
+    symbolType: 'graphic',
+    hatch: true,
+    timeline: { name, layers: [{ ...base.timelines[0]!.layers[0]!, keyframes: [{ ...base.timelines[0]!.layers[0]!.keyframes[0]!, shape: rectangleShape({ left: 0, top: 0, right: 10, bottom: 10 }, { color: '#00ff00' }, null) }] }] },
+  });
+  const withHatch = (id: string, x = 0): Shape => rectangleShape({ left: x, top: 0, right: x + 50, bottom: 50 }, hatchFill({ source: { symbolId: id }, matrix: IDENTITY }), { color: '#000000', thickness: 1 });
+  const presetHatch = (x: number): Shape => rectangleShape({ left: x, top: 0, right: x + 50, bottom: 50 }, hatchFill({ source: { preset: 'grid' }, matrix: IDENTITY, color: '#336699' }), null);
+  const fillsIn = (s: Shape) => s.edges.flatMap((e) => [e.left, e.right]).filter((f): f is Fill => !!f);
+
+  /** A hachura h1 pinta o desenho solto, um grupo, um Drawing Object e outro símbolo; h2 e uma pronta ficam para mostrar o que não muda. */
+  function scene(): Doc {
+    const base = createDocument();
+    const group: GroupElement = { kind: 'group', shape: withHatch('sym-1', 100), elements: [{ kind: 'group', shape: withHatch('sym-2', 200), elements: [] }] };
+    const object: GroupElement = { kind: 'group', shape: withHatch('sym-1', 300), elements: [], drawingObject: true };
+    const loose = mergeShapes(mergeShapes(withHatch('sym-1'), withHatch('sym-2', 400)), presetHatch(600));
+    const user: SymbolItem = {
+      id: 'sym-3',
+      name: 'Usuário',
+      symbolType: 'movieClip',
+      timeline: { name: 'Usuário', layers: [{ ...base.timelines[0]!.layers[0]!, keyframes: [{ ...base.timelines[0]!.layers[0]!.keyframes[0]!, shape: withHatch('sym-1', 500) }] }] },
+    };
+    return { ...setFrameContent(base, 0, 0, { shape: loose, elements: [group, object] }), library: [hatchItem('sym-1', 'Xadrez', base), hatchItem('sym-2', 'Tijolo', base), user] };
+  }
+
+  it('apagar um símbolo Hatch troca as hachuras dele por sólido vermelho em cenas, símbolos e grupos', () => {
+    const doc = scene();
+    const before = JSON.stringify(doc);
+    const { doc: after } = deleteLibraryItems(doc, ['sym-1'])!;
+    expect(JSON.stringify(doc)).toBe(before);
+    expect(after.library!.map((i) => i.id)).toEqual(['sym-2', 'sym-3']);
+    const content = frameContentAt(after, 0, 0)!;
+    // Desenho solto: a hachura de sym-1 vira vermelho; a de sym-2 e a pronta ficam.
+    const loose = fillsIn(content.shape);
+    expect(loose.some((f) => !f.hatch && f.color === MISSING_BITMAP_FILL_COLOR)).toBe(true);
+    expect(loose.some((f) => f.hatch && 'symbolId' in f.hatch.source && f.hatch.source.symbolId === 'sym-1')).toBe(false);
+    expect(loose.some((f) => f.hatch && 'symbolId' in f.hatch.source && f.hatch.source.symbolId === 'sym-2')).toBe(true);
+    expect(loose.some((f) => f.hatch && 'preset' in f.hatch.source)).toBe(true);
+    // Grupo, grupo dentro do grupo e Drawing Object.
+    const [group, object] = content.elements;
+    expect(fillsIn(group!.shape).every((f) => f.color === MISSING_BITMAP_FILL_COLOR && !f.hatch)).toBe(true);
+    expect(fillsIn(group!.elements[0]!.shape).every((f) => f.hatch !== undefined)).toBe(true);
+    expect(object!.drawingObject).toBe(true);
+    expect(fillsIn(object!.shape).every((f) => f.color === MISSING_BITMAP_FILL_COLOR && !f.hatch)).toBe(true);
+    // Outro símbolo da Library.
+    expect(fillsIn(after.library![1]!.timeline.layers[0]!.keyframes[0]!.shape).every((f) => f.color === MISSING_BITMAP_FILL_COLOR && !f.hatch)).toBe(true);
+    // O traço e a geometria não mudam.
+    expect(content.shape.edges.map((e) => e.seg)).toEqual(frameContentAt(doc, 0, 0)!.shape.edges.map((e) => e.seg));
+    expect(content.shape.edges.map((e) => e.stroke)).toEqual(frameContentAt(doc, 0, 0)!.shape.edges.map((e) => e.stroke));
+  });
+
+  it('o mesmo documento quando nenhuma hachura usa o símbolo apagado', () => {
+    const doc = scene();
+    const withOther: Doc = { ...doc, library: [...doc.library!, hatchItem('sym-9', 'Solto', createDocument())] };
+    const out = deleteLibraryItems(withOther, ['sym-9'])!.doc;
+    expect(frameContentAt(out, 0, 0)!.shape).toBe(frameContentAt(withOther, 0, 0)!.shape);
+    expect(solidifyMissingFills(doc, new Set(['sym-9']))).toBe(doc);
+    // Apagar os dois símbolos deixa o que era hachura de símbolo todo vermelho, e a pronta fica.
+    const gone = deleteLibraryItems(doc, ['sym-1', 'sym-2'])!.doc;
+    expect(fillsIn(frameContentAt(gone, 0, 0)!.shape).filter((f) => !f.hatch && f.color === MISSING_BITMAP_FILL_COLOR).length).toBeGreaterThan(0);
+    expect(fillsIn(frameContentAt(gone, 0, 0)!.shape).some((f) => f.hatch && 'preset' in f.hatch.source)).toBe(true);
+    // O bitmap e o símbolo apagados juntos.
+    const both: Doc = { ...doc, media: [{ kind: 'bitmap', id: 'media-1', name: 'a.png', width: 1, height: 1, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) } }] };
+    expect(deleteLibraryItems(both, ['sym-1', 'media-1'])!.doc.media).toBeUndefined();
+  });
+
+  it('a hachura conta como uso do símbolo', () => {
+    const doc = scene();
+    const uses = libraryUseCounts(doc);
+    // sym-1: desenho solto, grupo, Drawing Object e o símbolo sym-3; sym-2: desenho solto e grupo dentro do grupo.
+    expect(uses.get('sym-1')).toBe(4);
+    expect(uses.get('sym-2')).toBe(2);
+    expect(uses.get('sym-3')).toBe(0);
+    expect(libraryRows(doc, USER_LIBRARY_SORT, '').find((r) => r.id === 'sym-1')!.useCount).toBe(4);
+    // Select Unused Items não pega o símbolo que só uma hachura usa; sym-3 (sem instância) fica sem uso.
+    expect(unusedLibraryItems(doc)).toEqual(['sym-3']);
+    const bare = { ...doc, timelines: createDocument().timelines };
+    expect(unusedLibraryItems(bare).sort()).toEqual(['sym-1', 'sym-2', 'sym-3']);
+    // E libraryDependencies de um símbolo que usa a hachura leva o símbolo da hachura.
+    expect(libraryDependencies(doc, ['sym-3']).symbols.map((i) => i.id)).toEqual(['sym-1', 'sym-3']);
+  });
+});
+
+describe('arrastar da Library', () => {
+  it('libraryDragIds: pela linha de um item fora da seleção só ele, pela linha de um selecionado a seleção inteira na ordem dela, pelo preview só o item do preview', () => {
+    const picked = ['b', 'c', 'a'];
+    expect(libraryDragIds(picked, 'z', 'row')).toEqual(['z']);
+    expect(libraryDragIds(picked, 'c', 'row')).toEqual(['b', 'c', 'a']);
+    expect(libraryDragIds(picked, 'c', 'preview')).toEqual(['c']);
+    expect(libraryDragIds(picked, 'z', 'preview')).toEqual(['z']);
+    expect(libraryDragIds([], 'a', 'row')).toEqual(['a']);
+    // Uma cópia: quem recebe pode mexer sem estragar a seleção do painel.
+    expect(libraryDragIds(picked, 'a', 'row')).not.toBe(picked);
+  });
+
+  it('libraryDropStaysAtRoot: todos na raiz sim; algum numa pasta, inexistente ou nenhum não', () => {
+    const doc = scene3();
+    const folder = createLibraryFolder(doc, undefined, 'Pasta');
+    const inFolder = moveLibraryItem(folder.doc, idOf(doc, 'beta'), folder.id)!.doc;
+    const alfa = idOf(doc, 'Alfa');
+    const beta = idOf(doc, 'beta');
+    expect(libraryDropStaysAtRoot(inFolder, [alfa])).toBe(true);
+    expect(libraryDropStaysAtRoot(inFolder, [alfa, idOf(doc, 'gama')])).toBe(true);
+    // Uma pasta da raiz também mora na raiz.
+    expect(libraryDropStaysAtRoot(inFolder, [folder.id])).toBe(true);
+    expect(libraryDropStaysAtRoot(inFolder, [alfa, beta])).toBe(false);
+    expect(libraryDropStaysAtRoot(inFolder, [alfa, 'nao-existe'])).toBe(false);
+    expect(libraryDropStaysAtRoot(inFolder, [])).toBe(false);
+    // Um bitmap solto na raiz.
+    const withMedia: Doc = { ...doc, media: [{ kind: 'bitmap', id: 'media-1', name: 'a.png', width: 1, height: 1, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) } }] };
+    expect(libraryDropStaysAtRoot(withMedia, ['media-1'])).toBe(true);
+  });
+
+  it('libraryDropStaysAtRoot não muta o documento', () => {
+    const doc = deepFreeze(scene3());
+    expect(() => libraryDropStaysAtRoot(doc, [idOf(doc, 'Alfa')])).not.toThrow();
   });
 });

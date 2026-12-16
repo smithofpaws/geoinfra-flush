@@ -3,6 +3,7 @@ import { createDocument, FACTORY_DOCUMENT_DEFAULTS, type DocumentDefaults } from
 import { parseDocument, serializeDocument } from './nfl';
 import { FACTORY_PAGE_SETUP, pageSetupOf } from './pageSetup';
 import { FACTORY_PUBLISH, publishSettingsOf } from './publish';
+import { newPresentation } from './screenEdit';
 import { FACTORY_SHORTCUT_SET, commandsForKey } from './shortcuts';
 import {
   DOCUMENT_TEMPLATES,
@@ -15,9 +16,11 @@ import {
   newDocumentClick,
   newDocumentFrom,
   newDocumentKey,
+  newDocumentOpening,
   newDocumentTitle,
   openNewDocumentDialog,
   parseNewDocumentMemory,
+  requestOfType,
   serializeNewDocumentMemory,
   templatePreviewSize,
   templatesIn,
@@ -70,30 +73,35 @@ describe('New Document: Ctrl+N e a janela', () => {
     expect(newDocumentKey({ ...open(), focus: 'cancel' }, { key: 'Enter' })).toEqual({ kind: 'cancel' });
   });
 
-  it('a General lista só AS 3.0 e AS 2.0, AS 3.0 de fábrica, Description do escolhido', () => {
-    expect(NEW_DOCUMENT_TYPES.map((t) => t.id)).toEqual(['as3', 'as2']);
-    expect(NEW_DOCUMENT_TYPES.map((t) => t.label)).toEqual(['Flush File (ActionScript 3.0)', 'Flush File (ActionScript 2.0)']);
-    expect(NEW_DOCUMENT_TYPES.map((t) => t.script)).toEqual([3, 2]);
+  it('a General lista AS 3.0, AS 2.0 e Flush Slide Presentation, AS 3.0 de fábrica, Description do escolhido', () => {
+    expect(NEW_DOCUMENT_TYPES.map((t) => t.id)).toEqual(['as3', 'as2', 'slides']);
+    expect(NEW_DOCUMENT_TYPES.map((t) => t.label)).toEqual(['Flush File (ActionScript 3.0)', 'Flush File (ActionScript 2.0)', 'Flush Slide Presentation']);
+    expect(NEW_DOCUMENT_TYPES.map((t) => t.script)).toEqual([3, 2, 2]);
     expect(open().type).toBe('as3');
     expect(NEW_DOCUMENT_TYPES[0]!.description).toContain('ActionScript 3.0');
     expect(NEW_DOCUMENT_TYPES[1]!.description).toContain('ActionScript 2.0');
     expect(NEW_DOCUMENT_TYPES[0]!.description).not.toBe(NEW_DOCUMENT_TYPES[1]!.description);
+    expect(NEW_DOCUMENT_TYPES[2]!.description).toContain('slide presentation');
+    expect(new Set(NEW_DOCUMENT_TYPES.map((t) => t.description)).size).toBe(3);
   });
 
-  it('teclado e mouse na lista de dois: setas param nas pontas, Home/End, letra F alterna e outra letra não muda, duplo clique cria, clique no vazio não muda a escolha', () => {
+  it('teclado e mouse na lista de tipos: setas param nas pontas, Home/End, a letra F passa pelos três tipos e outra letra não muda, duplo clique cria, clique no vazio não muda a escolha', () => {
     const s = open();
     const key = (st: NewDocumentDialogState, k: Parameters<typeof newDocumentKey>[1]) => stateOf(newDocumentKey(st, k));
     const as2 = key(s, { key: 'ArrowDown' });
+    const slides = key(as2, { key: 'ArrowDown' });
     expect(as2.type).toBe('as2');
-    expect(key(as2, { key: 'ArrowDown' }).type).toBe('as2');
+    expect(slides.type).toBe('slides');
+    expect(key(slides, { key: 'ArrowDown' }).type).toBe('slides');
     expect(key(as2, { key: 'ArrowUp' }).type).toBe('as3');
     expect(key(s, { key: 'ArrowUp' }).type).toBe('as3');
-    expect(key(s, { key: 'End' }).type).toBe('as2');
-    expect(key(as2, { key: 'Home' }).type).toBe('as3');
+    expect(key(s, { key: 'End' }).type).toBe('slides');
+    expect(key(slides, { key: 'Home' }).type).toBe('as3');
     expect(key(s, { key: 'Home' })).toEqual(s);
     // A letra escolhe o próximo que começa com ela (dando a volta), sem diferenciar maiúscula.
     expect(key(s, { key: 'Char', char: 'F' }).type).toBe('as2');
-    expect(key(as2, { key: 'Char', char: 'f' }).type).toBe('as3');
+    expect(key(as2, { key: 'Char', char: 'f' }).type).toBe('slides');
+    expect(key(slides, { key: 'Char', char: 'f' }).type).toBe('as3');
     expect(key(s, { key: 'Char', char: 'x' })).toEqual(s);
     expect(key(s, { key: 'Char' })).toEqual(s);
     expect(key(s, { key: 'Char', char: '' })).toEqual(s);
@@ -217,6 +225,50 @@ describe('New Document: o documento e o que a janela lembra', () => {
     const made = createFromDialog({ ...openTemplates(), generalShown: true, type: 'as2' as const }).memory;
     expect(openNewDocumentDialog(made)).toMatchObject({ tab: 'templates', type: 'as2', focus: 'category' });
     expect(newDocumentKey(open(), { key: 'Escape' })).toEqual({ kind: 'cancel' });
+  });
+
+  it('criar a apresentação pela janela pede presentation e lembra slides; Main > New e a partida New Document repetem', () => {
+    const slides = { ...open(), type: 'slides' as const };
+    expect(createFromDialog(slides)).toEqual({
+      request: { kind: 'presentation' },
+      memory: { tab: 'general', type: 'slides', category: 'Print', template: 'a4-portrait' },
+    });
+    expect(newDocumentClick(open(), { type: 'slides' }, true)).toMatchObject({ kind: 'create', request: { kind: 'presentation' }, memory: { type: 'slides' } });
+    expect(requestOfType('slides')).toEqual({ kind: 'presentation' });
+    expect(requestOfType('as2')).toEqual({ kind: 'general', script: 2 });
+    expect(requestOfType('as3')).toEqual({ kind: 'general', script: 3 });
+    // A janela que abre depois já traz o tipo escolhido, e o Main > New e a partida repetem o pedido.
+    const made = createFromDialog(slides).memory;
+    expect(openNewDocumentDialog(made).type).toBe('slides');
+    expect(directNewRequest(made)).toEqual({ kind: 'presentation' });
+    // Na aba Templates com a General mostrada, o tipo escolhido na General também fica lembrado.
+    expect(createFromDialog({ ...openTemplates(), type: 'slides' as const, generalShown: true }).memory.type).toBe('slides');
+    expect(createFromDialog({ ...openTemplates(), type: 'slides' as const }).memory.type).toBe('as3');
+  });
+
+  it('a apresentação nova é a de newPresentation: telas, AS 2.0 e os padrões do documento', () => {
+    const custom: DocumentDefaults = { ...defaults, width: 320, height: 200, frameRate: 12, backgroundColor: '#336699' };
+    const doc = newDocumentFrom({ kind: 'presentation' }, 'Untitled-5', custom);
+    expect(doc).toEqual(newPresentation('Untitled-5', custom));
+    expect(doc.screens!.screens.map((s) => s.name)).toEqual(['presentation', 'slide1']);
+    expect([doc.width, doc.height, doc.frameRate, doc.backgroundColor, publishSettingsOf(doc).script]).toEqual([320, 200, 12, '#336699', 2]);
+  });
+
+  it('newDocumentOpening: só a apresentação nasce com asterisco, Fit in Window e o painel Screen', () => {
+    expect(newDocumentOpening({ kind: 'presentation' })).toEqual({ dirty: true, fitInWindow: true, screenPicked: true });
+    const plain = { dirty: false, fitInWindow: false, screenPicked: false };
+    expect(newDocumentOpening({ kind: 'general', script: 3 })).toEqual(plain);
+    expect(newDocumentOpening({ kind: 'general', script: 2 })).toEqual(plain);
+    expect(newDocumentOpening({ kind: 'template', template: 'a4-portrait' })).toEqual(plain);
+  });
+
+  it('a preferência gravada com slides cria a apresentação; o que lia slides como AS 3.0 passa a criar a apresentação', () => {
+    const m = { tab: 'general', type: 'slides', category: 'Print', template: 'a4-portrait' } as const;
+    expect(parseNewDocumentMemory(serializeNewDocumentMemory(m))).toEqual(m);
+    expect(JSON.parse(serializeNewDocumentMemory(m))).toEqual({ version: 1, ...m });
+    expect(directNewRequest(parseNewDocumentMemory(JSON.stringify({ version: 1, ...m })))).toEqual({ kind: 'presentation' });
+    // A fábrica e o arquivo de antes (sem slides) leem igual.
+    expect(directNewRequest(parseNewDocumentMemory(JSON.stringify({ version: 1, ...m, type: 'as2' })))).toEqual({ kind: 'general', script: 2 });
   });
 
   it('directNewRequest usa o tipo lembrado', () => {

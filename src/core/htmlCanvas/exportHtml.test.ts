@@ -11,8 +11,8 @@ import { parseFontFile, readFontFaces, type FontFaceInfo, type FontFile } from '
 import type { FontEnvironment } from '../text/fonts';
 import { embeddedFaceInfo, withEmbeddedFonts, type EmbeddedFont } from '../text/embeddedFonts';
 import { buildHtmlMovie } from './build';
-import { exportHtml, formatByteSize, HTML_APPROXIMATION_TEXT, HTML_PROGRESS_TITLE, htmlFontsOf, htmlOutputLines, htmlStepsTotal, type HtmlExportDeps } from './exportHtml';
-import { at, clipDocument, documentOf, instance, key, layer, rect, stillDocument, symbol, timeline } from './htmlScenario';
+import { exportHtml, formatByteSize, HTML_APPROXIMATION_TEXT, HTML_PROGRESS_TITLE, htmlFontsOf, htmlOutputLines, htmlStepsTotal, htmlTestMovieLines, testMovieHtmlOptions, type HtmlExportDeps } from './exportHtml';
+import { at, clipDocument, documentOf, instance, key, layer, rect, slidesDocument, stillDocument, symbol, timeline } from './htmlScenario';
 import { htmlFontPayload } from './pageFonts';
 import { fromDataUri } from './dataUri';
 
@@ -52,7 +52,7 @@ describe('exportHtml', () => {
     const doc = approximated();
     const before = JSON.stringify(doc);
     const progress: [number, number][] = [];
-    const { bytes, report } = await exportHtml(doc, { title: 'Aula 1', fitToWindow: true }, deps({ progress: (d, t) => progress.push([d, t]) }));
+    const { bytes, report } = await exportHtml(doc, { title: 'Aula 1', fitToWindow: true, slideNumber: false }, deps({ progress: (d, t) => progress.push([d, t]) }));
     expect(JSON.stringify(doc)).toBe(before);
     const text = new TextDecoder().decode(bytes!);
     expect(text.startsWith('<!DOCTYPE html>')).toBe(true);
@@ -84,7 +84,7 @@ describe('exportHtml', () => {
     expect(HTML_APPROXIMATION_TEXT.textLink(3)).toBe('3 text fields have links that do not open.');
     expect(HTML_APPROXIMATION_TEXT.menuItem(2)).toBe('2 buttons tracked as menu item behave as buttons.');
     expect(HTML_APPROXIMATION_TEXT.innerTween(2)).toBe('2 symbols with tweens inside show their keyframes, as on the stage.');
-    const plain = await exportHtml(stillDocument(1), { title: 't', fitToWindow: false }, deps());
+    const plain = await exportHtml(stillDocument(1), { title: 't', fitToWindow: false, slideNumber: false }, deps());
     expect(htmlOutputLines('a.html', plain.report)).toHaveLength(2);
     expect(htmlOutputLines('a.html', plain.report)[1]).toBe('a.html: 1 frame stored for 1 frame in 1 scene; 0 symbol frames, 1 path, 2 paints.');
     // O tamanho em texto.
@@ -94,7 +94,7 @@ describe('exportHtml', () => {
   it('passos: o gate manda parar antes de um passo e não sai arquivo; os bitmaps usados entram uma vez cada', async () => {
     const doc = clipDocument(4);
     let calls = 0;
-    const stopped = await exportHtml(doc, { title: 't', fitToWindow: true }, deps({ gate: () => (++calls > 3 ? 'stop' : 'go') }));
+    const stopped = await exportHtml(doc, { title: 't', fitToWindow: true, slideNumber: false }, deps({ gate: () => (++calls > 3 ? 'stop' : 'go') }));
     expect(stopped.bytes).toBeNull();
     // Um bitmap usado duas vezes é pedido uma vez; o que a mídia diz (tamanho e Allow smoothing) vai nos dados.
     const item: BitmapItem = { kind: 'bitmap', id: 'media-1', name: 'b', width: 4, height: 3, compression: 'lossless', smoothing: true, data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(0) } };
@@ -102,7 +102,7 @@ describe('exportHtml', () => {
     const base = createDocument('t');
     const withMedia: Doc = resolveInstances({ ...base, media: [item], timelines: [timeline('Scene 1', layer(1, [key(0, 2, emptyShape(), [bitmapElement(0), bitmapElement(20)])]))] });
     let asked = 0;
-    const out = await exportHtml(withMedia, { title: 't', fitToWindow: true }, deps({ bitmap: async () => (asked++, { mime: 'image/jpeg', bytes: new Uint8Array([9, 9]) }) }));
+    const out = await exportHtml(withMedia, { title: 't', fitToWindow: true, slideNumber: false }, deps({ bitmap: async () => (asked++, { mime: 'image/jpeg', bytes: new Uint8Array([9, 9]) }) }));
     expect(asked).toBe(1);
     const data = JSON.parse(/<script type="application\/json" id="nf-movie">([\s\S]*?)<\/script>/.exec(new TextDecoder().decode(out.bytes!))![1]!);
     expect(data.bitmaps).toEqual([{ id: 'media-1', w: 4, h: 3, smooth: true, uri: 'data:image/jpeg;base64,CQk=' }]);
@@ -184,5 +184,140 @@ describe('fontes', () => {
     // Campo sem texto de fonte nenhuma: nada a levar.
     expect(htmlFontsOf([], env, payload, [])).toMatchObject({ faces: [], embedded: [] });
     expect(textElement().text).toBeDefined();
+  });
+});
+
+describe('exportHtml de uma apresentação', () => {
+  const dataOf = (bytes: Uint8Array) => JSON.parse(/<script type="application\/json" id="nf-movie">([\s\S]*?)<\/script>/.exec(new TextDecoder().decode(bytes))![1]!);
+  const options = (slideNumber: boolean) => ({ title: 'Aula', fitToWindow: true, slideNumber });
+
+  it('a apresentação sai num arquivo só, sem nada de fora', async () => {
+    const doc = slidesDocument();
+    const before = JSON.stringify(doc);
+    const { bytes, report } = await exportHtml(doc, options(true), deps());
+    expect(JSON.stringify(doc)).toBe(before);
+    const html = new TextDecoder().decode(bytes!);
+    expect(html.startsWith('<!DOCTYPE html>')).toBe(true);
+    expect(html).not.toMatch(/\ssrc\s*=|\shref\s*=|url\(|<link|<iframe|<img/i);
+    expect(html.match(/<script/g)).toHaveLength(2);
+    expect(report.slides).toEqual({ stops: 4, screens: 7 });
+    const data = dataOf(bytes!);
+    expect(data.slides.screens.map((x: { name: string }) => x.name)).toEqual(['presentation', 'slide1', 'slide2', 'slide2a', 'slide2a1', 'slide2b', 'tela_ação']);
+    expect(data.scenes).toHaveLength(7);
+  });
+
+  it('a opção do número vai nos dados da apresentação', async () => {
+    const doc = slidesDocument();
+    expect(dataOf((await exportHtml(doc, options(true), deps())).bytes!).slides.number).toBe(true);
+    const off = await exportHtml(doc, options(false), deps());
+    expect(dataOf(off.bytes!).slides.number).toBe(false);
+    expect(new TextDecoder().decode(off.bytes!)).not.toContain('nf-slide-number');
+    // Um filme comum não tem slides, com a opção ligada ou não.
+    expect(dataOf((await exportHtml(stillDocument(2), options(true), deps())).bytes!)).not.toHaveProperty('slides');
+  });
+
+  it('a página do Test Movie de uma apresentação é a do Export HTML Canvas com Fit to window, o número pela opção e a primeira parada', async () => {
+    expect(testMovieHtmlOptions('tm-gen.swf', true, 0)).toEqual({ title: 'tm-gen.swf', fitToWindow: true, slideNumber: true, start: 0 });
+    expect(testMovieHtmlOptions('tm-gen.swf', false, 2)).toEqual({ title: 'tm-gen.swf', fitToWindow: true, slideNumber: false, start: 2 });
+    const doc = slidesDocument();
+    const before = JSON.stringify(doc);
+    for (const flush of [true, false]) {
+      const { bytes } = await exportHtml(doc, testMovieHtmlOptions('tm-gen.swf', flush, 0), deps());
+      const html = new TextDecoder().decode(bytes!);
+      expect(html).toContain('<title>tm-gen.swf</title>');
+      const data = dataOf(bytes!);
+      // O número segue a opção do Flush; Fit to window sempre ligado (a tela cheia faz o slide crescer na proporção); a primeira parada (sem o dado).
+      expect(data.slides.number).toBe(flush);
+      expect(data.fit).toBe(true);
+      expect(data.slides).not.toHaveProperty('start');
+      expect(html.includes('nf-slide-number')).toBe(flush);
+      // Nada de fora: o mesmo arquivo único, sem recurso externo.
+      expect(html).not.toMatch(/\ssrc\s*=|\shref\s*=|url\(|<link|<iframe|<img/i);
+    }
+    expect(JSON.stringify(doc)).toBe(before);
+    // Um filme comum não tem apresentação: a opção não muda nada.
+    expect(dataOf((await exportHtml(stillDocument(2), testMovieHtmlOptions('t', true, 0), deps())).bytes!)).not.toHaveProperty('slides');
+  });
+
+  it('a parada do começo só vai nos dados quando não é a primeira', async () => {
+    const doc = slidesDocument();
+    const withStart = async (start: number | undefined) => dataOf((await exportHtml(doc, { ...options(true), ...(start === undefined ? {} : { start }) }, deps())).bytes!).slides;
+    expect(await withStart(2)).toMatchObject({ start: 2, number: true });
+    expect(await withStart(3)).toMatchObject({ start: 3 });
+    expect(await withStart(0)).not.toHaveProperty('start');
+    expect(await withStart(undefined)).not.toHaveProperty('start');
+    // Preso às paradas (são 4): a página nunca leva uma parada que não existe.
+    expect(await withStart(9)).toMatchObject({ start: 3 });
+    expect(await withStart(-2)).not.toHaveProperty('start');
+    // Sem apresentação, nada (nem a chave).
+    expect(dataOf((await exportHtml(stillDocument(2), { ...options(true), start: 1 }, deps())).bytes!)).not.toHaveProperty('slides');
+  });
+
+  it('o Output do Test Movie da apresentação diz o que a página não faz, sem a linha do arquivo gravado', async () => {
+    const base = slidesDocument();
+    const doc: Doc = {
+      ...base,
+      screens: {
+        ...base.screens!,
+        screens: base.screens!.screens.map((x) =>
+          x.name === 'slide1' ? { ...x, script: 'stop();' } : x.name === 'slide2' || x.name === 'slide2b' ? { ...x, params: x.params.map((p) => (p.name === 'overlayChildren' ? { ...p, value: 'true' } : p)) } : x,
+        ),
+      },
+    };
+    const { report } = await exportHtml(doc, testMovieHtmlOptions('tm-gen.swf', true, 0), deps());
+    const lines = htmlTestMovieLines('tm-gen.swf', report);
+    // Só as aproximações, na ordem do Export HTML Canvas, com o título da janela como nome; nem "written" nem a linha das teclas (o Test Movie não grava e as teclas são as da janela).
+    expect(lines).toEqual(['tm-gen.swf: 1 screen has a script that does not run.', 'tm-gen.swf: 2 screens have settings other than the defaults; they play with the defaults.']);
+    expect(lines).toEqual(htmlOutputLines('tm-gen.swf', report).filter((l) => !/: written,|frames? stored|slides?\. Right Arrow/.test(l)));
+    // Sem nada a dizer, o Output não ganha linha.
+    const plain = await exportHtml(slidesDocument(), testMovieHtmlOptions('tm-gen.swf', true, 0), deps());
+    expect(htmlTestMovieLines('tm-gen.swf', plain.report)).toEqual([]);
+  });
+
+  it('os passos da apresentação contam as timelines de todas as telas', async () => {
+    const doc = slidesDocument();
+    // Os quadros das telas (1 + 3 + 1 + 1 + 4 + 1 + 1) mais o Movie Clip (4 quadros) e o Button (4), o bitmap e o último passo.
+    expect(htmlStepsTotal(doc)).toBe(12 + 4 + 4 + 1 + 1);
+    const progress: [number, number][] = [];
+    await exportHtml(doc, options(false), deps({ progress: (d, t) => progress.push([d, t]) }));
+    expect(progress.at(-1)).toEqual([htmlStepsTotal(doc), htmlStepsTotal(doc)]);
+    expect(progress.every(([d, t], i) => t === htmlStepsTotal(doc) && (i === 0 || d >= progress[i - 1]![0]))).toBe(true);
+  });
+
+  it('os bitmaps das telas entram no arquivo', async () => {
+    const doc = slidesDocument();
+    // O bitmap está só na timeline guardada do slide2a1 (não é a tela atual): o arquivo o leva.
+    expect(doc.timelines[0]!.layers.every((l) => l.keyframes.every((k) => k.elements.length === 0))).toBe(true);
+    let asked = 0;
+    const out = await exportHtml(doc, options(false), deps({ bitmap: async () => (asked++, { mime: 'image/png', bytes: new Uint8Array([7, 7]) }) }));
+    expect(asked).toBe(1);
+    const data = dataOf(out.bytes!);
+    expect(data.bitmaps).toEqual([{ id: 'media-1', w: 4, h: 3, smooth: true, uri: expect.stringMatching(/^data:image\/png;base64,/) }]);
+  });
+
+  it('o Output conta os slides, as telas com script e as com parâmetros fora da fábrica', async () => {
+    const base = slidesDocument();
+    const doc: Doc = {
+      ...base,
+      screens: {
+        ...base.screens!,
+        screens: base.screens!.screens.map((s) =>
+          s.name === 'slide1' ? { ...s, script: 'stop();' } : s.name === 'slide2' || s.name === 'slide2b' ? { ...s, params: s.params.map((p) => (p.name === 'overlayChildren' ? { ...p, value: 'true' } : p)) } : s,
+        ),
+      },
+    };
+    const { report } = await exportHtml(doc, options(true), deps());
+    const lines = htmlOutputLines('Aula.html', report);
+    expect(lines[1]).toMatch(/^Aula\.html: \d+ frames stored for 12 frames in 7 screens; /);
+    expect(lines[2]).toBe('Aula.html: 4 slides. Right Arrow, Space or a click: next; Left Arrow: previous; Home and End: first and last; F: full screen.');
+    expect(lines.slice(3)).toEqual(['Aula.html: 1 screen has a script that does not run.', 'Aula.html: 2 screens have settings other than the defaults; they play with the defaults.']);
+    // Uma parada só e uma tela de cada: o singular.
+    expect(HTML_APPROXIMATION_TEXT.screenScript(1)).toBe('1 screen has a script that does not run.');
+    expect(HTML_APPROXIMATION_TEXT.screenScript(3)).toBe('3 screens have scripts that do not run.');
+    expect(HTML_APPROXIMATION_TEXT.screenParams(1)).toBe('1 screen has settings other than the defaults; it plays with the defaults.');
+    expect(htmlOutputLines('a.html', { ...report, slides: { stops: 1, screens: 1 }, scenes: 1, approximations: {} })[2]).toMatch(/^a\.html: 1 slide\. Right Arrow/);
+    // Sem apresentação o Output é o de antes: as duas linhas e nenhuma de slides.
+    const plain = await exportHtml(stillDocument(1), options(true), deps());
+    expect(htmlOutputLines('a.html', plain.report)).toHaveLength(2);
   });
 });

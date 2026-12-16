@@ -1,7 +1,7 @@
 // O campo de texto como objeto do palco. Segue o bitmap (src/core/bitmap.ts): um GroupElement com `text`, shape vazio e
 // elements [], que só muda pela matriz. Quadrilátero, caixa, clique e retângulo da seleção, e as marcas do destaque. Regra em
 // ("Objeto do palco") e nas capturas.
-import { applyMatrix, IDENTITY, invert } from '../affine';
+import { applyMatrix, compose, IDENTITY, invert, type Matrix } from '../affine';
 import type { FrameElement } from '../document';
 import { gridApply } from '../fixedMatrix';
 import type { Box, Point } from '../geometry';
@@ -33,6 +33,24 @@ export function textBox(e: FrameElement): Box | null {
   const xs = q.map((p) => p[0]);
   const ys = q.map((p) => p[1]);
   return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+}
+
+/**
+ * As caixas dos campos de texto de uma lista de elementos, em coordenadas de quem os leva: `outer` é a matriz da lista. A matriz de cada elemento é relativa à do grupo de fora, então o texto
+ * de dentro de grupos e instâncias leva a composição de todas.
+ */
+export function textBoxesIn(elements: readonly FrameElement[], outer: Matrix): Box[] {
+  const boxes: Box[] = [];
+  const walk = (list: readonly FrameElement[], at: Matrix): void => {
+    for (const e of list) {
+      const total = compose(at, e.matrix ?? IDENTITY);
+      const b = textBox({ ...e, matrix: total });
+      if (b) boxes.push(b);
+      else if (e.elements.length) walk(e.elements, total);
+    }
+  };
+  walk(elements, outer);
+  return boxes;
 }
 
 /** p dentro do quadrilátero (o campo inteiro, não só as letras), com `tolerance` em px do palco. */

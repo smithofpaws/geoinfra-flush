@@ -4,6 +4,7 @@
 
 import { exportDxf } from './dxf/dxfExport';
 import { exportPlan, type ExportPlan, type ExportRequest, type ExportSource } from './exportImage';
+import { convertHatchSource, isEmptyHatchReport, type HatchConversionReport } from './hatchConvert';
 import { encodeJpeg } from './jpeg';
 import { assemblePng, pngParts, type RgbaImage } from './png';
 import { exportSvg } from './svgExport';
@@ -27,6 +28,11 @@ export interface ImageExportDeps {
   gate(): 'go' | 'stop' | Promise<'go' | 'stop'>;
   /** Depois de cada passo: done de 1 a imageStepsTotal(request). */
   progress(done: number, total: number): void;
+  /**
+   * O que a conversão da hachura fez (o SVG e o DXF levam os pedaços; o PNG e o JPEG desenham a hachura como o palco), chamado uma vez com o relatório não vazio antes do 1º passo: o Output do programa avisa a hachura que passou do teto de densidade.
+   * Sem hachura, nunca é chamado.
+   */
+  onHatch?(report: HatchConversionReport): void;
 }
 
 /**
@@ -40,6 +46,10 @@ export interface ImageExportDeps {
 export async function exportImageFile(source: ExportSource, request: ExportRequest, deps: ImageExportDeps): Promise<Uint8Array | null> {
   const total = imageStepsTotal(request);
   const go = async (): Promise<boolean> => (await deps.gate()) === 'go';
+  if (deps.onHatch && (request.format === 'svg' || request.format === 'dxf')) {
+    const { report } = convertHatchSource(source);
+    if (!isEmptyHatchReport(report)) deps.onHatch(report);
+  }
   // O SVG de um documento de trás usa as fontes dele (o MCP exporta qualquer documento aberto).
   if (request.format === 'svg') {
     if (!(await go())) return null;

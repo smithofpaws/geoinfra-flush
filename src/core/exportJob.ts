@@ -8,6 +8,7 @@ import type { Doc } from './document';
 import type { GifExportOptions } from './exportDialog';
 import type { ExportRequest, ExportSource } from './exportImage';
 import { IMAGE_PROGRESS_TITLE, imageStepsTotal } from './exportImageFile';
+import type { HatchConversionReport } from './hatchConvert';
 import { emptyAnimatedGif, GIF_PROGRESS_TITLE, gifMovieOf, gifStepsTotal } from './gifExport';
 import { HTML_PROGRESS_TITLE, htmlStepsTotal, type HtmlExportOptions, type HtmlExportReport } from './htmlCanvas/exportHtml';
 import type { RgbaImage } from './png';
@@ -60,6 +61,8 @@ export type FromExportWorker =
       readonly deviceFaces?: readonly FontFaceInfo[];
       /** O relatório da Export HTML Canvas (o tamanho do arquivo, os quadros guardados e o que foi aproximado), para o Output. */
       readonly html?: HtmlExportReport;
+      /** O que a conversão da hachura fez (só com hachura no documento): o Output avisa a que passou do teto de densidade. */
+      readonly hatch?: HatchConversionReport;
       /** Instantes do Worker (ms desde a época: `performance.timeOrigin + performance.now()`), só para a sonda do e2e medir o custo fixo. */
       readonly marks?: Readonly<Record<string, number>>;
     }
@@ -163,18 +166,18 @@ type SwfJob = Extract<ExportJob, { kind: 'swf' }>;
 
 /** O que fazer com um pedido de SWF diante do memo: 'done' = o resultado pronto, sem Worker; 'faces' = o Worker só monta as faces (`built`); 'full' = o Worker monta tudo. */
 export type SwfMemoPlan =
-  | { readonly kind: 'done'; readonly bytes: Uint8Array; readonly frames: number; readonly deviceFaces?: readonly FontFaceInfo[] }
-  | { readonly kind: 'faces'; readonly bytes: Uint8Array }
+  | { readonly kind: 'done'; readonly bytes: Uint8Array; readonly frames: number; readonly deviceFaces?: readonly FontFaceInfo[]; readonly hatch?: HatchConversionReport }
+  | { readonly kind: 'faces'; readonly bytes: Uint8Array; readonly hatch?: HatchConversionReport }
   | { readonly kind: 'full' };
 
 export interface SwfMemo {
   plan(job: SwfJob, fonts: FontPayload): SwfMemoPlan;
   /** Guarda o resultado completo de um pedido (os bytes pelas Publish Settings; as faces, quando o pedido as trouxe). */
-  store(job: SwfJob, fonts: FontPayload, made: { readonly bytes: Uint8Array; readonly frames: number; readonly deviceFaces?: readonly FontFaceInfo[] }): void;
+  store(job: SwfJob, fonts: FontPayload, made: { readonly bytes: Uint8Array; readonly frames: number; readonly deviceFaces?: readonly FontFaceInfo[]; readonly hatch?: HatchConversionReport }): void;
 }
 
 interface SwfMemoEntry {
-  readonly files: Map<string, { readonly bytes: Uint8Array; readonly frames: number }>;
+  readonly files: Map<string, { readonly bytes: Uint8Array; readonly frames: number; readonly hatch?: HatchConversionReport }>;
   faces?: readonly FontFaceInfo[];
 }
 
@@ -193,15 +196,16 @@ export function createSwfMemo(): SwfMemo {
       const entry = entryOf(job, fonts);
       const file = entry?.files.get(settingsKey(job.settings));
       if (!file) return { kind: 'full' };
-      if (!job.deviceFaces) return { kind: 'done', bytes: file.bytes, frames: file.frames };
-      return entry!.faces ? { kind: 'done', bytes: file.bytes, frames: file.frames, deviceFaces: entry!.faces } : { kind: 'faces', bytes: file.bytes };
+      const hatch = file.hatch ? { hatch: file.hatch } : {};
+      if (!job.deviceFaces) return { kind: 'done', bytes: file.bytes, frames: file.frames, ...hatch };
+      return entry!.faces ? { kind: 'done', bytes: file.bytes, frames: file.frames, deviceFaces: entry!.faces, ...hatch } : { kind: 'faces', bytes: file.bytes, ...hatch };
     },
     store(job, fonts, made) {
       let byFonts = byDoc.get(job.doc);
       if (!byFonts) byDoc.set(job.doc, (byFonts = new WeakMap()));
       let entry = byFonts.get(fonts);
       if (!entry) byFonts.set(fonts, (entry = { files: new Map() }));
-      entry.files.set(settingsKey(job.settings), { bytes: made.bytes, frames: made.frames });
+      entry.files.set(settingsKey(job.settings), { bytes: made.bytes, frames: made.frames, ...(made.hatch ? { hatch: made.hatch } : {}) });
       if (made.deviceFaces) entry.faces = made.deviceFaces;
     },
   };

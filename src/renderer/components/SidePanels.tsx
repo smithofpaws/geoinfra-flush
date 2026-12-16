@@ -14,6 +14,7 @@ import type { LabelEdit, LabelField } from '../../core/frameClipboard';
 import type { TweenEdit, TweenField } from '../../core/tweenFrames';
 import { TweenSection } from './TweenSection';
 import type { ScreenPropertiesView } from '../../core/screens';
+import { ScreenNameInput } from './ScreenNameInput';
 import { propertiesPanel, type PaintSummary, type PropertiesTarget, type StrokeSummary } from '../../core/drawingObject';
 import type { Box, Point } from '../../core/geometry';
 import { formatPropertyValue, parsePropertyValue, propertyEditText } from '../../core/group';
@@ -24,8 +25,11 @@ import { DEFAULT_STROKE_SETTINGS, STROKE_THICKNESS_LIMITS, clampThickness, color
 import { STROKE_SCALE_LIST, STROKE_STYLE_LIST, strokeStyleControls } from '../../core/strokeStyle';
 import { HAIRLINE_THICKNESS, lineShape, type StrokeScale, type StrokeStyleItem } from '../../core/shape';
 import { drawStrokes } from '../drawShape';
-import { COLOR_MENU_COMMANDS, bitmapTypeEnabled, colorMenuMarks, gradientEditChange, paintTypeOf, pickerGradientChange, typeChange, type BitmapChoice, type ColorMode, type PaintType } from '../../core/colorPanel';
+import { COLOR_MENU_COMMANDS, bitmapTypeEnabled, colorMenuMarks, gradientEditChange, hatchCellFill, hatchListShown, hatchTypeOption, mixerColorOf, mixerFieldsShown, paintTypeOf, pickerGradientChange, typeChange, type BitmapChoice, type ColorMode, type HatchChoice, type PaintType } from '../../core/colorPanel';
+import { sameHatchSource } from '../../core/shape';
+import { hatchSourceKey } from '../../core/hatch';
 import { BitmapThumb } from './BitmapThumb';
+import { HatchThumb } from './HatchThumb';
 import { colorFieldChange, colorFieldValue, liveHsbNumbers, type ColorField } from '../../core/colorSlider';
 import { acceptsHsbText, hsbFieldCommit, hsbFieldText, syncHsbPanel, type HsbChannel, type HsbPanel } from '../../core/hsb';
 import { ColorFieldSlider } from './ColorFieldSlider';
@@ -150,8 +154,10 @@ export function PanelMenu(props: {
 }
 
 /** Amostra de cor; `null` é "No color" e `mixed` ("---") é mais de uma cor na seleção. */
-export function Swatch({ color, mixed, gradient, bitmap, layout }: { color: string | null; mixed?: boolean; gradient?: Gradient; bitmap?: string; layout?: string }) {
+export function Swatch({ color, mixed, gradient, bitmap, hatch, layout }: { color: string | null; mixed?: boolean; gradient?: Gradient; bitmap?: string; hatch?: Fill; layout?: string }) {
   if (mixed) return <span className="chip mixed" data-layout={layout}>---</span>;
+  // A hachura: o ladrilho repetido, sobre a grade de alfa (o fundo entre as linhas é transparente).
+  if (hatch) return <span className="chip hatch" data-layout={layout}><HatchThumb fill={hatch} mode="fill" /></span>;
   // O bitmap: a miniatura dele estica na caixa, sobre o fundo de alfa.
   if (bitmap) return <span className="chip bitmap" data-layout={layout}><BitmapThumb mediaId={bitmap} mode="fill" /></span>;
   // O gradiente vai em --chip-paint (CSS), por cima da grade de alfa.
@@ -182,6 +188,8 @@ export function ColorChip(props: {
   gradient?: Gradient;
   /** A caixa está em bitmap: o id do item da Library, que a amostra mostra. */
   bitmap?: string;
+  /** A caixa está em hachura: a pintura, que a amostra mostra ladrilhada. */
+  hatch?: Fill;
   /** O clique numa amostra da fileira de gradientes do seletor; ausente = o seletor sem a fileira. */
   onPickGradient?: (gradient: Gradient) => void;
   /** O ícone que vem antes da amostra (as caixas do Tools têm o ícone dentro). */
@@ -197,7 +205,7 @@ export function ColorChip(props: {
   // A janela de cores do sistema responde depois que o seletor fechou: o onPick chamado é sempre o mais novo (não o do clique).
   const pickRef = useRef(props.onPick);
   pickRef.current = props.onPick;
-  const swatch = <Swatch color={props.color === 'mixed' ? null : props.color} mixed={props.color === 'mixed'} gradient={props.gradient} bitmap={props.bitmap} layout={props.layoutSwatch} />;
+  const swatch = <Swatch color={props.color === 'mixed' ? null : props.color} mixed={props.color === 'mixed'} gradient={props.gradient} bitmap={props.bitmap} hatch={props.hatch} layout={props.layoutSwatch} />;
   const icon = props.children && <span className="chip-icon" data-layout={props.layoutIcon}>{props.children}</span>;
   if (props.inert) {
     return (
@@ -279,12 +287,22 @@ interface ColorProps {
   swatches: SwatchesActions;
   /** Os bitmaps da Library na ordem da lista do Type Bitmap (colorBitmapList). */
   bitmaps: readonly BitmapChoice[];
+  /** A célula marcada da lista (markedBitmapCell); undefined = nenhuma. */
+  bitmapCell?: string;
   /** Type > Bitmap: o App escolhe o bitmap (o lembrado ou o primeiro) ou, com a Library sem bitmaps, abre o Import. */
   onBitmapType: () => void;
   /** Um clique numa célula da lista: o preenchimento com aquele bitmap. */
   onBitmapCell: (bitmap: BitmapChoice) => void;
   /** O botão Import...: o Import to Library; o primeiro importado fica escolhido. */
   onImportBitmap: () => void;
+  /** As hachuras da lista do Type Hatch (colorHatchList): as prontas e os símbolos Hatch da Library. */
+  hatches: readonly HatchChoice[];
+  /** As opções do Flush estão ligadas: sem elas o Hatch não é escolha (a lista Type o mostra só como valor, e a lista de hachuras some). */
+  hatchOn: boolean;
+  /** Type > Hatch: o App escolhe a última hachura (ou Diagonal) para o preenchimento. */
+  onHatchType: () => void;
+  /** Um clique numa célula da lista de hachuras: o preenchimento com aquela hachura. */
+  onHatchCell: (hatch: HatchChoice) => void;
 }
 
 function ColorMixer(p: ColorProps) {
@@ -292,6 +310,10 @@ function ColorMixer(p: ColorProps) {
   const gradient = paint?.gradient;
   // Com Bitmap o painel troca os campos de cor, o seletor e a prévia pelo botão Import... e pela lista de bitmaps da Library.
   const bitmap = paint?.bitmap?.mediaId;
+  // Com Hatch a lista de hachuras fica no pé do painel; os campos de cor só valem para a pronta (as linhas dela), não para a hachura de símbolo.
+  const hatchList = hatchListShown(paint, p.hatchOn);
+  const hatchOption = hatchTypeOption(p.target, p.hatchOn, paint);
+  const fieldsShown = mixerFieldsShown(paint);
   // O ponteiro selecionado: 0 ao entrar num gradiente, preso ao número de ponteiros quando o mostrado muda.
   const [stopIndex, setStopIndex] = useState(0);
   // Entrar num gradiente (o mostrado era cor sólida ou "sem cor") volta ao ponteiro 0, como o replay dos roteiros grad-* (estado derivado do React).
@@ -302,7 +324,7 @@ function ColorMixer(p: ColorProps) {
   }
   const stop = gradient ? Math.min(stopIndex, gradient.stops.length - 1) : 0;
   // Com gradiente, R, G, B, Alpha e hex mostram e editam o ponteiro selecionado.
-  const current = gradient ? gradient.stops[stop]!.color : (paint?.color ?? null);
+  const current = gradient ? gradient.stops[stop]!.color : mixerColorOf(paint);
   const paintColor = (color: string): PaintChange => (gradient ? gradientEditChange(p.target, setStopColor(gradient, stop, color), 'stopColor') : colorChangeFor(p.target, color));
   // As posições do espectro são estado do painel, derivado da cor mostrada (cor de fora, troca de caixa ou de ponteiro as refaz).
   const [panel, setPanel] = useState<SpectrumPanel | null>(null);
@@ -433,10 +455,14 @@ function ColorMixer(p: ColorProps) {
     </label>
   );
   return (
-    <div className={`color-mixer${gradient ? ' has-gradient' : ''}`} data-color-mode={p.colorMode} data-shown-color={gestureColor ?? current ?? ''}>
+    <div className={`color-mixer${gradient ? ' has-gradient' : ''}${hatchList ? (fieldsShown ? ' has-hatches' : ' has-hatches hatch-only') : ''}`} data-color-mode={p.colorMode} data-shown-color={gestureColor ?? current ?? ''}>
       <div className="mixer-wells">
         <div className="mixer-well-column">
-          {(['stroke', 'fill'] as const).map((t) => (
+          {(['stroke', 'fill'] as const).map((t) => {
+            const well = t === 'stroke' ? p.strokePaint : p.fillPaint;
+            // A hachura mostra a cor das linhas da pronta (a pintura guarda uma amostra transparente): o seletor abre nela.
+            const wellColor = well?.hatch ? mixerColorOf(well) : (well?.color ?? null);
+            return (
             <div
               key={t}
               className={`mixer-well${p.target === t ? ' active' : ''}`}
@@ -449,16 +475,18 @@ function ColorMixer(p: ColorProps) {
                 className="mixer-well-chip"
                 target={t}
                 title={t === 'stroke' ? 'Stroke color' : 'Fill color'}
-                color={t === p.target && gestureColor ? gestureColor : ((t === 'stroke' ? p.strokePaint : p.fillPaint)?.color ?? null)}
+                color={t === p.target && gestureColor ? gestureColor : wellColor}
                 gradient={t === p.target ? liveGradient : (t === 'stroke' ? p.strokePaint : p.fillPaint)?.gradient}
                 bitmap={(t === 'stroke' ? p.strokePaint : p.fillPaint)?.bitmap?.mediaId}
-                alpha={chipAlpha((t === 'stroke' ? p.strokePaint : p.fillPaint)?.color ?? null)}
+                hatch={t === 'fill' && well?.hatch ? well : undefined}
+                alpha={chipAlpha(wellColor)}
                 noColorEnabled={t === 'stroke' ? p.noColorStroke : p.noColorFill}
                 onPickGradient={(g) => p.onPaint(pickerGradientChange(t, g))}
                 onPick={(hex) => p.onPaint(colorChangeFor(t, hex))}
               />
             </div>
-          ))}
+            );
+          })}
           <div className="color-actions">
             <button className="mini-button" data-layout="color.blackWhite" title="Black and white" onClick={p.onBlackWhite}>{Icon.blackWhite12}</button>
             <button className="mini-button" data-layout="color.noColor" title="No color" disabled={!p.noColorEnabled} onClick={() => p.onPaint(colorChangeFor(p.target, null))}>{Icon.noColor12}</button>
@@ -477,6 +505,10 @@ function ColorMixer(p: ColorProps) {
                 p.onBitmapType();
                 return;
               }
+              if (e.target.value === 'hatch') {
+                p.onHatchType();
+                return;
+              }
               const change = typeChange(p.target, e.target.value as PaintType, paint, p.toolbar);
               if (change) p.onPaint(change);
             }}
@@ -486,6 +518,7 @@ function ColorMixer(p: ColorProps) {
             <option value="linear">Linear</option>
             <option value="radial">Radial</option>
             <option value="bitmap" disabled={!bitmapTypeEnabled(p.target)}>Bitmap</option>
+            {hatchOption !== 'absent' && <option value="hatch" disabled={hatchOption === 'disabled'}>Hatch</option>}
           </select>
         </label>
       </div>
@@ -494,12 +527,27 @@ function ColorMixer(p: ColorProps) {
           <button className="mixer-import" data-layout="color.import" onClick={p.onImportBitmap}>Import...</button>
           <div className="mixer-bitmaps" data-layout="color.bitmaps" data-bitmap-list>
             {p.bitmaps.map((b) => (
-              <button key={b.mediaId} className={`bitmap-cell${b.mediaId === bitmap ? ' selected' : ''}`} title={b.name} data-bitmap-cell={b.name} onClick={() => p.onBitmapCell(b)}>
+              <button key={b.mediaId} className={`bitmap-cell${b.mediaId === p.bitmapCell ? ' selected' : ''}`} title={b.name} data-bitmap-cell={b.name} onClick={() => p.onBitmapCell(b)}>
                 <BitmapThumb mediaId={b.mediaId} mode="cell" />
               </button>
             ))}
           </div>
         </>
+      )}
+      {hatchList && (
+        <div className="mixer-hatches" data-hatch-list>
+          {p.hatches.map((h) => (
+            <button
+              key={hatchSourceKey(h.source)}
+              className={`hatch-cell${paint?.hatch && sameHatchSource(paint.hatch.source, h.source) ? ' selected' : ''}`}
+              title={h.name}
+              data-hatch-cell={h.name}
+              onClick={() => p.onHatchCell(h)}
+            >
+              <HatchThumb fill={hatchCellFill(h, paint, p.toolbar)} mode="cell" />
+            </button>
+          ))}
+        </div>
       )}
       {gradient && (
         <div className="mixer-gradient">
@@ -537,7 +585,7 @@ function ColorMixer(p: ColorProps) {
           />
         </div>
       )}
-      {current !== null && !bitmap && (
+      {current !== null && !bitmap && fieldsShown && (
         <div className="mixer-body">
           <div className="mixer-fields">
             {p.colorMode === 'hsb' ? hsbField('h', 'H', 'R') : channel('r', 'R')}
@@ -599,7 +647,7 @@ function ColorMixer(p: ColorProps) {
       {gradient ? (
         <div className="mixer-preview gradient" data-layout="color.preview" style={{ '--chip-paint': gradientCss(liveGradient!) } as CSSProperties} />
       ) : (
-        current !== null && !bitmap && (
+        current !== null && !bitmap && fieldsShown && (
           <div
             className={`mixer-preview${gestureColor ? ' split' : ''}`}
             data-layout="color.preview"
@@ -911,8 +959,10 @@ const JOINS: [JoinType, string][] = [['miter', 'Miter'], ['round', 'Round'], ['b
 
 interface PropertiesProps {
   doc: Doc;
-  /** A tela escolhida no Screen Outline (nada clicado no palco): o painel "Screen". Os campos ficam inertes até o. */
+  /** A tela escolhida no Screen Outline (nada clicado no palco): o painel "Screen". */
   screen?: ScreenPropertiesView | null;
+  /** O nome novo da tela atual, digitado no campo do Properties; false = recusado (o aviso já foi mostrado). */
+  onScreenRename?: (name: string) => boolean;
   /** O Rectangle Options (raio de cada canto, cadeado) da ferramenta Rectangle e a troca deles (preferência do programa). */
   rectangleOptions?: RectangleOptions;
   onRectangleOptions?: (o: RectangleOptions) => void;
@@ -1205,6 +1255,8 @@ interface FillStrokeProps {
   fillGradient?: Gradient;
   /** O id do bitmap da Library que preenche (a amostra mostra a miniatura dele). */
   fillBitmap?: string;
+  /** A hachura que preenche (a amostra mostra o ladrilho). */
+  fillHatch?: Fill;
   /** O traço atributo por atributo; null = nenhum traço (controles desabilitados, campo 0.10, Cap e Join "—"). */
   stroke: StrokeSummary | null;
   onPaint: (change: PaintChange) => void;
@@ -1262,7 +1314,7 @@ function FillStrokeSection(p: FillStrokeProps) {
         <span className="prop-gap" />
         <ColorChip
           className="prop-chip" target="fill" title="Fill color" color={p.fillColor} alpha={p.fillAlpha ?? chipAlpha(p.fillColor)} inert={p.fillInert} noColorEnabled={p.noColorFill}
-          gradient={p.fillGradient} bitmap={p.fillBitmap} onPickGradient={(g) => p.onPaint(pickerGradientChange('fill', g))}
+          gradient={p.fillGradient} bitmap={p.fillBitmap} hatch={p.fillHatch} onPickGradient={(g) => p.onPaint(pickerGradientChange('fill', g))}
           onPick={(hex) => p.onPaint(colorChangeFor('fill', hex))}
         >
           {Icon.fillColor}
@@ -1380,6 +1432,7 @@ function ToolProperties(p: PropertiesProps) {
         fillColor={style.fill ? style.fill.color : null}
         fillGradient={style.fill?.gradient}
         fillBitmap={style.fill?.bitmap?.mediaId}
+        fillHatch={style.fill?.hatch ? style.fill : undefined}
         strokeAlpha={alphaOf(p.toolbar.strokeColor)}
         fillAlpha={alphaOf(p.toolbar.fillColor)}
         stroke={toolbarStrokeSummary(p.toolbar)}
@@ -1442,6 +1495,7 @@ function SelectionFillStroke(props: { paint: PaintSummary; toolbar: ToolbarPaint
       fillColor={fill === 'mixed' ? 'mixed' : fill ? fill.color : null}
       fillGradient={fill && fill !== 'mixed' ? fill.gradient : undefined}
       fillBitmap={fill && fill !== 'mixed' ? fill.bitmap?.mediaId : undefined}
+      fillHatch={fill && fill !== 'mixed' && fill.hatch ? fill : undefined}
       stroke={stroke}
       toolbar={props.toolbar}
       onOpenStrokeDialog={props.onOpenStrokeDialog}
@@ -1743,9 +1797,9 @@ const LABEL_TYPES: readonly { type: FrameLabelType; text: string }[] = [
  */
 /**
  * O Properties de uma tela: "Screen", o nome da instância e SCREEN OPTIONS (Class, Registration, Autosnap).
- * Os campos ficam inertes: renomear e mudar o ponto de registro são; os parâmetros de componente ficam como dado (ActionScript, fora do escopo).
+ * O nome da instância renomeia a tela (como o duplo clique no painel); o ponto de registro e os parâmetros de componente ficam como dado (ActionScript, fora do escopo).
  */
-function ScreenProperties({ view }: { view: ScreenPropertiesView }) {
+function ScreenProperties({ view, onRename }: { view: ScreenPropertiesView; onRename?: (name: string) => boolean }) {
   const unavailable = useContext(UnavailableContext);
   return (
     <>
@@ -1755,7 +1809,9 @@ function ScreenProperties({ view }: { view: ScreenPropertiesView }) {
           <div className="prop-target-kind">Screen</div>
         </div>
       </div>
-      <div className="prop-row"><input className="prop-edit wide" aria-label="Screen instance name" value={view.instanceName} readOnly /></div>
+      <div className="prop-row">
+        <ScreenNameInput className="prop-edit wide" label="Screen instance name" value={view.instanceName} onCommit={(name) => onRename?.(name) ?? true} />
+      </div>
       <div className="prop-row"><span className="prop-label">{view.name}</span></div>
       <details open className="prop-section">
         <summary>SCREEN OPTIONS</summary>
@@ -2044,7 +2100,7 @@ export function PropertiesPanel(props: PropertiesProps) {
     // O tipo do alvo vem do próprio `kind` que propertiesPanel devolve para a seleção.
     switch (propertiesPanel(target, props.activeTool, props.frame, !!props.screen)) {
       case 'screen':
-        return <ScreenProperties view={props.screen!} />;
+        return <ScreenProperties view={props.screen!} onRename={props.onScreenRename} />;
       case 'frame':
         return <FrameProperties label={props.frameLabel} labelKey={props.frameLabelKey} onLabel={props.onFrameLabel} tween={props.frameTween} onTween={props.onFrameTween} onTweenLive={props.onFrameTweenLive} onTweenDrag={props.onFrameTweenDrag} />;
       case 'shape':

@@ -46,7 +46,8 @@ export interface LibraryHostProps {
   onClipboard: (command: 'cut' | 'copy' | 'paste' | 'pasteItems') => void;
   onSelectUnused: () => void;
   onDropOnPanel: (ids: readonly string[], targetPanel: string, folder: string | null) => void;
-  onDropOnStage: (id: string, clientX: number, clientY: number) => void;
+  /** Soltar sobre a vista do palco: os ids do arraste, o item agarrado e o ponto da janela. */
+  onDropOnStage: (ids: readonly string[], grabbed: string, clientX: number, clientY: number) => void;
 }
 
 export function LibraryPanelHost(props: LibraryHostProps) {

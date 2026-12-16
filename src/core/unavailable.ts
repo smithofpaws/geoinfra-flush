@@ -3,6 +3,7 @@
 // aqui: preferences.ts importa UNAVAILABLE e não pode fechar ciclo em tempo de execução.
 import type { FrameMenuItem } from './frameClipboard';
 import type { BasePrefCategory } from './preferences';
+import type { ScreenMenuItem } from './screens';
 import type { ShortcutGroupId } from './shortcutCatalog';
 import type { StageMenuItem } from './stageContextMenu';
 import type { ToolId } from './tools';
@@ -19,6 +20,8 @@ export interface Unavailable {
   readonly menuItems: ReadonlySet<string>;
   readonly stageMenuItems: ReadonlySet<StageMenuItem>;
   readonly frameMenuItems: ReadonlySet<FrameMenuItem>;
+  /** Os itens do menu de contexto do Screen Outline que somem (o Form do Insert Screen Type: Form Application fica fora). */
+  readonly screenMenuItems: ReadonlySet<ScreenMenuItem>;
   readonly shortcutGroups: ReadonlySet<ShortcutGroupId>;
   readonly rows: ReadonlySet<UnavailableRow>;
 }
@@ -41,6 +44,7 @@ export const UNAVAILABLE: Unavailable = Object.freeze({
   frameMenuItems: new Set<FrameMenuItem>([
     'Create Motion Tween', 'Copy Motion', 'Copy Motion as ActionScript 3.0...', 'Paste Motion', 'Paste Motion Special...', 'Actions',
   ]),
+  screenMenuItems: new Set<ScreenMenuItem>(['Form']),
   shortcutGroups: new Set<ShortcutGroupId>(['actionsPanel', 'debugMovie', 'scriptEdit']),
   rows: new Set<UnavailableRow>([
     'doc.script', 'doc.class', 'doc.air', 'screen.class', 'find.stringsInAS', 'find.actionScript',
@@ -51,7 +55,7 @@ export const UNAVAILABLE: Unavailable = Object.freeze({
 const EMPTY: ReadonlySet<never> = new Set<never>();
 /** Nada escondido (a caixa desmarcada): a interface de hoje. */
 export const NOTHING_UNAVAILABLE: Unavailable = Object.freeze({
-  tools: EMPTY, prefCategories: EMPTY, menuItems: EMPTY, stageMenuItems: EMPTY, frameMenuItems: EMPTY, shortcutGroups: EMPTY, rows: EMPTY,
+  tools: EMPTY, prefCategories: EMPTY, menuItems: EMPTY, stageMenuItems: EMPTY, frameMenuItems: EMPTY, screenMenuItems: EMPTY, shortcutGroups: EMPTY, rows: EMPTY,
 });
 
 export const unavailableOf = (hide: boolean): Unavailable => (hide ? UNAVAILABLE : NOTHING_UNAVAILABLE);

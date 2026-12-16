@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EXPORT_SCREEN_CHAIN } from './bitmapSampling';
-import { createDocument, createLayer, drawOnLayer, type Doc, type Layer, type Timeline } from './document';
+import { IDENTITY } from './affine';
+import { createDocument, createLayer, drawOnLayer, setFrameContent, type Doc, type FrameContent, type Layer, type SymbolItem, type Timeline } from './document';
 import { dxfFilterMargin } from './dxf/dxfFilterMargin';
 import { defaultFilter } from './filters';
 import type { FrameElement } from './document';
@@ -12,7 +13,7 @@ import { exportAreaSizes, exportContentBox, exportFrameOf, exportMaskRoles, expo
 import { applyDocumentProperties } from './documentProperties';
 import { exportSvg } from './svgExport';
 import { buildSymbolScene } from './symbolScenario';
-import { ovalShape, rectangleShape } from './shape';
+import { hatchFill, ovalShape, rectangleShape } from './shape';
 import { FACTORY_GUIDE_SETTINGS, setGuideSettings, setGuides, setRulers } from './guides';
 import { screensDocument } from './screensScenario';
 
@@ -378,6 +379,29 @@ describe('exportFrameOf: o quadro do Export Image sem desenho', () => {
     const doc = screensDocument(1);
     expect(exportFrameOf(exportSource(doc, null, 0)).screens).toEqual(EXPORT_SCREEN_CHAIN);
     expect('screens' in exportFrameOf(exportSource(createDocument(), null, 0))).toBe(false);
+  });
+
+  it('o quadro de exportação leva a Library da fonte e as hachuras sem mudar', () => {
+    const base = createDocument();
+    const layer = base.timelines[0]!.layers[0]!;
+    const tile: SymbolItem = {
+      id: 'sym-1',
+      name: 'Xadrez',
+      symbolType: 'graphic',
+      hatch: true,
+      timeline: { name: 'Xadrez', layers: [{ ...layer, keyframes: [{ ...layer.keyframes[0]!, shape: rectangleShape({ left: 0, top: 0, right: 8, bottom: 8 }, { color: '#00aa00' }, null) }] }] },
+    };
+    const shape = rectangleShape({ left: 10, top: 10, right: 90, bottom: 60 }, hatchFill({ source: { symbolId: 'sym-1' }, matrix: IDENTITY }), null);
+    const doc: Doc = { ...setFrameContent(base, 0, 0, { shape, elements: [] }), library: [tile] };
+    const source = exportSource(doc, null, 0);
+    const frame = exportFrameOf(source);
+    // O pintor abre a Library da fonte para desenhar a hachura de símbolo; o desenho solto é o do palco, sem cópia.
+    expect(frame.library).toBe(source.library);
+    expect(frame.library).toEqual(doc.library);
+    expect((frame.layers[0] as FrameContent).shape).toBe(shape);
+    // O mesmo quadro de novo dá os mesmos objetos e a mesma Library.
+    expect(exportFrameOf(source).layers[0]).toBe(frame.layers[0]);
+    expect(exportFrameOf(source).library).toBe(frame.library);
   });
 
   it('exportFrameOf: o que cada linha pinta, os papéis e o corte de cada máscara usada; pasta, escondida, Guide e máscara travada não pintam', () => {

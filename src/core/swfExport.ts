@@ -4,6 +4,7 @@
 
 import { planNeedsPixels, swfBitmapPlan, type SwfBitmapData } from './bitmapCompression';
 import { timelineFrameCount, type BitmapItem, type Doc } from './document';
+import { convertHatchDocument, isEmptyHatchReport, type HatchConversionReport } from './hatchConvert';
 import type { PublishSettings } from './publish';
 import type { RgbaImage } from './png';
 import { buildSwfMovieSteps, swfMovieBitmaps, type SwfMovie } from './swfMovie';
@@ -62,6 +63,11 @@ export interface SwfExportDeps {
    * comprimir não rodam e a barra vai direto ao fim delas; com deviceFaces só as faces são montadas. Os bytes devolvidos são estes.
    */
   readonly built?: Uint8Array;
+  /**
+   * O que a conversão da hachura fez (as hachuras do documento viram formas no arquivo), chamado uma vez com o relatório não vazio antes do 1º passo: o Output do programa avisa a hachura que passou do teto de densidade.
+   * Sem hachura, nunca é chamado.
+   */
+  onHatch?(report: HatchConversionReport): void;
 }
 export interface SwfExportResult {
   /** null = parado por um Yes (nada a gravar). */
@@ -104,6 +110,11 @@ export async function exportSwf(doc: Doc, s: PublishSettings, deps: SwfExportDep
   // O texto pede as fontes (contornos, layout, embutidas) e a área recalculada do Static, como o Save a grava.
   const ready = resolveTexts(withTrueFamilies(doc, fonts.catalog), fonts);
   const base = 2 * frames + bitmapCount + 1;
+  // A conversão da hachura é a que o montador usa (memo pelo documento pronto): o relatório sai dela, antes do 1º passo. Com o arquivo já montado ela não roda aqui.
+  if (deps.onHatch && !deps.built) {
+    const { report: hatch } = convertHatchDocument(ready);
+    if (!isEmptyHatchReport(hatch)) deps.onHatch(hatch);
+  }
 
   /** As fases 1 a 4: o arquivo, ou null parado por um Yes. */
   const file = async (): Promise<{ readonly bytes: Uint8Array; readonly frames: number } | null> => {

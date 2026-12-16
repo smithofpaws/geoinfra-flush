@@ -1028,18 +1028,24 @@ svg { display: block; flex: none; }
 /* Type Bitmap: o botão Import... ao lado da lista Type e a lista de bitmaps da Library no pé do painel (células de 28 px, rolagem vertical à direita). */
 .mixer-import { position: absolute; left: 134px; top: 29px; width: 66px; height: 15px; padding: 0; line-height: 13px; }
 /* O fundo da lista é o do painel; o traço preto de 1 px fica em cima, à esquerda e embaixo da caixa (por baixo das células) e em cima e embaixo de cada célula. A escolhida é branca até a borda e interrompe o traço. */
-.mixer-bitmaps {
+.mixer-bitmaps, .mixer-hatches {
   position: absolute; left: 0; top: 176px; width: 261px; height: 55px; display: flex; flex-wrap: wrap; align-content: flex-start; overflow-x: hidden; overflow-y: auto;
   background:
     linear-gradient(var(--bitmap-cell-line), var(--bitmap-cell-line)) 0 0 / 100% 1px no-repeat,
     linear-gradient(var(--bitmap-cell-line), var(--bitmap-cell-line)) 0 100% / 100% 1px no-repeat,
     linear-gradient(var(--bitmap-cell-line), var(--bitmap-cell-line)) 0 0 / 1px 100% no-repeat;
 }
-.bitmap-cell { width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 0; background: var(--bitmap-cell); display: grid; place-items: center; cursor: default; }
-.bitmap-cell:not(.selected) { border-top-color: var(--bitmap-cell-line); border-bottom-color: var(--bitmap-cell-line); }
-.bitmap-cell:not(.selected):first-child { border-left-color: var(--bitmap-cell-line); }
-.bitmap-cell:not(.selected):last-child { border-right-color: var(--bitmap-cell-line); }
-.bitmap-thumb { display: block; }
+.bitmap-cell, .hatch-cell { width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 0; background: var(--bitmap-cell); display: grid; place-items: center; cursor: default; }
+.bitmap-cell:not(.selected), .hatch-cell:not(.selected) { border-top-color: var(--bitmap-cell-line); border-bottom-color: var(--bitmap-cell-line); }
+.bitmap-cell:not(.selected):first-child, .hatch-cell:not(.selected):first-child { border-left-color: var(--bitmap-cell-line); }
+.bitmap-cell:not(.selected):last-child, .hatch-cell:not(.selected):last-child { border-right-color: var(--bitmap-cell-line); }
+.bitmap-thumb, .hatch-thumb { display: block; }
+/* Type Hatch (função do Flush): a lista de hachuras no pé do painel, abaixo da prévia da cor (a pronta); a hachura de símbolo não tem campos de cor e a lista sobe para o lugar da do bitmap. */
+.color-mixer.has-hatches { height: 314px; }
+.mixer-hatches { top: 252px; }
+.color-mixer.hatch-only { height: 254px; }
+.color-mixer.hatch-only .mixer-hatches { top: 176px; }
+.chip.hatch canvas { display: block; width: 100%; height: 100%; }
 .chip.bitmap { background: var(--bitmap-cell); overflow: hidden; }
 .chip.bitmap canvas { display: block; width: 100%; height: 100%; }
 /* Durante o arraste do espectro a prévia se divide: metade de cima a cor nova, de baixo a de antes do gesto. */
@@ -1690,23 +1696,28 @@ button.color-well:hover { background: var(--control-hover); }
 .library-media-preview canvas { display: block; width: 100%; background: var(--library-preview-bg); }
 .library-media-buttons { position: absolute; left: 2px; bottom: 2px; display: flex; gap: 2px; }
 .library-media-buttons button { width: 16px; height: 16px; padding: 0; line-height: 1; font-size: 9px; background: var(--panel-bg); color: var(--text); border: 1px solid var(--control-border); }
-.media-dialog .media-body { display: flex; gap: 12px; padding: 8px 12px; }
-.media-dialog .media-preview { width: 216px; background: var(--library-preview-bg); border: 1px solid var(--control-border); }
-.media-dialog .media-fields { display: flex; flex-direction: column; gap: 4px; min-width: 220px; }
-.media-dialog .media-path, .media-dialog .media-date, .media-dialog .media-info { color: var(--text-disabled); font-size: 11px; }
-.media-dialog .media-check { display: flex; align-items: center; gap: 4px; }
-/* As janelas editáveis: preview a 100% no canto, o campo da Quality, o que está desabilitado e a linha de compressão de baixo. */
-.media-dialog .media-preview-canvas { display: block; width: 214px; height: 148px; }
-.media-dialog .media-name { background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; padding: 2px 4px; }
-.media-dialog .media-quality .prop-row { padding-left: 0; }
-.media-dialog .media-quality .prop-label { width: 48px; }
-.media-dialog .media-custom { padding-left: 54px; }
-.media-dialog .media-quality-field { width: 38px; background: var(--field); color: var(--text); border: 1px solid var(--control-border); font: inherit; padding: 1px 3px; }
-.media-dialog .media-quality-field:disabled, .media-dialog .media-dim, .media-dialog input:disabled + * { color: var(--text-disabled); }
-.media-dialog .media-deblock { padding-left: 54px; }
-.media-dialog .media-deblock input:disabled { opacity: 0.5; }
-.media-dialog .media-line { margin-top: 6px; min-height: 28px; max-width: 250px; color: var(--text); font-size: 11px; }
-.media-dialog .modal-button:disabled { color: var(--text-disabled); }
+/* As janelas Bitmap Properties e Sound Properties: tamanho fixo, cada parte numa caixa da tabela do core (posição absoluta na área cliente). */
+.media-dialog { max-width: none; max-height: none; overflow: visible; padding: 0 2px 2px; font-size: 11px; resize: none; }
+.media-title { height: 25px; padding: 0 8px; line-height: 24px; font-size: 12px; font-weight: 600; background: var(--dialog-title); border-bottom: 1px solid var(--panel-border); }
+.media-client { position: relative; }
+.media-part { position: absolute; margin: 0; }
+.media-label, .media-text { line-height: 13px; white-space: nowrap; }
+.media-right { text-align: right; }
+.media-text[data-field] { overflow-wrap: anywhere; white-space: normal; overflow: hidden; }
+.media-text[data-field="date"], .media-text[data-field="info"] { white-space: nowrap; color: var(--text-disabled); }
+.media-text[data-field="source"] { color: var(--text-disabled); }
+.media-check, .media-radio { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.media-check input, .media-radio input { margin: 0; }
+.media-check:has(input:disabled), .media-radio:has(input:disabled), .media-dim { color: var(--text-disabled); }
+.media-edit { padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.media-edit:focus { border-color: var(--focus); outline: 0; }
+.media-edit:disabled { color: var(--text-disabled); }
+.media-combo { background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
+.media-button { padding: 0; text-align: center; min-width: 0; font-size: 11px; }
+.media-button:disabled { color: var(--text-disabled); }
+.media-preview { background: var(--library-preview-bg); border: 1px solid var(--control-border); overflow: hidden; }
+.media-preview-canvas, .media-preview .library-media-preview canvas { display: block; width: 100%; height: 100%; }
+.media-preview .library-media-preview { height: 100%; }
 
 /* Document Properties: o seletor do fundo, os cabeçalhos que recolhem, o texto clicável do fps e a janela (474 × 266, controles nas posições). */
 .picker-right { margin-left: auto; }
@@ -2225,7 +2236,7 @@ input.hot-text-edit { width: 46px; height: 15px; padding: 0 2px; background: var
 .screen-outline-bar { flex: none; height: 22px; display: flex; align-items: center; gap: 2px; padding: 0 3px; font: 11px var(--font-panel); }
 .screen-outline-bar button { width: 18px; height: 18px; padding: 0; border: 0; background: none; color: inherit; font: 700 13px var(--font-panel); cursor: default; }
 .screen-outline-bar button[disabled] { color: var(--text-dim); }
-.screen-outline-list { flex: 1; min-height: 0; overflow: auto; background: var(--history-list); }
+.screen-outline-list { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--history-list); }
 .screen-row { position: relative; height: 50px; display: flex; align-items: center; gap: 3px; white-space: nowrap; font: 700 11px var(--font-panel); cursor: default; user-select: none; }
 .screen-row.current { background: var(--screen-row-current-blur); }
 .screen-outline.active .screen-row.current { background: var(--selection); color: var(--text-on-accent); }
@@ -2236,6 +2247,14 @@ input.hot-text-edit { width: 46px; height: 15px; padding: 0 2px; background: var
 .screen-row .guide { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dotted var(--screen-outline-line); }
 .screen-row .guide.last { bottom: 50%; }
 .screen-divider { flex: none; width: 4px; cursor: col-resize; background: var(--panel-border); }
+/* O campo do nome (duplo clique e F2): do começo do nome à borda direita da linha. */
+.screen-name-edit { flex: 1; min-width: 0; height: 18px; box-sizing: border-box; margin-right: 2px; padding: 0 2px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--focus); font: inherit; }
+/* O indicador do arraste: 2 px até a borda direita, com a ponta esquerda redonda; fora da caixa do painel o cursor avisa que não cai. */
+.screen-drop-mark { position: absolute; right: 0; height: 2px; border-radius: 4px 0 0 4px; background: var(--selection); pointer-events: none; }
+.screen-outline.drag-outside, .screen-outline.drag-outside * { cursor: not-allowed; }
+/* O menu de contexto de uma linha (o mesmo PopupMenu do palco, com o submenu Insert Screen Type). */
+.screen-context-menu { position: fixed; z-index: 900; min-width: 190px; }
+.screen-context-menu .menu-item { padding-left: 14px; }
 /* O ponto de registro da tela (grade de 9 pontos, inerte até o). */
 .prop-registration { display: inline-grid; grid-template-columns: repeat(3, 8px); gap: 2px; }
 .prop-registration-dot { width: 8px; height: 8px; box-sizing: border-box; border: 1px solid var(--screen-outline-line); }

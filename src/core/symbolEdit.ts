@@ -7,6 +7,7 @@
 // por `unSymbolView`, que põe a Timeline de volta no símbolo e roda `resolveInstances`.
 
 import { screenMatrix } from './screenTree';
+import { bitmapElement } from './bitmap';
 import { compose, IDENTITY, invert, isIdentity, translation, type Matrix } from './affine';
 import {
   frameContentAt,
@@ -29,6 +30,7 @@ import {
   enteringSelection,
   planHistoryStep,
   rememberSelection,
+  unfocusDocument,
   type BackdropContent,
   type EditBackdrop,
   type EditScope,
@@ -36,16 +38,16 @@ import {
 } from './editInPlace';
 import { clampCursor, exitEditing, releaseForFrames, stageSpanCells, type FramesStageState } from './frames';
 import { gridMatrix } from './fixedMatrix';
-import { quantize, type Point } from './geometry';
+import { quantize, type Box, type Point } from './geometry';
 import { groupsOnly, hasShapeParts, placeFrameSelection, transformElement, type FrameSelection } from './group';
 import { isFolder, layerBlocksDrawing, singleLayer } from './layers';
-import { compareLibraryNames, centerPivot, findSymbol, libraryOf, resolveInstances, selectionAfterSymbolDelete, symbolBox, symbolContent } from './symbol';
+import { compareLibraryNames, centerPivot, findSymbol, libraryOf, resolveInstances, selectionAfterSymbolDelete, symbolBox, symbolContent, symbolKindOf, type SymbolKind } from './symbol';
 import { commitStageSelection, selectAllOnLayers, stageHoldsEdits } from './multiLayer';
 import { documentForSave } from './nfl';
 import { isInterpolatedFrame, pickableLayers } from './document';
 import { placeStageSelection, stageParts, type PlacedSelection, type StagePart } from './selection';
 import { transformShape, translateShape, type Shape } from './shape';
-import { duplicateSymbol } from './library';
+import { duplicateSymbol, findLibraryEntry, isInsideFolder, mediaItemsOf } from './library';
 import type { StepAction } from './historyPanel';
 
 
@@ -558,32 +560,107 @@ export function planSymbolHistoryStep(
 export type PlaceResult = { doc: Doc; selection: PlacedSelection } | { refused: 'blocked' | 'cycle' };
 
 /**
- * Arrastar um item da Library para o palco: uma instância no topo da pilha de `at.layer`, selecionada sozinha, com o centro da caixa do símbolo
- * em `point` (a grade de twips) e o tipo do símbolo. Camada travada, escondida, pasta ou sem keyframe → blocked (nada muda, sem aviso); o
- * símbolo que contém o editado, ou o próprio → cycle. Solta antes a seleção levantada. Não muta nada.
+ * O que um soltar da Library põe no palco, na ordem: cada id de símbolo e de bitmap como está; uma pasta vira os símbolos e bitmaps de dentro dela (qualquer
+ * nível), em ordem de nome (compareLibraryNames, A a Z); som, fonte, id que não existe e repetido (fica o primeiro) saem. Não muda nada.
  */
-export function placeLibraryItem(
+export function libraryDropItems(doc: Doc, ids: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (id: string): void => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    out.push(id);
+  };
+  for (const id of ids) {
+    const e = findLibraryEntry(doc, id);
+    if (!e) continue;
+    if (e.kind === 'symbol' || (e.kind === 'media' && e.item.kind === 'bitmap')) add(id);
+    else if (e.kind === 'folder') {
+      const inside = [...libraryOf(doc), ...mediaItemsOf(doc).filter((m) => m.kind === 'bitmap')].filter((i) => isInsideFolder(doc, i.id, id));
+      for (const i of inside.sort((a, b) => compareLibraryNames(a.name, b.name))) add(i.id);
+    }
+  }
+  return out;
+}
+
+/** Um item que o soltar põe: a caixa dele (nas coordenadas do item; null = vazia) e o elemento que ele vira com a translação comum. */
+interface DropPart {
+  readonly box: Box | null;
+  readonly make: (matrix?: Matrix) => FrameElement;
+}
+
+const dropPart = (view: Doc, id: string): DropPart | null => {
+  const e = findLibraryEntry(view, id);
+  if (e?.kind === 'symbol') return { box: symbolBox(e.item), make: (m) => libraryInstanceElement(e.item, m) };
+  // Bitmap: a caixa é a da imagem, do canto (o registro) a largura × altura.
+  if (e?.kind === 'media' && e.item.kind === 'bitmap') {
+    const item = e.item;
+    return { box: { minX: 0, minY: 0, maxX: item.width, maxY: item.height }, make: (m) => bitmapElement(item, m) };
+  }
+  return null;
+};
+
+/**
+ * Soltar itens da Library no palco: libraryDropItems(view, ids); nada a pôr → blocked. Algum símbolo que contém o editado (`host`) ou é ele → cycle. Camada
+ * travada, escondida, pasta, sem keyframe em `at.frame` ou no meio de um tween → blocked (nada muda, sem aviso). Solta antes a seleção levantada
+ * (commitStageSelection). A união das caixas (a do símbolo, symbolBox, vazia não conta; a do bitmap, [0, L] × [0, A]) vai com o centro em `point`: uma translação comum
+ * quantize(point − centro) (sem caixa nenhuma: o próprio `point`), de modo que os registros coincidem. Cada item vira um elemento no topo da pilha, na ordem de
+ * libraryDropItems, com a matriz só de translação (ausente se zero) e sem ponto de transformação no bitmap (o centro da caixa, como o Import to Stage).
+ * Seleção = só os elementos novos. Não muta nada.
+ */
+export function placeLibraryItems(
   view: Doc,
   selection: PlacedSelection | null,
   at: { layer: number; frame: number },
-  symbolId: string,
+  ids: readonly string[],
   point: Point,
   host: string | null,
 ): PlaceResult {
-  const item = findSymbol(view, symbolId);
-  if (!item) return { refused: 'blocked' };
-  if (host !== null && symbolDependsOn(view, symbolId, host)) return { refused: 'cycle' };
+  const picked = libraryDropItems(view, ids);
+  if (picked.length === 0) return { refused: 'blocked' };
+  if (host !== null && picked.some((id) => findSymbol(view, id) && symbolDependsOn(view, id, host))) return { refused: 'cycle' };
   const layer = view.timelines[0]!.layers[at.layer];
   if (!layer || isFolder(layer) || layerBlocksDrawing(layer) || !keyframeAt(layer, at.frame) || isInterpolatedFrame(layer, at.frame)) return { refused: 'blocked' };
+  const parts = picked.map((id) => dropPart(view, id)!);
   const released = commitStageSelection(view, selection);
   const content = frameContentAt(released, at.layer, at.frame)!;
-  const box = symbolBox(item);
-  const center: Point = box ? [(box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2] : [0, 0];
+  const boxes = parts.flatMap((p) => (p.box ? [p.box] : []));
+  const center: Point = boxes.length
+    ? [(Math.min(...boxes.map((b) => b.minX)) + Math.max(...boxes.map((b) => b.maxX))) / 2, (Math.min(...boxes.map((b) => b.minY)) + Math.max(...boxes.map((b) => b.maxY))) / 2]
+    : [0, 0];
   const [tx, ty] = quantize([point[0] - center[0], point[1] - center[1]]);
-  const instance = libraryInstanceElement(item, tx !== 0 || ty !== 0 ? translation(tx, ty) : undefined);
-  const elements = [...content.elements, instance];
+  const matrix = tx !== 0 || ty !== 0 ? translation(tx, ty) : undefined;
+  const placed = parts.map((p) => p.make(matrix));
+  const elements = [...content.elements, ...placed];
   const doc = resolveInstances(setFrameContent(released, at.layer, at.frame, { shape: content.shape, elements }));
-  return { doc, selection: placeFrameSelection(at, groupsOnly(content.shape, [elements.length - 1])) };
+  return { doc, selection: placeFrameSelection(at, groupsOnly(content.shape, placed.map((_, i) => content.elements.length + i))) };
+}
+
+/** Um item só: placeLibraryItems(view, selection, at, [itemId], point, host). */
+export function placeLibraryItem(view: Doc, selection: PlacedSelection | null, at: { layer: number; frame: number }, itemId: string, point: Point, host: string | null): PlaceResult {
+  return placeLibraryItems(view, selection, at, [itemId], point, host);
+}
+
+export type StageDropResult = { action: 'symbol.place'; state: FramesStageState } | { refused: 'blocked' | 'cycle' };
+
+/**
+ * Soltar itens da Library no palco do estado `s` (a cena, um símbolo editado ou um grupo editado), com `point` em coordenadas da vista (as do toStage do
+ * StageArea): vista = focusDocument(s.doc, s.scope) com escopo; camada = s.scope.layer com escopo, senão s.layers.current; quadro = clampCursor(vista.timelines[0],
+ * s.frame) (o cursor além do fim conta como o último quadro, como o original); placeLibraryItems(vista, s.selection, …, host). O documento volta por unfocusDocument
+ * com escopo. Estado novo: doc, seleção = a do place, subselection e pen null, cells = s.cells com escopo, senão stageSpanCells(doc.timelines[0], camada, quadro);
+ * frame = esse quadro limitado (o original deixa o quadro atual no último da cena depois de um soltar além do fim, e a instância nova aparece nele, selecionada;
+ * sem isso o palco mostraria o quadro vazio de além do fim, e a seleção, que é do quadro limitado, ficaria escondida); layers iguais. Recusa: o motivo, sem passo.
+ * Não muta `s`.
+ */
+export function dropLibraryItemsOnStage(s: FramesStageState, ids: readonly string[], point: Point, host: string | null): StageDropResult {
+  const view = s.scope ? focusDocument(s.doc, s.scope) : s.doc;
+  const layer = s.scope ? s.scope.layer : s.layers.current;
+  const frame = clampCursor(view.timelines[0]!, s.frame);
+  const placed = placeLibraryItems(view, s.selection, { layer, frame }, ids, point, host);
+  if ('refused' in placed) return placed;
+  const doc = s.scope ? unfocusDocument(s.doc, s.scope, placed.doc) : placed.doc;
+  const cells = s.scope ? s.cells : stageSpanCells(doc.timelines[0]!, layer, frame);
+  return { action: 'symbol.place', state: { ...s, doc, selection: placed.selection, subselection: null, pen: null, cells, frame } };
 }
 
 /** A instância de `item` como placeLibraryItem a monta (conteúdo resolvido, tipo do símbolo, pivô no centro da caixa), com `matrix` se dada. */
@@ -669,8 +746,8 @@ export function swapSymbol(view: Doc, frame: number, target: SwapTarget, symbolI
 }
 
 /** A lista da janela do Swap: todos os símbolos em ordem crescente, o atual marcado. */
-export function swapDialogItems(doc: Doc, current: string): { id: string; name: string; type: SymbolType; current: boolean }[] {
-  return ascending(libraryOf(doc)).map((i) => ({ id: i.id, name: i.name, type: i.symbolType, current: i.id === current }));
+export function swapDialogItems(doc: Doc, current: string): { id: string; name: string; kind: SymbolKind; current: boolean }[] {
+  return ascending(libraryOf(doc)).map((i) => ({ id: i.id, name: i.name, kind: symbolKindOf(i), current: i.id === current }));
 }
 
 
@@ -686,7 +763,7 @@ type DuplicateRefused = { refused: 'empty' | 'taken' };
 export function duplicateAndSwap(view: Doc, frame: number, target: SwapTarget, name: string, now?: number): { doc: Doc; id: string } | DuplicateRefused | null {
   const original = findSymbol(view, target.symbolId);
   if (!original) return null;
-  const made = duplicateSymbol(view, original.id, { name, type: original.symbolType }, now);
+  const made = duplicateSymbol(view, original.id, { name, type: symbolKindOf(original) }, now);
   if (!made || 'refused' in made) return made;
   // A cópia tem o conteúdo do original: não abre ciclo que o original não abria.
   const swapped = swapSymbol(made.doc, frame, target, made.id, null);
@@ -696,7 +773,7 @@ export function duplicateAndSwap(view: Doc, frame: number, target: SwapTarget, n
 /** O botão Duplicate Symbol... da janela Swap Symbol: a cópia de `source` (o tipo e a pasta dele), sobre o documento pendente da Swap. Nada vai para a instância. */
 export function duplicateForSwap(doc: Doc, source: string, name: string, now?: number): { doc: Doc; id: string } | DuplicateRefused | null {
   const item = findSymbol(doc, source);
-  return item ? duplicateSymbol(doc, source, { name, type: item.symbolType }, now) : null;
+  return item ? duplicateSymbol(doc, source, { name, type: symbolKindOf(item) }, now) : null;
 }
 
 /**

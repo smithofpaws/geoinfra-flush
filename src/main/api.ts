@@ -4,11 +4,12 @@
 import type { FolderPref } from '../core/extraOptions';
 import type { OpenRequest } from '../core/launchFiles';
 import type { FontFaceInfo } from '../core/text/sfnt';
-import type { FontFilePick } from '../core/text/userFonts';
+import type { FontFilePick, FontLoadResult } from '../core/text/userFonts';
 import type { MagnificationMark, TestMovieCommand, TestMovieState } from '../core/testMovieControl';
 import type { TestMovieKeys } from '../core/shortcuts';
 import type { McpToolResult } from '../core/mcp/protocol';
 import type { McpServerStatus } from '../core/mcp/settings';
+import type { CliJob, CliOutcome } from '../core/cli/exportPlan';
 import type { RecoveryListing, RecoveryNowResult, RecoveryWriteRequest, RecoveryWriteResult } from '../core/autoRecovery';
 import type { CheckedWriteResult } from './checkedWrite';
 import type { ReadXflFolderResult } from './xflFolder';
@@ -21,6 +22,22 @@ export type ReadBinaryResult = { ok: true; bytes: Uint8Array } | { ok: false; mi
 export type WriteResult = { ok: true } | { ok: false; message: string; readOnly?: boolean; /** o arquivo existe e é gravável, mas outro programa o segura (EBUSY, EPERM com o bit de escrita). */ inUse?: boolean };
 
 /** O que File > Print entrega ao processo principal: o HTML de `printHtml` e o papel (cada folha). */
+/** O pedido do Test Movie: a janela (ou a aba) e o que ela toca, os bytes de um SWF ou a página de uma apresentação. */
+export type TestMovieOpen = {
+  title: string;
+  width: number;
+  height: number;
+  background: string;
+  tab?: { x: number; y: number; width: number; height: number };
+} & (
+  | {
+      bytes: Uint8Array;
+      deviceFonts?: readonly { readonly family: string; readonly style: string; readonly bytes: Uint8Array }[];
+      defaultFonts?: { readonly sans: readonly string[]; readonly serif: readonly string[]; readonly typewriter: readonly string[] };
+    }
+  | { page: Uint8Array }
+);
+
 export interface PrintRequest {
   /** printHtml(...) */
   readonly html: string;
@@ -107,6 +124,10 @@ export interface HostApi {
   pickFontFile(): Promise<FontFilePick | null>;
   /** OK da Font Mapping: guarda em <userData>/fonts só caminhos devolvidos por pickFontFile. Nunca rejeita. */
   storeUserFonts(paths: readonly string[]): Promise<{ readonly stored: readonly string[]; readonly removed: readonly string[]; readonly failed: readonly { readonly path: string; readonly message: string }[] }>;
+  /** load_font do MCP: o main confere o arquivo do caminho (regular, até 64 MiB, fonte de verdade) e o guarda em <userData>/fonts; com ok, o catálogo das carregadas é lido de novo. Nunca rejeita e nunca devolve bytes. */
+  loadFontFile(path: string): Promise<FontLoadResult>;
+  /** As faces de <userData>/fonts (as carregadas), para o list_fonts dizer a origem de cada família. Nunca rejeita. */
+  listLoadedFonts(): Promise<readonly FontFaceInfo[]>;
   /** Os bytes de um arquivo que está no catálogo (outro caminho → null). Nunca rejeita. */
   readFontFile(file: string): Promise<Uint8Array | null>;
   /** O texto (os mapeamentos lembrados da Font Mapping, preferência do programa); null se não existe (ou no modo screenshot sem FLUSH_USER_DATA). Nunca rejeita. */
@@ -169,8 +190,11 @@ export interface HostApi {
   browsePersonalDictionary(current: string): Promise<string | null>;
   /** A pasta temporária do sistema (FLUSH_TEMP no e2e): onde o Publish e o Test Movie de um documento nunca salvo gravam o Untitled-N. */
   getTempDir(): Promise<string>;
-  /** Abre (ou troca) a janela do Test Movie: título `<nome>.swf`, área do tamanho do documento, centrada na janela principal; com `tab`, em vez da janela uma vista sobre a área do palco. */
-  openTestMovie(request: { bytes: Uint8Array; title: string; width: number; height: number; background: string; tab?: { x: number; y: number; width: number; height: number }; deviceFonts?: readonly { readonly family: string; readonly style: string; readonly bytes: Uint8Array }[]; defaultFonts?: { readonly sans: readonly string[]; readonly serif: readonly string[]; readonly typewriter: readonly string[] } }): Promise<void>;
+  /**
+   * Abre (ou troca) a janela do Test Movie: título `<nome>.swf`, área do tamanho do documento, centrada na janela principal; com `tab`, em vez da janela uma vista sobre a área do palco.
+   * Com `bytes` a janela toca o SWF no Ruffle; com `page` (uma apresentação) ela mostra a página do player, servida da memória, sem preload e sem menu.
+   */
+  openTestMovie(request: TestMovieOpen): Promise<void>;
   /** Com o filme em aba (Open test movie in tabs): a caixa da área do palco (px de conteúdo da janela principal) e se a vista aparece (a aba .swf na frente). */
   setTestMovieTab(state: { bounds?: { x: number; y: number; width: number; height: number }; visible?: boolean }): void;
   /** O filme em aba fechou (Ctrl+W dentro dele): a aba .swf some. Devolve a função que desliga. */
@@ -245,6 +269,10 @@ export interface HostApi {
   /** O tema mudou sem o renderer pedir (o sistema trocou com Use system setting). Devolve o desligar. */
   onThemeChanged(listener: (theme: UiTheme) => void): () => void;
   mcpConfigure(config: { port: number } | null): Promise<McpServerStatus>;
+  /** O trabalho da exportação pela linha de comando (só a janela escondida desse modo o recebe); null em qualquer outra janela. Nunca rejeita. */
+  cliJob(): Promise<CliJob | null>;
+  /** A janela escondida devolve o resultado da exportação (bytes e avisos, ou a falha): o main grava o arquivo, escreve no stdout/stderr e sai. */
+  cliDone(outcome: CliOutcome): void;
   /** O estado do servidor MCP mudou (abriu, fechou, porta ocupada). Devolve a função que desliga. */
   onMcpStatus(listener: (status: McpServerStatus) => void): () => void;
   /** Um cliente MCP chamou uma ferramenta. Registrar avisa o main que o renderer está pronto. Responda cada `id` com mcpReply. Devolve a função que desliga. */

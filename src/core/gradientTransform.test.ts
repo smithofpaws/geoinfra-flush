@@ -2,16 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { IDENTITY, rotateAbout } from './affine';
 import { bitmapSizesOf, NO_BITMAPS } from './bitmapFill';
 import { bitmapTileAt, dragBitmapHandle, type BitmapTile } from './bitmapTransform';
-import type { FrameContent, GroupElement } from './document';
-import { bitmapFill, gradientFill, rectangleShape, ovalShape, emptyShape, type Fill, type Shape } from './shape';
+import { createDocument, type FrameContent, type GroupElement, type SymbolItem } from './document';
+import { hatchBoxesOf } from './hatch';
+import { bitmapFill, gradientFill, hatchFill, rectangleShape, ovalShape, emptyShape, type Fill, type Shape } from './shape';
 import { DEFAULT_GRADIENT, withFocalPoint, withMatrix, type Gradient } from './gradient';
 import { gridMatrix } from './fixedMatrix';
 import { frameSelectionOf } from './group';
 import {
-  applyBitmapEdit,
+  applyTiledEdit,
   applyGradientEdit,
   applyHandleDrag,
-  bitmapTargetHandles,
+  tiledTargetHandles,
   dragGradientHandle,
   gradientHandleAt,
   gradientHandles,
@@ -19,10 +20,11 @@ import {
   gradientPickAt,
   gradientTargetNow,
   gradientToolKeepsSelection,
-  isBitmapTarget,
+  isTiledTarget,
   MIN_GRADIENT_SCALE,
-  retargetBitmap,
+  retargetTiled,
   retargetPaint,
+  tiledFillMatrix,
   targetAxes,
   targetGradient,
   targetHandleAt,
@@ -335,7 +337,7 @@ describe('Gradient Transform no preenchimento de bitmap', () => {
   const bitmapRect = (fill: Fill = tiled()): Shape => rectangleShape({ left: 100, top: 80, right: 400, bottom: 320 }, fill, null);
   const withTile = (t: GradientTarget | null): GradientTarget & { tile: BitmapTile } => {
     expect(t).not.toBeNull();
-    expect(isBitmapTarget(t!)).toBe(true);
+    expect(isTiledTarget(t!)).toBe(true);
     return t as GradientTarget & { tile: BitmapTile };
   };
 
@@ -359,7 +361,7 @@ describe('Gradient Transform no preenchimento de bitmap', () => {
     expect(gradientTargetNow(content, pick.selection, null, 3, SIZES)?.tile).toEqual(bitmapTileAt(START, { width: 120, height: 80 }, [250, 200]));
     // O gradiente continua como antes: sem ladrilho.
     expect(pickTarget(linRect(), [150, 100]).tile).toBeUndefined();
-    expect(isBitmapTarget(pickTarget(linRect(), [150, 100]))).toBe(false);
+    expect(isTiledTarget(pickTarget(linRect(), [150, 100]))).toBe(false);
   });
 
   it('o ladrilho guardado de outro bitmap (tamanho diferente) é descartado: as alças saem com o tamanho do bitmap atual', () => {
@@ -373,7 +375,7 @@ describe('Gradient Transform no preenchimento de bitmap', () => {
     const now = withTile(gradientTargetNow(swapped, sel, [150, 100], 3, BOTH, stale));
     // O ladrilho de faixas que contém o ponto: u = -40 e v = -60 caem na coluna -1 e na linha -1.
     expect(now.tile).toEqual({ col: -1, row: -1, width: 48, height: 96 });
-    expect(bitmapTargetHandles(now).frame).toEqual([[142, 64], [190, 64], [190, 160], [142, 160]]);
+    expect(tiledTargetHandles(now).frame).toEqual([[142, 64], [190, 64], [190, 160], [142, 160]]);
     // Sem ponto, o do centro da caixa do alvo; o ladrilho guardado do mesmo tamanho continua valendo.
     expect(gradientTargetNow(swapped, sel, null, 3, BOTH, stale)?.tile).toEqual(bitmapTileAt(START, { width: 48, height: 96 }, [250, 200]));
     const same = bitmapTileAt(START, { width: 48, height: 96 }, [350, 280])!;
@@ -397,7 +399,7 @@ describe('Gradient Transform no preenchimento de bitmap', () => {
     const other = tiled({ ...START, tx: 10 });
     const shape = { edges: [...rectangleShape({ left: 100, top: 80, right: 200, bottom: 160 }, fill, null).edges, ...rectangleShape({ left: 300, top: 80, right: 400, bottom: 160 }, fill, null).edges, ...rectangleShape({ left: 100, top: 200, right: 200, bottom: 300 }, other, null).edges] };
     const next = { ...START, tx: 205, ty: 175 };
-    const out = retargetBitmap(shape, fill, next);
+    const out = retargetTiled(shape, fill, next);
     const at = (s: Shape, i: number) => s.edges[i * 4]!.right!.bitmap!;
     expect(at(out, 0).matrix).toEqual(next);
     expect(at(out, 1).matrix).toEqual(next);
@@ -407,14 +409,14 @@ describe('Gradient Transform no preenchimento de bitmap', () => {
     expect(out.edges.map((e) => e.seg)).toEqual(shape.edges.map((e) => e.seg));
     expect(at(out, 0).mediaId).toBe('media-1');
     // A mesma matriz ou um preenchimento que não é de bitmap: a mesma forma.
-    expect(retargetBitmap(shape, fill, START)).toBe(shape);
-    expect(retargetBitmap(shape, { color: '#ff0000' }, next)).toBe(shape);
+    expect(retargetTiled(shape, fill, START)).toBe(shape);
+    expect(retargetTiled(shape, { color: '#ff0000' }, next)).toBe(shape);
 
     // No quadro: a seleção parada refeita com repainted, o conteúdo não muda; o Drawing Object recebe a matriz sem incorporar a dele.
     const content = contentOf(bitmapRect());
     const pick = gradientPickAt(content, [150, 100], 3, SIZES);
     const target = withTile(pick.target);
-    const edit = applyBitmapEdit(content, pick.selection, target, next);
+    const edit = applyTiledEdit(content, pick.selection, target, next);
     expect(edit.content).toBe(content);
     expect(edit.selection!.lifted.repainted).toBe(true);
     expect(edit.selection!.lifted.original.edges.every((e) => e.right?.bitmap?.matrix.tx === 205)).toBe(true);
@@ -424,7 +426,7 @@ describe('Gradient Transform no preenchimento de bitmap', () => {
     const objTarget = withTile(objPick.target);
     expect(objTarget.path).toEqual([0]);
     expect(objTarget.place).toEqual(el.matrix);
-    const objEdit = applyBitmapEdit(objContent, objPick.selection, objTarget, next);
+    const objEdit = applyTiledEdit(objContent, objPick.selection, objTarget, next);
     expect(objEdit.content.elements[0]!.matrix).toBe(el.matrix);
     expect(objEdit.content.elements[0]!.shape.edges.every((e) => e.right?.bitmap?.matrix.tx === 205)).toBe(true);
     expect(objEdit.selection).toBe(objPick.selection);
@@ -448,7 +450,7 @@ describe('Gradient Transform no preenchimento de bitmap', () => {
     expect(targetHandleAt(target, [130, 80], 1)).toBe('skewH');
     expect(targetHandleAt(target, [190, 120], 1)).toBe('skewV');
     expect(targetHandleAt(target, [250, 250], 1)).toBeNull();
-    expect(bitmapTargetHandles(target).center).toEqual([130, 120]);
+    expect(tiledTargetHandles(target).center).toEqual([130, 120]);
     expect(targetAxes(target)).toEqual({ u: [1, 0], v: [0, 1] });
     // O arraste vai para a seleção com a matriz da conta (a largura 30 do original), e o de antes fica.
     const edit = applyHandleDrag(content, pick.selection, target, 'width', [40, 120]);
@@ -462,5 +464,116 @@ describe('Gradient Transform no preenchimento de bitmap', () => {
     expect(targetHandleAt(lin, gradientHandles(lin).center, 1)).toBe('center');
     const gradEdit = applyHandleDrag(contentOf(linRect()), null, lin, 'size', [40, 180]);
     expect(gradEdit).toEqual(applyGradientEdit(contentOf(linRect()), null, lin, dragGradientHandle(lin, 'size', [40, 180])));
+  });
+});
+
+describe('Gradient Transform no preenchimento de hachura', () => {
+  const START = { a: 1, b: 0, c: 0, d: 1, tx: 190, ty: 160 };
+  /** O símbolo Hatch com o período (-10,-5)-(10,5): um retângulo de 20 x 10 centrado na origem. */
+  const symbol: SymbolItem = (() => {
+    const base = createDocument().timelines[0]!.layers[0]!;
+    const shape = rectangleShape({ left: -10, top: -5, right: 10, bottom: 5 }, { color: '#00aa00' }, null);
+    return { id: 'sym-1', name: 'Xadrez', symbolType: 'graphic', hatch: true, timeline: { name: 'Xadrez', layers: [{ ...base, keyframes: [{ ...base.keyframes[0]!, shape }] }] } };
+  })();
+  const BOXES = hatchBoxesOf([symbol]);
+  const byPreset = (m = START): Fill => hatchFill({ source: { preset: 'grid' }, matrix: m, color: '#336699' });
+  const bySymbol = (m = START): Fill => hatchFill({ source: { symbolId: 'sym-1' }, matrix: m });
+  const rect = (fill: Fill): Shape => rectangleShape({ left: 100, top: 80, right: 400, bottom: 320 }, fill, null);
+  const tiledOf = (t: GradientTarget | null): GradientTarget & { tile: BitmapTile } => {
+    expect(t).not.toBeNull();
+    expect(isTiledTarget(t!)).toBe(true);
+    return t as GradientTarget & { tile: BitmapTile };
+  };
+
+  it('o clique numa hachura dá o alvo com o ladrilho do clique', () => {
+    // Pronta (período 8 x 8 no canto): o ladrilho que contém o ponto no espaço do período.
+    const preset = gradientPickAt(contentOf(rect(byPreset())), [150, 100], 3, NO_BITMAPS);
+    expect(preset.hit).toBe(true);
+    const target = tiledOf(preset.target);
+    expect(target.period).toEqual({ minX: 0, minY: 0, maxX: 8, maxY: 8 });
+    expect(target.tile).toEqual({ col: -5, row: -8, width: 8, height: 8 });
+    expect(target.path).toEqual([]);
+    expect(preset.selection!.lifted.parts.fills.size).toBeGreaterThan(0);
+    // Símbolo: o período (-10,-5)-(10,5); a matriz do canto é a da hachura levada ao canto, então o ladrilho do clique é o da origem do símbolo.
+    const sym = tiledOf(gradientPickAt(contentOf(rect(bySymbol())), [150, 100], 3, NO_BITMAPS, BOXES).target);
+    expect(sym.period).toEqual({ minX: -10, minY: -5, maxX: 10, maxY: 5 });
+    expect(sym.tile).toEqual({ col: -2, row: -6, width: 20, height: 10 });
+    expect(tiledFillMatrix(sym)).toEqual({ ...START, tx: 180, ty: 155 });
+    // As alças são as sete do ladrilho: a moldura do ladrilho (-2,-6) é (140,95)-(160,105).
+    expect(tiledTargetHandles(sym).frame).toEqual([[140, 95], [160, 95], [160, 105], [140, 105]]);
+    expect(tiledTargetHandles(sym).center).toEqual([150, 100]);
+    // O ladrilho guardado vale com o período de agora; o do alvo à vista sem ponto é o do centro da caixa.
+    const content = contentOf(rect(bySymbol()));
+    const pick = gradientPickAt(content, [150, 100], 3, NO_BITMAPS, BOXES);
+    expect(gradientTargetNow(content, pick.selection, [350, 280], 3, NO_BITMAPS, sym.tile, BOXES)?.tile).toEqual(sym.tile);
+    expect(gradientTargetNow(content, pick.selection, null, 3, NO_BITMAPS, undefined, BOXES)?.period).toEqual(sym.period);
+    expect(gradientToolKeepsSelection(content, pick.selection, 3, NO_BITMAPS, BOXES)).toBe(true);
+    // O cursor: a alça sob o mouse, a mesma hachura sob o ponto, nada fora.
+    expect(gradientHoverAt(content, sym, [150, 100], 1, 3)).toBe('center');
+    expect(gradientHoverAt(content, sym, [250, 250], 1, 3)).toBe('paint');
+    expect(gradientHoverAt(content, sym, [10, 10], 1, 3)).toBeNull();
+    // Uma hachura de outra fonte sob o ponto não é a mesma pintura.
+    const mixed = contentOf({ edges: [...rect(bySymbol()).edges, ...rectangleShape({ left: 450, top: 80, right: 500, bottom: 120 }, byPreset(), null).edges] });
+    expect(gradientHoverAt(mixed, sym, [470, 100], 1, 3)).toBeNull();
+  });
+
+  it('o arraste do centro e do giro muda a matriz da hachura em todas as regiões iguais', () => {
+    const fill = bySymbol();
+    const other = bySymbol({ ...START, tx: 10 });
+    const shape: Shape = {
+      edges: [
+        ...rectangleShape({ left: 100, top: 80, right: 200, bottom: 160 }, fill, null).edges,
+        ...rectangleShape({ left: 300, top: 80, right: 400, bottom: 160 }, fill, null).edges,
+        ...rectangleShape({ left: 100, top: 200, right: 200, bottom: 300 }, other, null).edges,
+      ],
+    };
+    const content = contentOf(shape);
+    const pick = gradientPickAt(content, [150, 100], 3, NO_BITMAPS, BOXES);
+    const target = tiledOf(pick.target);
+    // Centro: o ladrilho do clique vai de (150, 100) a (160, 110); a matriz anda os mesmos (10, 10) em todas as regiões iguais.
+    const moved = applyHandleDrag(content, pick.selection, target, 'center', [160, 110]);
+    const regions = moved.selection!.lifted.original.edges.filter((e) => e.right?.hatch).map((e) => e.right!);
+    expect(regions.length).toBeGreaterThan(0);
+    const matrices = new Set(regions.map((f) => JSON.stringify(f.hatch!.matrix)));
+    expect([...matrices]).toContain(JSON.stringify({ ...START, tx: 200, ty: 170 }));
+    // A região de outra matriz não anda.
+    expect(matrices.has(JSON.stringify({ ...START, tx: 10 }))).toBe(true);
+    // O mesmo Fill para as regiões iguais; a fonte e o tipo continuam.
+    const first = moved.selection!.lifted.original.edges[0]!.right!;
+    expect(first.hatch!.source).toEqual({ symbolId: 'sym-1' });
+    expect(first.hatch).not.toHaveProperty('color');
+    // Giro: o canto de cima à direita do ladrilho (160, 95) vai para baixo do centro; a matriz ganha b e c e as regiões iguais giram juntas.
+    const turned = applyHandleDrag(content, pick.selection, target, 'rotate', [150, 150]);
+    const turnedFills = turned.selection!.lifted.original.edges.filter((e) => e.right?.hatch).map((e) => e.right!.hatch!.matrix);
+    expect(turnedFills.some((m) => m.b !== 0 && m.c !== 0)).toBe(true);
+    expect(turnedFills.filter((m) => m.b !== 0).length).toBeGreaterThan(1);
+    expect(turnedFills.some((m) => JSON.stringify(m) === JSON.stringify({ ...START, tx: 10 }))).toBe(true);
+    // A seleção de antes e a geometria não mudam.
+    expect(pick.selection!.lifted.original.edges.find((e) => e.right?.hatch)!.right!.hatch!.matrix).toEqual(START);
+    expect(moved.selection!.lifted.original.edges.map((e) => e.seg)).toEqual(pick.selection!.lifted.original.edges.map((e) => e.seg));
+    // Voltar a mesma matriz não muda a forma (retargetTiled devolve a mesma).
+    expect(retargetTiled(shape, fill, tiledFillMatrix(target), target.period)).toBe(shape);
+    // Drawing Object: a hachura anda sem incorporar a matriz do objeto.
+    const el: GroupElement = { kind: 'group', drawingObject: true, shape: rect(fill), elements: [], matrix: { a: 1, b: 0, c: 0, d: 1, tx: 20, ty: 10 } };
+    const objContent = contentOf(emptyShape(), [el]);
+    const objPick = gradientPickAt(objContent, [170, 110], 3, NO_BITMAPS, BOXES);
+    const objTarget = tiledOf(objPick.target);
+    expect(objTarget.path).toEqual([0]);
+    const objEdit = applyHandleDrag(objContent, objPick.selection, objTarget, 'center', [180, 120]);
+    expect(objEdit.content.elements[0]!.matrix).toBe(el.matrix);
+    expect(objEdit.content.elements[0]!.shape.edges.every((e) => e.right?.hatch?.matrix.tx === 200)).toBe(true);
+  });
+
+  it('hachura de símbolo apagado não tem alças', () => {
+    const content = contentOf(rect(bySymbol()));
+    // Sem o símbolo na Library (ou sem desenho nele): conta como sólido, como o bitmap sem item.
+    expect(gradientPickAt(content, [150, 100], 3, NO_BITMAPS, hatchBoxesOf([]))).toEqual({ hit: true, target: null, selection: null });
+    expect(gradientPickAt(content, [150, 100], 3, NO_BITMAPS)).toEqual({ hit: true, target: null, selection: null });
+    const picked = gradientPickAt(content, [150, 100], 3, NO_BITMAPS, BOXES);
+    expect(gradientTargetNow(content, picked.selection, null, 3, NO_BITMAPS, undefined, hatchBoxesOf([]))).toBeNull();
+    expect(gradientToolKeepsSelection(content, picked.selection, 3, NO_BITMAPS, hatchBoxesOf([]))).toBe(false);
+    // A pronta não depende da Library: sempre tem alças. A matriz sem inversa não tem ladrilho.
+    expect(gradientPickAt(contentOf(rect(byPreset())), [150, 100], 3, NO_BITMAPS, hatchBoxesOf([])).target).not.toBeNull();
+    expect(gradientPickAt(contentOf(rect(byPreset({ ...START, a: 0, d: 0 }))), [150, 100], 3, NO_BITMAPS).target).toBeNull();
   });
 });

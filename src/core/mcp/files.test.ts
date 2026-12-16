@@ -24,7 +24,7 @@ import { MCP_FILE_TOOLS } from './fileTools';
 import { editorOf, openDoc, worldOf } from './mcpFixtures';
 import type { McpOutcome, McpWorld } from './world';
 
-const env = (over: Partial<McpFileEnv> = {}): McpFileEnv => ({ busy: null, fileBusy: false, exporting: false, platform: 'win32', exportPrefs: FACTORY_EXPORT_PREFS, videoFormats: ['mp4', 'webm'], ...over });
+const env = (over: Partial<McpFileEnv> = {}): McpFileEnv => ({ busy: null, fileBusy: false, exporting: false, platform: 'win32', exportPrefs: FACTORY_EXPORT_PREFS, videoFormats: ['mp4', 'webm'], slideNumber: false, ...over });
 const linux = (over: Partial<McpFileEnv> = {}) => env({ platform: 'linux', ...over });
 const world1 = (): McpWorld => worldOf([openDoc(1, createDocument('a'))]);
 
@@ -618,12 +618,35 @@ describe('save_document em .fla', () => {
 });
 
 describe('documento de telas', () => {
-  it('export_image, export_movie e export_html recusam documento de telas', () => {
+  const text = 'Document 1 has screens: exporting it is not available yet.';
+
+  it('export_image e export_movie recusam documento de telas', () => {
     const w = worldOf([openDoc(1, screensDocument())]);
-    const text = 'Document 1 has screens: exporting it is not available yet.';
     expect(message(runFileTool(w, env(), 'export_image', { path: 'C:\\out\\a.png' }))).toBe(text);
     expect(message(runFileTool(w, env(), 'export_image', { path: 'C:\\out\\a.svg' }))).toBe(text);
     expect(message(runFileTool(w, env(), 'export_movie', { path: 'C:\\out\\a.swf' }))).toBe(text);
-    expect(message(runFileTool(w, env(), 'export_html', { path: 'C:\\out\\a.html' }))).toBe(text);
+  });
+
+  it('export_html exporta a apresentação com o número do slide e recusa o formulário', () => {
+    const slides = worldOf([openDoc(1, screensDocument())]);
+    const run = (e: McpFileEnv) => plan(runFileTool(slides, e, 'export_html', { path: 'C:\\out\\aula.html' }), 'html');
+    // Quatro paradas (slide1, slide2a1, slide2b, tela_ação) e um quadro por tela: os quadros do filme são os das telas.
+    expect(run(env())).toMatchObject({ kind: 'html', document: 1, slides: 4, frames: 7, width: 550, height: 400, options: { title: 'aula', fitToWindow: true, slideNumber: false } });
+    // O número do slide é o "Enable Flush specific options" efetivo do programa.
+    expect(run(env({ slideNumber: true })).options.slideNumber).toBe(true);
+    // O documento comum não leva `slides`.
+    expect(plan(runFileTool(world1(), env({ slideNumber: true }), 'export_html', { path: 'C:\\out\\a.html' }), 'html')).not.toHaveProperty('slides');
+    // O formulário (a raiz Form) continua recusado.
+    const form = { ...screensDocument(), screens: { sceneName: 'Scene 1', screens: screensDocument().screens!.screens.map((s) => (s.parent === null ? { ...s, screenType: 'Form' as const, className: 'mx.screens.Form' } : s)) } };
+    expect(message(runFileTool(worldOf([openDoc(1, form)]), env(), 'export_html', { path: 'C:\\out\\a.html' }))).toBe(text);
+  });
+
+  it('o resultado do export_html leva as paradas da apresentação', () => {
+    const w = worldOf([openDoc(1, screensDocument())]);
+    const planned = plan(runFileTool(w, env(), 'export_html', { path: 'C:\\out\\aula.html' }), 'html');
+    const result = fileDoneResult(planned, { ok: true, value: { bytes: 10, storedFrames: 3, output: ['x'] } }, w);
+    expect(result.structuredContent).toMatchObject({ document: 1, format: 'html', frames: 7, storedFrames: 3, slides: 4 });
+    const plain = fileDoneResult(plan(runFileTool(world1(), env(), 'export_html', { path: 'C:\\out\\a.html' }), 'html'), { ok: true, value: { bytes: 10, storedFrames: 1, output: [] } }, world1());
+    expect(plain.structuredContent).not.toHaveProperty('slides');
   });
 });

@@ -3,7 +3,7 @@
 // Regra do original descrita. Código puro, imutável.
 
 import { opaqueColor, parseColor, toColor, withChannel } from './color';
-import type { Doc, FrameElement, GroupElement } from './document';
+import type { Doc, FrameContent, FrameElement, GroupElement } from './document';
 import { frameContentAt, setFrameContent } from './document';
 import { isRasterInstance } from './filterRaster';
 import { mapStopColors } from './gradient';
@@ -116,8 +116,8 @@ export function transformColor(color: string, t: ColorTransform): string {
 
 // ---------- Recolorir ----------
 
-// O preenchimento de bitmap não tem cor: a amostra transparente fica, e o efeito chega aos pixels por `recolor` (withBitmapRecolor).
-const recoloredPaint = (f: Fill, fn: (color: string) => string): Fill => f.bitmap ? f : ({ ...f, color: fn(f.color), ...(f.gradient ? { gradient: mapStopColors(f.gradient, fn) } : {}) });
+// O preenchimento de bitmap e o de hachura não têm cor: a amostra transparente fica, e o efeito chega aos pixels e às linhas por `recolor` (withBitmapRecolor).
+const recoloredPaint = (f: Fill, fn: (color: string) => string): Fill => f.bitmap || f.hatch ? f : ({ ...f, color: fn(f.color), ...(f.gradient ? { gradient: mapStopColors(f.gradient, fn) } : {}) });
 const recoloredStroke = (s: Stroke, fn: (color: string) => string): Stroke => ({ ...s, color: fn(s.color), ...(s.gradient ? { gradient: mapStopColors(s.gradient, fn) } : {}) });
 
 /** A forma com `f` em toda cor: lados com preenchimento, traço, e cada ponteiro de gradiente; a geometria da aresta fica. */
@@ -142,6 +142,21 @@ function recolorShapeBy(shape: Shape, t: ColorTransform): Shape {
   if (!per) recoloredShapes.set(shape, (per = new Map()));
   let out = per.get(key);
   if (!out) per.set(key, (out = withBitmapRecolor(recolorShape(shape, (c) => transformColor(c, t)), { transform: t })));
+  return out;
+}
+
+const recoloredContents = new WeakMap<FrameContent, Map<string, FrameContent>>();
+
+/**
+ * O conteúdo com a transformação de cor, como o de uma instância com Color Effect: a forma recolorida e os elementos pelo mesmo efeito (applyColorEffects).
+ * Memo por conteúdo e transformação: o mesmo objeto a cada desenho.
+ */
+export function recolorContent(content: FrameContent, t: ColorTransform): FrameContent {
+  const key = keyOf(t);
+  let per = recoloredContents.get(content);
+  if (!per) recoloredContents.set(content, (per = new Map()));
+  let out = per.get(key);
+  if (!out) per.set(key, (out = { shape: recolorShapeBy(content.shape, t), elements: applyColorEffects(content.elements, t) }));
   return out;
 }
 

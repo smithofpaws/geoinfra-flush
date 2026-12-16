@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { frameContentAt, type Doc } from './document';
-import { groupBounds } from './group';
+import { IDENTITY } from './affine';
+import { frameContentAt, setFrameContent, type Doc, type GroupElement, type MediaItem, type SymbolItem } from './document';
+import { groupBounds, groupsOnly, placeFrameSelection } from './group';
 import { commitStageSelection } from './multiLayer';
 import { stageParts, type PlacedSelection } from './selection';
-import { shapeBounds, summarizeShape } from './shape';
+import { hatchFill, rectangleShape, shapeBounds, summarizeShape } from './shape';
 import {
   clipboardBox,
   copyLibraryItems,
@@ -452,6 +453,25 @@ describe('Library', () => {
     expect((b.minX + b.maxX) / 2).toBeCloseTo(50, 1);
     expect(placeForeignLibraryItem(dest, null, at, src, 1, 'nao-existe', [0, 0], { host: null })).toEqual({ refused: 'blocked' });
   });
+
+  it('placeForeignLibraryItem de um bitmap leva o item para a raiz e põe a instância com o centro no ponto', () => {
+    const bitmap = (id: string, name: string, folder?: string): MediaItem => ({ kind: 'bitmap', id, name, width: 41, height: 27, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) }, ...(folder ? { folder } : {}) });
+    const pasta = createLibraryFolder(empty(), undefined, 'Pasta');
+    const src: Doc = { ...pasta.doc, media: [bitmap('media-7', 'alfa.png', pasta.id)] };
+    // O destino já tem um bitmap com outro id e outro nome: o novo entra com o id seguinte, na raiz.
+    const dest: Doc = { ...empty(), media: [bitmap('media-1', 'outro.png')] };
+    const at = { layer: 0, frame: 0 };
+    const out = placeForeignLibraryItem(dest, null, at, src, 1, 'media-7', [100, 300], { host: null });
+    if (!('doc' in out)) throw new Error('não pôs');
+    expect(out.doc.media!.map((m) => [m.id, m.name, m.folder])).toEqual([['media-1', 'outro.png', undefined], ['media-2', 'alfa.png', undefined]]);
+    const placed = content(out.doc).elements.at(-1)!;
+    expect(placed.bitmap).toMatchObject({ mediaId: 'media-2', width: 41, height: 27 });
+    expect(placed.matrix).toMatchObject({ tx: 79.5, ty: 286.5 });
+    expect(out.selection.groups).toEqual([content(out.doc).elements.length - 1]);
+    // Pelo mesmo caminho do símbolo: a pasta não vira instância e o destino não muda.
+    expect(placeForeignLibraryItem(dest, null, at, src, 1, pasta.id, [0, 0], { host: null })).toEqual({ refused: 'blocked' });
+    expect(dest.media).toHaveLength(1);
+  });
 });
 
 describe('Copy Steps na área de transferência', () => {
@@ -513,5 +533,61 @@ describe('imagem de fora na área de transferência do sistema', () => {
     expect(planStageClipboard(stateOf(scene), 'pasteInPlace', clip, { ...OPTS, systemImage: true })).toBeNull();
     //
     expect(planStageClipboard(stateOf(scene), 'pasteInCenter', clip, { ...OPTS, systemImage: true })).toMatchObject({ action: 'edit.pasteInCenter' });
+  });
+});
+
+describe('hachura de símbolo no Copy e no Paste', () => {
+  /** Um grupo pintado com a hachura do símbolo "Xadrez" (sym-1) e um desenho solto com a mesma hachura; só o grupo vai selecionado. */
+  function hatchScene(): { doc: Doc; selection: PlacedSelection } {
+    const base = buildSymbolScene([['rect', [10, 10, 60, 60], '#0000ff', null]]).doc;
+    const layer = base.timelines[0]!.layers[0]!;
+    const keyframe = layer.keyframes[0]!;
+    const tile: SymbolItem = {
+      id: 'sym-1',
+      name: 'Xadrez',
+      symbolType: 'graphic',
+      hatch: true,
+      timeline: { name: 'Xadrez', layers: [{ ...layer, keyframes: [{ ...keyframe, shape: rectangleShape({ left: 0, top: 0, right: 8, bottom: 8 }, { color: '#00aa00' }, null) }] }] },
+    };
+    const hatched = (x: number) => rectangleShape({ left: x, top: 0, right: x + 40, bottom: 40 }, hatchFill({ source: { symbolId: 'sym-1' }, matrix: IDENTITY }), null);
+    const group: GroupElement = { kind: 'group', shape: hatched(100), elements: [] };
+    const doc: Doc = { ...setFrameContent(base, 0, 0, { shape: { edges: [] }, elements: [group] }), library: [tile] };
+    return { doc, selection: placeFrameSelection({ layer: 0, frame: 0 }, { lifted: groupsOnly({ edges: [] }, [0]).lifted, groups: [0] }) };
+  }
+
+  it('copiar uma forma com hachura de símbolo leva o símbolo e cola com o id novo', () => {
+    const scene = hatchScene();
+    const clip = copyStage(scene.doc, scene.selection, 1);
+    // O símbolo da hachura é dependência da cópia, mesmo sem nenhuma instância.
+    expect(clip.symbols.map((s) => s.id)).toEqual(['sym-1']);
+    // Outro documento: o símbolo entra com id novo e a hachura da forma colada aponta para ele.
+    const target = buildSymbolScene([['rect', [300, 300, 320, 320], '#000000', null]]);
+    const taken: Doc = { ...target.doc, library: [{ ...scene.doc.library![0]!, id: 'sym-1', name: 'Outro', hatch: undefined }] };
+    const out = pasteStage(taken, null, clip, { layer: 0, frame: 0 }, { kind: 'place' }, { sameDocument: false, choice: 'keep', host: null });
+    if (out?.kind !== 'pasted') throw new Error('colou');
+    const added = out.doc.library!.find((i) => i.name === 'Xadrez')!;
+    expect(added.id).not.toBe('sym-1');
+    expect(added.hatch).toBe(true);
+    const pasted = content(out.doc).elements.at(-1)!;
+    const sources = pasted.shape.edges.flatMap((e) => [e.left, e.right]).flatMap((f) => (f?.hatch ? [f.hatch.source] : []));
+    expect(sources.length).toBeGreaterThan(0);
+    expect(sources.every((s) => 'symbolId' in s && s.symbolId === added.id)).toBe(true);
+    // O símbolo que já existia no destino não muda.
+    expect(out.doc.library!.find((i) => i.name === 'Outro')!.id).toBe('sym-1');
+  });
+
+  it('o Copy da Library leva a hachura que um símbolo usa', () => {
+    const scene = hatchScene();
+    const user: SymbolItem = { id: 'sym-2', name: 'Usuário', symbolType: 'graphic', timeline: { name: 'Usuário', layers: [{ ...scene.doc.timelines[0]!.layers[0]!, keyframes: [{ ...scene.doc.timelines[0]!.layers[0]!.keyframes[0]!, shape: content(scene.doc).elements[0]!.shape, elements: [] }] }] } };
+    const doc: Doc = { ...scene.doc, library: [...scene.doc.library!, user] };
+    const clip = copyLibraryItems(doc, ['sym-2'], 3)!;
+    expect(clip.symbols.map((s) => s.id).sort()).toEqual(['sym-1', 'sym-2']);
+    const into = pasteLibraryItems(buildSymbolScene([]).doc, clip, false, 'keep');
+    const newTile = into.doc.library!.find((i) => i.name === 'Xadrez')!;
+    const newUser = into.doc.library!.find((i) => i.name === 'Usuário')!;
+    expect(newTile.hatch).toBe(true);
+    const ids = newUser.timeline.layers[0]!.keyframes[0]!.shape.edges.flatMap((e) => [e.left, e.right]).flatMap((f) => (f?.hatch && 'symbolId' in f.hatch.source ? [f.hatch.source.symbolId] : []));
+    expect(ids.length).toBeGreaterThan(0);
+    expect(ids.every((id) => id === newTile.id)).toBe(true);
   });
 });

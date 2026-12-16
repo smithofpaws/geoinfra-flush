@@ -5,6 +5,7 @@ import { MCP_COORD_LIMIT } from './args';
 import { MCP_READ_TOOLS, type McpReadToolName } from './tools';
 import { MCP_TIMELINE_TOOLS, type McpTimelineToolName } from './timelineTools';
 import { MCP_FILE_TOOLS, type McpFileToolName } from './fileTools';
+import { MCP_FONT_TOOLS, type McpFontToolName } from './fontTools';
 
 export type McpEditToolName =
   | 'draw_rectangle' | 'draw_oval' | 'draw_line' | 'draw_path' | 'add_text'
@@ -12,8 +13,8 @@ export type McpEditToolName =
   | 'set_fill' | 'set_stroke' | 'move_selection' | 'transform_selection' | 'delete_selection'
   | 'group_selection' | 'ungroup_selection' | 'break_apart' | 'convert_to_symbol' | 'import_svg' | 'import_dxf';
 
-/** As 51 ferramentas (import_svg e import_dxf; export_html), a união das quatro famílias (as tabelas que querem uma entrada por ferramenta usam `Record<McpToolName, …>`). */
-export type McpToolName = McpReadToolName | McpEditToolName | McpTimelineToolName | McpFileToolName;
+/** As 53 ferramentas (import_svg e import_dxf; export_html; list_fonts e load_font), a união das cinco famílias (as tabelas que querem uma entrada por ferramenta usam `Record<McpToolName, …>`). */
+export type McpToolName = McpReadToolName | McpEditToolName | McpTimelineToolName | McpFileToolName | McpFontToolName;
 
 const DOCUMENT: JsonSchemaProperty = { type: 'integer', description: 'Document id from list_documents. Only the front document can be edited. Default: the front document.' };
 const LAYER: JsonSchemaProperty = { type: ['integer', 'string'], description: 'Layer to act on (Timeline index, 0 = top, or name). Default: the current layer.' };
@@ -160,7 +161,11 @@ export const MCP_EDIT_TOOLS: readonly McpToolDefinition[] = [
       x: coord('Start of the baseline, in stage pixels.'),
       y: coord('Baseline, in stage pixels.'),
       text: { type: 'string', description: 'The text. A line break is "\\n".' },
-      font: { type: 'string', description: 'Font family name, or a device font (_sans, _serif, _typewriter).' },
+      font: { type: 'string', description: 'Font family name as list_fonts gives it (load_font adds a font file to the list), or a device font (_sans, _serif, _typewriter).' },
+      style: {
+        type: 'string',
+        description: 'Style name from list_fonts (Regular, Bold, Italic, Bold Italic, or another style of the family such as Black). Picks that face of the family. Not together with bold or italic.',
+      },
       size: { type: 'number', description: 'Font size in points, 0 to 2500.' },
       bold: { type: 'boolean' },
       italic: { type: 'boolean' },
@@ -232,7 +237,7 @@ export const MCP_EDIT_TOOLS: readonly McpToolDefinition[] = [
   tool('delete_selection', 'Delete the selection', 'Deletes the selection, like the Delete key. One Undo step (Delete).', DESTROYS, { document: DOCUMENT }),
   tool('group_selection', 'Group the selection', 'Groups the selection (Modify > Group). Works on a selection in one layer. One Undo step (Group).', CHANGES, { document: DOCUMENT }),
   tool('ungroup_selection', 'Ungroup the selection', 'Ungroups the selected groups and drawing objects (Modify > Ungroup). One Undo step (Ungroup).', CHANGES, { document: DOCUMENT }),
-  tool('break_apart', 'Break apart the selection', 'Breaks the selection apart (Modify > Break Apart): groups into their parts, text into letters and then shapes. One Undo step (Break Apart).', DESTROYS, { document: DOCUMENT }),
+  tool('break_apart', 'Break apart the selection', 'Breaks the selection apart (Modify > Break Apart): groups into their parts, text into letters and then shapes, bitmaps into shapes filled with them. One Undo step (Break Apart).', DESTROYS, { document: DOCUMENT }),
   tool(
     'convert_to_symbol',
     'Convert the selection to a symbol',
@@ -273,8 +278,8 @@ export const MCP_EDIT_TOOLS: readonly McpToolDefinition[] = [
   ),
 ];
 
-/** O que o main anuncia as de leitura, as de edição, as da Timeline e as de arquivos. */
-export const MCP_TOOLS: readonly McpToolDefinition[] = [...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS, ...MCP_FILE_TOOLS];
+/** O que o main anuncia: as de leitura, as de edição, as da Timeline, as de arquivos e as de fontes. */
+export const MCP_TOOLS: readonly McpToolDefinition[] = [...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS, ...MCP_FILE_TOOLS, ...MCP_FONT_TOOLS];
 
 const EDIT_NAMES: ReadonlySet<string> = new Set(MCP_EDIT_TOOLS.map((t) => t.name));
 export const isEditTool = (name: string): name is McpEditToolName => EDIT_NAMES.has(name);

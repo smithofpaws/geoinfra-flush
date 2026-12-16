@@ -7,6 +7,7 @@
 
 import { paintKey, sameFill, type Edge, type Fill } from './shape';
 import { splitMany, type Piece, type Point } from './geometry';
+import { spendWork, workBudgetActive } from './workBudget';
 
 /** A corda (px) até onde um pedaço conta como minúsculo: dois twips, com folga. */
 const TINY = 0.1;
@@ -43,6 +44,7 @@ const LENS_CHORD = 1.5;
 function lensEdge(work: readonly Edge[], start: string, net: ReadonlyMap<string, number>, key: string, paint: Fill): { edge: number; goal: string; fixed: Edge } | null {
   let best: { edge: number; goal: string; fixed: Edge } | null = null;
   let bestChord = Infinity;
+  spendWork(Math.ceil(work.length / 4));
   work.forEach((e, i) => {
     const chord = Math.hypot(e.seg.b[0] - e.seg.a[0], e.seg.b[1] - e.seg.a[1]);
     if (chord > LENS_CHORD || chord >= bestChord || Math.hypot(e.seg.c[0] - e.seg.a[0], e.seg.c[1] - e.seg.a[1]) > LENS_CHORD) return;
@@ -74,6 +76,8 @@ export function closeSlivers(edges: readonly Edge[]): Edge[] {
   }
   let changed = false;
   for (const [key, paint] of fills) {
+    // Cada preenchimento passa pelas arestas duas vezes (o fluxo de cada vértice e o grafo das minúsculas), uma conta simples: a oitava parte de uma unidade por aresta.
+    spendWork(Math.ceil(work.length / 8));
     const net = new Map<string, number>();
     const bump = (k: string, n: number): void => void net.set(k, (net.get(k) ?? 0) + n);
     for (const e of work) {
@@ -98,6 +102,7 @@ export function closeSlivers(edges: readonly Edge[]): Edge[] {
         let goal: string | null = null;
         for (let q = 0; q < queue.length && goal === null; q++) {
           const x = queue[q]!;
+          spendWork(1 + (at.get(x)?.length ?? 0));
           for (const i of at.get(x) ?? []) {
             const e = work[i]!;
             const forward = vertexKey(e.seg.a) === x;
@@ -159,6 +164,7 @@ function straight(p: Piece): boolean {
  * então N retas inteiras escalonadas sobre a mesma reta não pagam o custo dos pares entre si. Nenhum `involved` reto: devolve a lista sem montar índice.
  */
 export function splitOverlaps<T extends { piece: Piece }>(items: readonly T[], involved?: (item: T, index: number) => boolean): T[] {
+  spendWork(items.length);
   const idx: number[] = [];
   items.forEach((it, i) => straight(it.piece) && idx.push(i));
   if (idx.length < 2) return items.slice();
@@ -230,6 +236,12 @@ export function splitOverlaps<T extends { piece: Piece }>(items: readonly T[], i
     for (let x = 0; x < sorted.length; x++) {
       const p = sorted[x]!;
       const hi = boxes.get(p)![ax + 2]! + TOL;
+      // Os pares que o laço de dentro vai olhar (os até onde o intervalo de p chega), contados antes de olhá-los; sem medidor ativo a contagem não roda.
+      if (workBudgetActive()) {
+        let reach = x + 1;
+        while (reach < sorted.length && boxes.get(sorted[reach]!)![ax]! <= hi) reach++;
+        spendWork(reach - x);
+      }
       for (let y = x + 1; y < sorted.length; y++) {
         const q = sorted[y]!;
         if (boxes.get(q)![ax]! > hi) break;

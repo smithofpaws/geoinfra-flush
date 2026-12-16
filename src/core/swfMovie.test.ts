@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { IDENTITY, translation } from './affine';
-import { bitmapElement } from './bitmap';
+import { bitmapBreakShape, bitmapElement } from './bitmap';
 import { blankKeyframe, createDocument, createLayer, type Doc, type FrameElement, type Keyframe, type Layer } from './document';
 import { emptyShape, rectangleShape } from './shape';
 import { FACTORY_GUIDE_SETTINGS, setGuideSettings, setGuides, setRulers } from './guides';
@@ -291,6 +291,37 @@ describe('buildSwfMovie: bitmaps', () => {
     const g = shapes(buildSwfMovie(doc, OPTS))[0]!.groups[0]!;
     expect(g.edges.map((e) => [e.fill0, e.fill1])).toEqual([[2, 0], [2, 0], [2, 0], [2, 0]]);
     expect(buildSwfMovie(doc, OPTS)).toBe(buildSwfMovie(doc, OPTS));
+  });
+});
+
+describe('buildSwfMovie: forma preenchida com bitmap', () => {
+  const item = (id: string, smoothing = false): import('./document').BitmapItem => ({
+    kind: 'bitmap', id, name: `${id}.png`, width: 32, height: 24, compression: 'lossless', ...(smoothing ? { smoothing: true as const } : {}), data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array([1]) },
+  });
+  const docWith = (shape: ReturnType<typeof bitmapBreakShape>, media: readonly import('./document').BitmapItem[]): Doc => {
+    const d = docOf([layerOf(1)]);
+    const layer = d.timelines[0]!.layers[0]!;
+    return { ...d, media: [...media], timelines: [{ ...d.timelines[0]!, layers: [{ ...layer, keyframes: [{ ...layer.keyframes[0]!, shape: shape!, elements: [] }] }] }] };
+  };
+
+  it('o preenchimento repetido guarda o bitmap da Library e a matriz da forma, com a suavização do item', () => {
+    const a = item('media-1', true);
+    const shape = bitmapBreakShape(bitmapElement(a, { a: 2, b: 0, c: 0, d: 2, tx: 100, ty: 80 }))!;
+    const m = buildSwfMovie(docWith(shape, [a]), OPTS);
+    const [def] = shapes(m);
+    expect(def!.groups[0]!.fills).toEqual([{ kind: 'bitmap', character: 'bitmap:media-1', matrix: { a: 2, b: 0, c: 0, d: 2, tx: 100, ty: 80 }, smoothing: true, repeat: true }]);
+    expect(def!.groups[0]!.edges.map((e) => [e.fill0, e.fill1])).toEqual([[0, 1], [0, 1], [0, 1], [0, 1]]);
+    expect(swfMovieBitmaps(m)).toEqual(['media-1']);
+  });
+
+  it('sem Allow smoothing o estilo é o sem suavização; um item que não está na Library deixa a forma sem o preenchimento de bitmap', () => {
+    const a = item('media-1');
+    const shape = bitmapBreakShape(bitmapElement(a, translation(10, 10)))!;
+    const [def] = shapes(buildSwfMovie(docWith(shape, [a]), OPTS));
+    expect(def!.groups[0]!.fills[0]).toMatchObject({ kind: 'bitmap', smoothing: false, repeat: true });
+    const gone = buildSwfMovie(docWith(shape, []), OPTS);
+    expect(swfMovieBitmaps(gone)).toEqual([]);
+    expect(shapes(gone)[0]!.groups[0]!.fills.every((f) => f.kind !== 'bitmap')).toBe(true);
   });
 });
 

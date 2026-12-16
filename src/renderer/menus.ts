@@ -13,6 +13,7 @@ import type { ControlCommand } from '../core/playback';
 import { TOOLBAR_MENU_ITEMS } from '../core/toolbars';
 import { PANEL_SHORTCUTS, type FixedPanelId, type WindowPanelId } from '../core/workspaceLayout';
 import { APP_NAME } from '../core/packaging';
+import { TEST_FROM_CURRENT_SLIDE_LABEL } from '../core/screens';
 
 export { ARRANGE_LABELS, LOCK_LABELS, REMOVE_TRANSFORM_LABEL };
 
@@ -73,13 +74,13 @@ export const TEXT_MENU: MenuEntry[] = [
 
 /**
  * Control, na ordem do original. Os cinco primeiros e o Loop Playback agem; os de ActionScript ficam
- * desabilitados; Test Movie age; Test Scene e Play All Scenes agem (Play All Scenes é do documento; Test Scene = Ctrl+Alt+Enter); Enable Simple Frame Actions e Mute Sounds ficam visíveis e inertes (Enable Simple Buttons age, do documento);
+ * desabilitados; Test Movie age; Test Scene e Play All Scenes agem (Play All Scenes é do documento; Test Scene = Ctrl+Alt+Enter); Test Movie from Current Slide só aparece numa apresentação com as opções do Flush (screensMenuState); Enable Simple Frame Actions e Mute Sounds ficam visíveis e inertes (Enable Simple Buttons age, do documento);
  * Enable Live Preview fica desabilitado e marcado (checkedLabels, em App). Durante a reprodução o App mostra Stop no lugar de Play.
  */
 export const CONTROL_MENU: MenuEntry[] = [
   { label: 'Play', shortcut: 'Enter' }, { label: 'Rewind', shortcut: 'Shift+,' }, { label: 'Go To End', shortcut: 'Shift+.' }, sep,
   { label: 'Step Forward One Frame', shortcut: '.' }, { label: 'Step Backward One Frame', shortcut: ',' }, sep,
-  { label: 'Test Movie', shortcut: 'Ctrl+Enter' }, { label: 'Test Scene', shortcut: 'Ctrl+Alt+Enter' }, sep,
+  { label: 'Test Movie', shortcut: 'Ctrl+Enter' }, { label: 'Test Scene', shortcut: 'Ctrl+Alt+Enter' }, { label: TEST_FROM_CURRENT_SLIDE_LABEL }, sep,
   off('Delete ASO Files'), off('Delete ASO Files and Test Movie'), sep,
   { label: 'Loop Playback' }, { label: 'Play All Scenes' }, sep,
   { label: 'Enable Simple Frame Actions', shortcut: 'Ctrl+Alt+F' }, { label: 'Enable Simple Buttons', shortcut: 'Ctrl+Alt+B' },
@@ -440,7 +441,7 @@ export function panelMenuOf(panel: FixedPanelId): MenuEntry[] {
 
 /**
  * O menu Insert de um documento de telas: sem Scene, um separador, Screen e Nested Screen.
- * Os dois comandos ficam visíveis e desabilitados até o (o App os põe em SCREENS_DOCUMENT_DISABLED). Sem telas, o menu é o de sempre.
+ * Os dois comandos inserem uma tela depois da atual e como última filha dela; ficam cinza no formulário (screensMenuState). Sem telas, o menu é o de sempre.
  */
 export function screensMenus(menus: readonly Menu[], screens: boolean): readonly Menu[] {
   if (!screens) return menus;

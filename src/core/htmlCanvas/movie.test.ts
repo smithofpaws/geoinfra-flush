@@ -1,7 +1,7 @@
 // Os dados da página do Export HTML Canvas: as grades de arredondamento e a leitura que confere a versão e a forma.
 import { describe, expect, it } from 'vitest';
 import { IDENTITY } from '../affine';
-import { fromCoord, fromHtmlMatrix, HTML_MOVIE_VERSION, readHtmlMovie, toCoord, toHtmlMatrix, type HtmlMovie } from './movie';
+import { fromCoord, fromHtmlMatrix, HTML_MOVIE_VERSION, readHtmlMovie, toCoord, toHtmlMatrix, type HtmlMovie, type HtmlSlides } from './movie';
 
 /** O menor filme válido: uma cena de um quadro com uma forma de um segmento, uma pintura e um grupo. */
 export const tinyMovie = (): HtmlMovie => ({
@@ -65,6 +65,94 @@ describe('readHtmlMovie', () => {
     expect(bad({ width: 0 })).toBe(false);
     expect(bad({ frameRate: -1 })).toBe(false);
     expect(bad({ fonts: null })).toBe(false);
+  });
+});
+
+/** Uma apresentação de três telas (a raiz, uma mãe e uma filha) sobre o filme mínimo: uma timeline por tela, a parada na filha e o número ligado. */
+export const slidesMovie = (over: Partial<HtmlSlides> = {}): HtmlMovie => ({
+  ...tinyMovie(),
+  scenes: ['presentation', 'slide1', 'slide1a'].map((name) => ({ name, roles: [-1], drawn: [1], frames: [0] })),
+  slides: {
+    screens: [
+      { name: 'presentation', parent: -1, scene: 0, m: [1, 0, 0, 1, 275, 180] },
+      { name: 'slide1', parent: 0, scene: 1, m: [1, 0, 0, 1, -25.05, 40] },
+      { name: 'slide1a', parent: 1, scene: 2, m: [1, 0, 0, 1, 0.1 + 0.2, 0] },
+    ],
+    stops: [{ s: 2, shown: [0, 1, 2] }],
+    number: true,
+    ...over,
+  },
+});
+
+describe('readHtmlMovie com apresentação', () => {
+  it('readHtmlMovie lê os slides e recusa a versão 1 e a 2', () => {
+    expect(HTML_MOVIE_VERSION).toBe(3);
+    const read = readHtmlMovie(slidesMovie());
+    expect(read.ok).toBe(true);
+    expect(read.ok && read.movie.slides).toEqual(slidesMovie().slides);
+    // O dado de uma página da versão anterior não passa (a página leva o player do mesmo build).
+    const old = readHtmlMovie({ ...slidesMovie(), v: 1 });
+    expect(old.ok).toBe(false);
+    expect(!old.ok && old.message).toContain('version 1');
+    // A versão 2 (sem a parada do começo) também não passa: a página sempre leva o player do mesmo build.
+    const second = readHtmlMovie({ ...slidesMovie(), v: 2 });
+    expect(second.ok).toBe(false);
+    expect(!second.ok && second.message).toContain('version 2');
+    // Sem slides continua sendo um filme comum.
+    expect(readHtmlMovie(tinyMovie()).ok).toBe(true);
+  });
+
+  it('readHtmlMovie lê a parada do começo e recusa a que fica fora das paradas', () => {
+    const base = slidesMovie().slides!;
+    const stops = [{ s: 1, shown: [0, 1] }, { s: 2, shown: [0, 1, 2] }];
+    const read = (start: unknown) => readHtmlMovie({ ...slidesMovie(), slides: { ...base, stops, start } });
+    // Ausente vale a primeira parada; as que existem passam.
+    expect(readHtmlMovie({ ...slidesMovie(), slides: { ...base, stops } }).ok).toBe(true);
+    for (const ok of [0, 1]) {
+      const r = read(ok);
+      expect(r.ok && r.movie.slides!.start).toBe(ok);
+    }
+    // Fora das paradas, negativa, fracionária ou de outro tipo: recusada.
+    for (const bad of [2, -1, 1.5, '1', null, Number.NaN]) {
+      const r = read(bad);
+      expect(r.ok, String(bad)).toBe(false);
+      expect(!r.ok && r.message).toBe('Slide start is not valid.');
+    }
+  });
+
+  it('as matrizes das telas voltam bit a bit pelo JSON', () => {
+    const back = JSON.parse(JSON.stringify(slidesMovie())) as HtmlMovie;
+    expect(back.slides!.screens[2]!.m[4]).toBe(0.1 + 0.2);
+    expect(readHtmlMovie(back).ok).toBe(true);
+  });
+
+  it('readHtmlMovie recusa slides com índice fora, mãe depois da filha ou parada sem a tela', () => {
+    const base = slidesMovie().slides!;
+    const bad = (slides: unknown): string | null => {
+      const r = readHtmlMovie({ ...slidesMovie(), slides });
+      return r.ok ? null : r.message;
+    };
+    const screen = (i: number, over: object) => ({ ...base.screens[i]!, ...over });
+    expect(bad({ ...base, screens: [] })).toContain('no screens');
+    expect(bad({ ...base, screens: [screen(0, { parent: 0 }), base.screens[1], base.screens[2]] })).toBe('Slide screen 0 is not valid.'); // a raiz sem mãe
+    expect(bad({ ...base, screens: [base.screens[0], screen(1, { parent: -1 }), base.screens[2]] })).toBe('Slide screen 1 is not valid.'); // outra raiz
+    expect(bad({ ...base, screens: [base.screens[0], screen(1, { parent: 2 }), base.screens[2]] })).toBe('Slide screen 1 is not valid.'); // mãe depois da filha
+    expect(bad({ ...base, screens: [base.screens[0], screen(1, { parent: 1 }), base.screens[2]] })).toBe('Slide screen 1 is not valid.'); // mãe de si mesma
+    expect(bad({ ...base, screens: [base.screens[0], base.screens[1], screen(2, { scene: 3 })] })).toBe('Slide screen 2 is not valid.'); // timeline que não existe
+    expect(bad({ ...base, screens: [base.screens[0], base.screens[1], screen(2, { m: [1, 0, 0, 1, 0] })] })).toBe('Slide screen 2 is not valid.');
+    expect(bad({ ...base, screens: [base.screens[0], base.screens[1], screen(2, { m: [1, 0, 0, 1, Number.NaN, 0] })] })).toBe('Slide screen 2 is not valid.');
+    expect(bad({ ...base, screens: [base.screens[0], base.screens[1], screen(2, { name: 5 })] })).toBe('Slide screen 2 is not valid.');
+    expect(bad({ ...base, stops: [] })).toContain('no stops');
+    expect(bad({ ...base, stops: [{ s: 3, shown: [0, 3] }] })).toBe('Slide stop 0 is not valid.'); // tela que não existe
+    expect(bad({ ...base, stops: [{ s: 2, shown: [0, 1] }] })).toBe('Slide stop 0 is not valid.'); // a parada fora do que aparece
+    expect(bad({ ...base, stops: [{ s: 2, shown: [0, 2, 1] }] })).toBe('Slide stop 0 is not valid.'); // fora de ordem
+    expect(bad({ ...base, stops: [{ s: 2, shown: [0, 2, 2] }] })).toBe('Slide stop 0 is not valid.'); // repetida
+    expect(bad({ ...base, stops: [{ s: 2, shown: [-1, 2] }] })).toBe('Slide stop 0 is not valid.');
+    expect(bad({ ...base, stops: [{ s: 2 }] })).toBe('Slide stop 0 is not valid.');
+    expect(bad({ ...base, number: 1 })).toBe('The slide data is not valid.');
+    expect(bad(null)).toBe('The slide data is not valid.');
+    expect(bad([])).toBe('The slide data is not valid.');
+    expect(bad({ ...base, screens: 'x' })).toBe('The slide data is not valid.');
   });
 });
 

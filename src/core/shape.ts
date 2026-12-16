@@ -10,6 +10,7 @@ import type { CornerRadii } from './rectangleOptions';
 import type { HatchedParams, RaggedParams, RoughKind, StippleParams } from './roughParams';
 import { gradientLookKey, gradientKey, sameGradient, transformGradient, translateGradient, type Gradient } from './gradient';
 import { closeSlivers, splitOverlaps } from './sliverRepair';
+import { spendWork } from './workBudget';
 import {
   areaTerm,
   crossingsAtY,
@@ -50,6 +51,8 @@ export interface Fill {
   solid?: string;
   /** Preenchimento de bitmap; com ele `color` é só a amostra transparente (BITMAP_FILL_SAMPLE). Nunca junto de `gradient`. */
   bitmap?: BitmapFill;
+  /** Hachura; com ela `color` é a amostra HATCH_FILL_SAMPLE. Nunca junto de `gradient` nem de `bitmap`. */
+  hatch?: HatchFill;
 }
 
 /** Preenchimento de bitmap. A matriz leva o pixel (u, v) do bitmap ao espaço da forma, em px (a 1:1 é a identidade). */
@@ -66,12 +69,42 @@ export interface BitmapFill {
 export const BITMAP_FILL_SAMPLE = '#00000000';
 export const bitmapFill = (b: BitmapFill): Fill => ({ color: BITMAP_FILL_SAMPLE, bitmap: b });
 
+/** As hachuras prontas, na ordem da lista do painel Color. */
+export type HatchPreset = 'diagonal' | 'diagonalReverse' | 'crosshatch' | 'horizontal' | 'vertical' | 'grid' | 'dots' | 'brick';
+/** De onde vem o ladrilho: uma pronta ou um símbolo Hatch da Library. */
+export type HatchSource = { readonly preset: HatchPreset } | { readonly symbolId: string };
+
+/** Preenchimento de hachura (função do Flush). A matriz leva o espaço do símbolo (origem no registro) ao da forma, em px; nasce identidade. */
+export interface HatchFill {
+  readonly source: HatchSource;
+  readonly matrix: Matrix;
+  /** Só da pronta: a cor das linhas ("#rrggbb" ou "#rrggbbaa" canônica). Ausente na de símbolo; nunca `undefined` explícito. */
+  readonly color?: string;
+  /** Só para desenhar (Color Effect de fora e esmaecido), como BitmapFill.recolor: nunca no documento, no Desfazer nem no .nfl. */
+  readonly recolor?: BitmapRecolor;
+}
+
+/** A `color` de um preenchimento de hachura: transparente, como a do bitmap (quem não conhece a hachura não pinta área sólida). */
+export const HATCH_FILL_SAMPLE = BITMAP_FILL_SAMPLE;
+export const hatchFill = (h: HatchFill): Fill => ({ color: HATCH_FILL_SAMPLE, hatch: h });
+
 const sameMatrix = (m: Matrix, n: Matrix): boolean => m.a === n.a && m.b === n.b && m.c === n.c && m.d === n.d && m.tx === n.tx && m.ty === n.ty;
 
 /** Mesmo item, matriz exata e repetição; o `recolor` (só de desenho) não conta. */
 export function sameBitmapFill(a: BitmapFill | undefined, b: BitmapFill | undefined): boolean {
   if (a === b) return true;
   return a !== undefined && b !== undefined && a.mediaId === b.mediaId && a.clipped === b.clipped && sameMatrix(a.matrix, b.matrix);
+}
+
+export function sameHatchSource(a: HatchSource, b: HatchSource): boolean {
+  if ('preset' in a) return 'preset' in b && a.preset === b.preset;
+  return 'symbolId' in b && a.symbolId === b.symbolId;
+}
+
+/** Mesma fonte, matriz exata e cor; o `recolor` (só de desenho) não conta. */
+export function sameHatchFill(a: HatchFill | undefined, b: HatchFill | undefined): boolean {
+  if (a === b) return true;
+  return a !== undefined && b !== undefined && a.color === b.color && sameHatchSource(a.source, b.source) && sameMatrix(a.matrix, b.matrix);
 }
 
 export type CapType = 'none' | 'round' | 'square';
@@ -225,9 +258,9 @@ export function withoutRun(e: Edge): Edge {
   return rest;
 }
 
-/** Cor, gradiente e bitmap (com a matriz: o original não junta regiões de matrizes diferentes). */
+/** Cor, gradiente, bitmap e hachura (com a matriz: o original não junta regiões de matrizes diferentes). */
 export function sameFill(f: Fill | null, g: Fill | null): boolean {
-  return f === g || (f !== null && g !== null && f.color === g.color && sameGradient(f.gradient, g.gradient) && sameBitmapFill(f.bitmap, g.bitmap));
+  return f === g || (f !== null && g !== null && f.color === g.color && sameGradient(f.gradient, g.gradient) && sameBitmapFill(f.bitmap, g.bitmap) && sameHatchFill(f.hatch, g.hatch));
 }
 
 /** O preenchimento em gradiente `g`; `color` é a do 1º ponteiro (amostra); `solid` só entra quando dado. */
@@ -243,19 +276,30 @@ export function withStrokePaint(s: Stroke, paint: Fill): Stroke {
 }
 
 const paintKeys = new WeakMap<Fill, string>();
-/** Identidade de pintura com a matriz: a cor, "g:" + gradientKey ou "b:" + item, matriz e repetição. */
+const hatchSourceText = (s: HatchSource): string => ('preset' in s ? `p:${s.preset}` : `s:${s.symbolId}`);
+
+/** Identidade de pintura com a matriz: a cor, "g:" + gradientKey, "b:" + item, matriz e repetição ou "h:" + fonte, matriz e cor. */
 export function paintKey(p: Fill): string {
-  if (!p.gradient && !p.bitmap) return p.color;
+  if (!p.gradient && !p.bitmap && !p.hatch) return p.color;
   let k = paintKeys.get(p);
   if (k === undefined) {
     const b = p.bitmap;
-    paintKeys.set(p, (k = b ? `b:${b.mediaId}|${b.matrix.a},${b.matrix.b},${b.matrix.c},${b.matrix.d},${b.matrix.tx},${b.matrix.ty}|${b.clipped ? 'c' : 'r'}` : 'g:' + gradientKey(p.gradient!)));
+    const h = p.hatch;
+    paintKeys.set(
+      p,
+      (k = b
+        ? `b:${b.mediaId}|${b.matrix.a},${b.matrix.b},${b.matrix.c},${b.matrix.d},${b.matrix.tx},${b.matrix.ty}|${b.clipped ? 'c' : 'r'}`
+        : h
+          ? `h:${hatchSourceText(h.source)}|${h.matrix.a},${h.matrix.b},${h.matrix.c},${h.matrix.d},${h.matrix.tx},${h.matrix.ty}|${h.color ?? ''}`
+          : 'g:' + gradientKey(p.gradient!)),
+    );
   }
   return k;
 }
 
-/** Aparência sem a matriz: a cor, "g:" + gradientLookKey ou "b:" + item e repetição. */
-export const paintLook = (p: Fill): string => (p.bitmap ? `b:${p.bitmap.mediaId}|${p.bitmap.clipped ? 'c' : 'r'}` : p.gradient ? 'g:' + gradientLookKey(p.gradient) : p.color);
+/** Aparência sem a matriz: a cor, "g:" + gradientLookKey, "b:" + item e repetição ou "h:" + fonte e cor. */
+export const paintLook = (p: Fill): string =>
+  p.bitmap ? `b:${p.bitmap.mediaId}|${p.bitmap.clipped ? 'c' : 'r'}` : p.hatch ? `h:${hatchSourceText(p.hatch.source)}|${p.hatch.color ?? ''}` : p.gradient ? 'g:' + gradientLookKey(p.gradient) : p.color;
 
 function normalizeRect(r: Rect): Rect {
   return {
@@ -376,7 +420,9 @@ export function fillAt(shape: Shape, p: Point, index?: EdgeIndex): Fill | null {
   const y = p[1] + 1.37e-6;
   let bestX = Infinity;
   let best: Fill | null = null;
-  for (const e of index ? edgesNearY(index, shape, y) : shape.edges) {
+  const candidates = index ? edgesNearY(index, shape, y) : shape.edges;
+  spendWork(candidates.length);
+  for (const e of candidates) {
     for (const t of crossingsAtY(e.seg, y)) {
       const x = pointAt(e.seg, t)[0];
       if (x <= p[0] || x >= bestX) continue;
@@ -494,6 +540,7 @@ function mergePieces(base: Shape, added: Shape, track: boolean, crossing: (p: Po
   const baseCuts: Cut[][] = touched.map(() => []);
   const addedCuts: Cut[][] = added.edges.map(() => []);
   touched.forEach((be, i) => {
+    spendWork(added.edges.length);
     added.edges.forEach((ae, j) => {
       for (const hit of snappedIntersect(be.seg, ae.seg, snap)) {
         const point = crossing(hit.point);
@@ -566,6 +613,7 @@ function mergePieces(base: Shape, added: Shape, track: boolean, crossing: (p: Po
     for (const piece of splitMany(e.seg, baseCuts[i]!)) {
       // Trecho comum com a forma nova (formas encostadas): fica só a aresta nova, com o traço dela,
       // mesmo que seja nenhum.
+      spendWork(addedPieces.length);
       const twin = addedPieces.findIndex((a) => nearSameGeometry(a.piece.seg, piece.seg, snap));
       if (twin >= 0) {
         // O que havia embaixo, na orientação do pedaço novo; vários pedaços de baixo no mesmo lugar (a aresta de baixo que vai e volta) somam os lados.
@@ -660,6 +708,7 @@ export const sameStroke = (s: Stroke | null, t: Stroke | null) =>
  * de fora (p e q), então uma fila de prioridade com essas duas reavaliadas dá a mesma ordem em O(E log E).
  */
 export function joinCollinear(shape: Shape): Shape {
+  spendWork(shape.edges.length);
   const all: (Edge | null)[] = shape.edges.slice();
   const at = new Map<string, number[]>();
   const add = (key: string, id: number): void => {
@@ -766,14 +815,22 @@ function flipEdge(e: Edge): Edge {
  * é trocada; sem ele os preenchimentos de bitmap ficam como estão.
  */
 export function mapGradients(shape: Shape, f: (g: Gradient) => Gradient, bitmap?: (m: Matrix) => Matrix): Shape {
-  const hasBitmap = bitmap !== undefined && shape.edges.some((e) => e.left?.bitmap || e.right?.bitmap);
+  const hasBitmap = bitmap !== undefined && shape.edges.some((e) => e.left?.bitmap || e.right?.bitmap || e.left?.hatch || e.right?.hatch);
   if (!hasBitmap && !shape.edges.some((e) => e.left?.gradient || e.right?.gradient || e.stroke?.gradient)) return shape;
   const fills = new Map<Fill, Fill>();
   const strokes = new Map<Stroke, Stroke>();
   const fillOf = (x: Fill | null): Fill | null => {
-    if (!x || (!x.gradient && !(bitmap && x.bitmap))) return x;
+    if (!x || (!x.gradient && !(bitmap && (x.bitmap || x.hatch)))) return x;
     let n = fills.get(x);
-    if (!n) fills.set(x, (n = x.bitmap ? { ...x, bitmap: { ...x.bitmap, matrix: bitmap!(x.bitmap.matrix) } } : { ...x, gradient: f(x.gradient!) }));
+    if (!n)
+      fills.set(
+        x,
+        (n = x.bitmap
+          ? { ...x, bitmap: { ...x.bitmap, matrix: bitmap!(x.bitmap.matrix) } }
+          : x.hatch
+            ? { ...x, hatch: { ...x.hatch, matrix: bitmap!(x.hatch.matrix) } }
+            : { ...x, gradient: f(x.gradient!) }),
+      );
     return n;
   };
   const strokeOf = (x: Stroke | null): Stroke | null => {
@@ -785,18 +842,27 @@ export function mapGradients(shape: Shape, f: (g: Gradient) => Gradient, bitmap?
   return { edges: shape.edges.map((e) => ({ ...e, left: fillOf(e.left), right: fillOf(e.right), stroke: strokeOf(e.stroke) })) };
 }
 
-/** Troca cada preenchimento de bitmap por `f(b)` (um objeto novo por Fill distinto); a mesma forma quando não há bitmap ou `f` não muda nada. */
-function mapBitmapFills(shape: Shape, f: (b: BitmapFill) => BitmapFill): Shape {
-  if (!shape.edges.some((e) => e.left?.bitmap || e.right?.bitmap)) return shape;
+/**
+ * Troca cada preenchimento de bitmap por `f(b)` e cada um de hachura por `g(h)` (um objeto novo por Fill distinto); a mesma forma quando não há
+ * nenhum dos dois ou quando nada muda.
+ */
+function mapTiledFills(shape: Shape, f: (b: BitmapFill) => BitmapFill, g: (h: HatchFill) => HatchFill = (h) => h): Shape {
+  if (!shape.edges.some((e) => e.left?.bitmap || e.right?.bitmap || e.left?.hatch || e.right?.hatch)) return shape;
   const fills = new Map<Fill, Fill>();
   let changed = false;
   const fillOf = (x: Fill | null): Fill | null => {
-    if (!x?.bitmap) return x;
+    if (!x?.bitmap && !x?.hatch) return x;
     let n = fills.get(x);
     if (!n) {
-      const b = f(x.bitmap);
-      if (b !== x.bitmap) changed = true;
-      fills.set(x, (n = b === x.bitmap ? x : { ...x, bitmap: b }));
+      if (x.bitmap) {
+        const b = f(x.bitmap);
+        n = b === x.bitmap ? x : { ...x, bitmap: b };
+      } else {
+        const h = g(x.hatch!);
+        n = h === x.hatch ? x : { ...x, hatch: h };
+      }
+      if (n !== x) changed = true;
+      fills.set(x, n);
     }
     return n;
   };
@@ -804,15 +870,43 @@ function mapBitmapFills(shape: Shape, f: (b: BitmapFill) => BitmapFill): Shape {
   return changed ? { edges } : shape;
 }
 
-/** O `recolor` (só de desenho) dos preenchimentos de bitmap, somado ao que já tem; a mesma forma quando não há bitmap. */
-export const withBitmapRecolor = (shape: Shape, patch: BitmapRecolor): Shape => mapBitmapFills(shape, (b) => ({ ...b, recolor: { ...b.recolor, ...patch } }));
+/** O `recolor` (só de desenho) dos preenchimentos de bitmap e de hachura, somado ao que já tem; a mesma forma quando não há nenhum. */
+export const withBitmapRecolor = (shape: Shape, patch: BitmapRecolor): Shape =>
+  mapTiledFills(
+    shape,
+    (b) => ({ ...b, recolor: { ...b.recolor, ...patch } }),
+    (h) => ({ ...h, recolor: { ...h.recolor, ...patch } }),
+  );
 
-/** Os `mediaId` dos preenchimentos de bitmap pelos de `ids` (id que não está no mapa fica); a mesma forma quando nada muda. */
-export const mapBitmapFillIds = (shape: Shape, ids: ReadonlyMap<string, string>): Shape =>
-  mapBitmapFills(shape, (b) => {
-    const id = ids.get(b.mediaId);
-    return id === undefined || id === b.mediaId ? b : { ...b, mediaId: id };
-  });
+/**
+ * O `mediaId` dos preenchimentos de bitmap e o `symbolId` dos de hachura pelos de `ids` (os ids são únicos entre símbolos e mídias; id que não está no
+ * mapa fica); a mesma forma quando nada muda.
+ */
+export const mapFillIds = (shape: Shape, ids: ReadonlyMap<string, string>): Shape =>
+  mapTiledFills(
+    shape,
+    (b) => {
+      const id = ids.get(b.mediaId);
+      return id === undefined || id === b.mediaId ? b : { ...b, mediaId: id };
+    },
+    (h) => {
+      if (!('symbolId' in h.source)) return h;
+      const id = ids.get(h.source.symbolId);
+      return id === undefined || id === h.source.symbolId ? h : { ...h, source: { symbolId: id } };
+    },
+  );
+
+/** O nome antigo de `mapFillIds`: os usos do bitmap continuam. */
+export const mapBitmapFillIds = mapFillIds;
+
+/** Os ids de símbolo citados pelos preenchimentos de hachura da forma (sem repetir). */
+export function hatchFillIds(shape: Shape): string[] {
+  const ids = new Set<string>();
+  for (const e of shape.edges) {
+    for (const f of [e.left, e.right]) if (f?.hatch && 'symbolId' in f.hatch.source) ids.add(f.hatch.source.symbolId);
+  }
+  return [...ids];
+}
 
 /** Os `mediaId` dos preenchimentos de bitmap da forma (sem repetir). */
 export function bitmapFillIds(shape: Shape): string[] {

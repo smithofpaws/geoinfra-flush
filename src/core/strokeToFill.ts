@@ -20,6 +20,7 @@ import type { FrameEdit, FrameSelection } from './group';
 import { unionOfLoops } from './planar';
 import { roughLineWidth, roughMarks } from './roughStroke';
 import { lift, type SelectionParts } from './selection';
+import { spendWork } from './workBudget';
 import {
   cleanupShape,
   loopArea,
@@ -380,17 +381,27 @@ export function strokePaintLoops(chain: StrokeChain, stroke: Stroke): Segment[][
     const loops: Segment[][] = [];
     for (const line of marks.lines) {
       const segs = line.points.slice(1).map((p, k) => lineSeg(line.points[k]!, p));
+      spendWork(1);
       if (segs.length) loops.push(...strokeOutlineLoops(openChain(segs, solid), solid));
     }
-    for (const disc of marks.discs) loops.push(orient(circleLoop(disc.center, Math.max(disc.r, CLF_MIN_WIDTH_PX / 2))));
+    for (const disc of marks.discs) {
+      spendWork(1);
+      loops.push(orient(circleLoop(disc.center, Math.max(disc.r, CLF_MIN_WIDTH_PX / 2))));
+    }
     return loops;
   }
   const marks = strokeMarks(chain, stroke);
   const t = Math.max(stroke.thickness, CLF_MIN_WIDTH_PX);
   const loops: Segment[][] = [];
   const solid: Stroke = { color: stroke.color, thickness: t, cap: 'round', join: 'round' };
-  for (const dash of marks.dashes) loops.push(...strokeOutlineLoops(openChain(dash.segs, solid), solid));
-  for (const dot of marks.dots) loops.push(orient(circleLoop(dot.center, t / 2)));
+  for (const dash of marks.dashes) {
+    spendWork(1);
+    loops.push(...strokeOutlineLoops(openChain(dash.segs, solid), solid));
+  }
+  for (const dot of marks.dots) {
+    spendWork(1);
+    loops.push(orient(circleLoop(dot.center, t / 2)));
+  }
   return loops;
 }
 
@@ -461,6 +472,7 @@ export function convertLinesToFillsShape(shape: Shape, parts: SelectionParts, _k
 
   const added: Shape[] = [];
   for (const batch of batches) {
+    spendWork(batch.chains.reduce((n, c) => n + c.edges.length, 0));
     const loops = batch.chains.flatMap((c) => strokePaintLoops(c, batch.stroke));
     const lote = unionOfLoops(loops, fillOfStroke(batch.stroke), quantizeHalfTwip);
     if (lote.edges.length === 0) continue;

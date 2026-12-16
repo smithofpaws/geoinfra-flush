@@ -5,7 +5,7 @@ import { parseColor } from './color';
 import { reverse, type Point, type Segment, lineSeg, curveSeg } from './geometry';
 import type { Gradient } from './gradient';
 import { roughPaint } from './roughStroke';
-import { isRoughPattern, paintKey, sameStroke, strokeCap, strokeJoin, strokeMiter, strokePaintOf, type Fill, type Shape, type Stroke } from './shape';
+import { isRoughPattern, paintKey, sameStroke, strokeCap, strokeJoin, strokeMiter, strokePaintOf, type BitmapFill, type Fill, type Shape, type Stroke } from './shape';
 import type { SwfEdge, SwfFill, SwfLine, SwfMorphDef, SwfMorphPath, SwfPaint, SwfStyleGroup } from './swfMovie';
 import { strokeBatches, type StrokeBatch } from './strokePaint';
 import { strokeMarks } from './strokeStyle';
@@ -86,7 +86,7 @@ function patternGroups(shape: Shape, batch: StrokeBatch): SwfStyleGroup[] {
  * Uma forma (já nas coordenadas do personagem) → grupos de estilos: o primeiro com os preenchimentos e os traços sólidos; traço com padrão vira geometria em
  * grupos depois dele (decisão 20). `clipOnly`: só os preenchimentos (máscara). `inInstance` fica para o chamador (o Scale já está no SwfLine).
  */
-export function swfStyleGroups(shape: Shape, opts: { readonly clipOnly?: boolean; readonly inInstance?: boolean } = {}): readonly SwfStyleGroup[] {
+export function swfStyleGroups(shape: Shape, opts: { readonly clipOnly?: boolean; readonly inInstance?: boolean; readonly bitmap?: (b: BitmapFill) => SwfFill | null } = {}): readonly SwfStyleGroup[] {
   const fills: SwfFill[] = [];
   const fillIndex = new Map<string, number>();
   const idOf = (f: Fill | null): number => {
@@ -94,7 +94,7 @@ export function swfStyleGroups(shape: Shape, opts: { readonly clipOnly?: boolean
     const key = paintKey(f);
     let i = fillIndex.get(key);
     if (i === undefined) {
-      fills.push(swfFillOf(f));
+      fills.push((f.bitmap && opts.bitmap?.(f.bitmap)) || swfFillOf(f));
       fillIndex.set(key, (i = fills.length));
     }
     return i;
@@ -134,7 +134,7 @@ export function swfMorphOf(pairing: TweenPairing): SwfMorphDef {
   return { kind: 'morph', paths };
 }
 
-const fillSig = (f: SwfFill): unknown => (f.kind === 'solid' ? f.color : f.kind === 'bitmap' ? ['bitmap', f.character, f.matrix, f.smoothing] : [gradientKey(f.gradient)]);
+const fillSig = (f: SwfFill): unknown => (f.kind === 'solid' ? f.color : f.kind === 'bitmap' ? ['bitmap', f.character, f.matrix, f.smoothing, f.repeat === true] : [gradientKey(f.gradient)]);
 const segSig = (s: Segment): unknown => [s.a, s.c, s.b, s.line];
 
 /** Chave estrutural (texto) de uma definição de forma ou de morph: a mesma para geometria e estilos iguais. */

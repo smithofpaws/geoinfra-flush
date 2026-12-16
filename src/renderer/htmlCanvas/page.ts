@@ -2,19 +2,34 @@
 // tela), toca o filme (um tique por 1000/fps ms, o ponteiro e os Buttons) e pinta cada quadro pelo mesmo pintor do Export Image (paintExportFrame). Vira o build IIFE que o módulo virtual
 // `virtual:html-canvas-player` entrega ao arquivo. Só alcança o desenho do palco e o core: nada de React, componentes, ponte do Electron nem cache de interface (pageImports.test.ts barra).
 // A regra (estado, tique, ponteiro, quadro) é do core (src/core/htmlCanvas/player.ts); aqui só se liga ao DOM. Nenhum fetch, Worker nem import: abre de file:// e de http.
+// Numa apresentação (`movie.slides`) a página também anda pelos slides: as teclas (slides.ts), o clique, a tela cheia e o número no canto; o slide novo aparece no próximo tique, como no original.
 
 import { base64Of } from './base64Of';
 import { fromDataUri } from '../../core/htmlCanvas/dataUri';
 import { htmlCanvasLayout, htmlCanvasPlan, htmlCanvasPoint, type HtmlCanvasLayout } from '../../core/htmlCanvas/layout';
 import { readHtmlMovie, type HtmlMovie } from '../../core/htmlCanvas/movie';
-import { HTML_CANVAS_ID, HTML_MOVIE_SCRIPT_ID } from '../../core/htmlCanvas/page';
+import { HTML_CANVAS_ID, HTML_MOVIE_SCRIPT_ID, HTML_SLIDE_NUMBER_ID } from '../../core/htmlCanvas/page';
 import { htmlFontPayload } from '../../core/htmlCanvas/pageFonts';
-import { initialPlayerState, openHtmlMovie, playerFrame, playerPointer, playerSeek, playerTick, type PlayerMovie, type PlayerState } from '../../core/htmlCanvas/player';
+import {
+  initialPlayerState,
+  openHtmlMovie,
+  playerClick,
+  playerFrame,
+  playerPointer,
+  playerSeek,
+  playerSeekSlide,
+  playerSlide,
+  playerSlideFrame,
+  playerTick,
+  type PlayerMovie,
+  type PlayerState,
+} from '../../core/htmlCanvas/player';
+import { slideKeyAction, slideNumberText } from '../../core/htmlCanvas/slides';
 import { elapsedFrames } from '../../core/frameClock';
 import { installShownBitmap } from '../bitmapStore';
 import { context2d, newCanvas } from '../canvasFactory';
 import { installFontPayload } from '../fontStore';
-import { paintExportFrame } from '../framePaint';
+import { paintExportFrame, paintSlideFrame } from '../framePaint';
 
 /** O que a página mostra do filme para quem a testa (só leitura: nada do documento). */
 interface CanvasPlayerApi {
@@ -22,11 +37,24 @@ interface CanvasPlayerApi {
   error?: string;
   version: number;
   layout(): HtmlCanvasLayout & { readonly dpr: number };
-  state(): { scene: number; frame: number; movieFrame: number; total: number; playing: boolean; over: string | null; down: string | null; clips: Record<string, number> };
+  state(): { scene: number; frame: number; movieFrame: number; total: number; playing: boolean; over: string | null; down: string | null; clips: Record<string, number>; slides?: SlidesState };
   pause(): void;
   play(): void;
   seek(movieFrame: number, clips?: 'first' | 'keep'): void;
   renderFrame(request: { movieFrame: number; scale: number; clips?: 'first' | 'keep'; pointer?: { at: readonly [number, number]; down?: boolean } }): { width: number; height: number; rgba: string };
+  /** Só numa apresentação: o slide da parada e do tique dados, na escala dada, em RGBA (como renderFrame). */
+  renderSlide?(request: { stop: number; tick: number; scale: number; clips?: 'first' | 'keep' }): { width: number; height: number; rgba: string };
+}
+
+/** A parte da API de teste que só existe numa apresentação: a parada e a tela parada, as paradas, o tique, a parada do último desenho, o texto do canto (null = sem o elemento) e a tela cheia. */
+interface SlidesState {
+  stop: number;
+  screen: string;
+  count: number;
+  tick: number;
+  painted: number;
+  number: string | null;
+  fullscreen: boolean;
 }
 
 declare global {
@@ -50,6 +78,16 @@ async function installBitmaps(movie: HtmlMovie): Promise<void> {
     bitmap.close();
     installShownBitmap(b.id, { width: b.w, height: b.h, smooth: b.smooth }, { width: px.width, height: px.height, data: new Uint8Array(px.data.buffer) });
   }
+}
+
+/** O slide na escala dada numa tela à parte, em RGBA. Não toca o que está na tela. */
+function paintSlideToPixels(player: PlayerMovie, state: PlayerState, scale: number): { width: number; height: number; data: Uint8ClampedArray } {
+  const { movie } = player;
+  const plan = htmlCanvasPlan({ width: movie.width, height: movie.height }, scale);
+  const ctx = context2d(newCanvas(plan.width, plan.height), { willReadFrequently: true });
+  paintSlideFrame(ctx, playerSlideFrame(player, state), plan, movie.background);
+  const image = ctx.getImageData(0, 0, plan.width, plan.height);
+  return { width: plan.width, height: plan.height, data: image.data };
 }
 
 /** O quadro na escala dada numa tela à parte (a do Export Image: CPU, mesmo desenho), em RGBA. Não toca o que está na tela. */
@@ -88,7 +126,11 @@ async function start(): Promise<void> {
   let layout = htmlCanvasLayout(stage, { width: 0, height: 0 }, 1, movie.fit);
   let dpr = 1;
   let scratch: CanvasRenderingContext2D | null = null;
+  const slides = player.slides;
+  // O número no canto: só existe se a exportação o pediu (a página não o cria).
+  const numberElement = slides?.number ? document.getElementById(HTML_SLIDE_NUMBER_ID) : null;
   let state = initialPlayerState(player);
+  let painted = -1;
   let dirty = true;
   let clock = { startedAt: performance.now(), applied: 0 };
 
@@ -111,12 +153,15 @@ async function start(): Promise<void> {
     const plan = htmlCanvasPlan(stage, layout.scale);
     // O quadro na tela à parte (CPU, como as exportações) e daí 1:1 para a visível; o estado do contexto da tela à parte não passa de um quadro para o outro.
     scratch.save();
-    paintExportFrame(scratch, playerFrame(player, state), plan, movie.background);
+    if (slides) paintSlideFrame(scratch, playerSlideFrame(player, state), plan, movie.background);
+    else paintExportFrame(scratch, playerFrame(player, state), plan, movie.background);
     scratch.restore();
     visible.setTransform(1, 0, 0, 1, 0, 0);
     visible.drawImage(scratch.canvas, 0, 0);
     const hand = state.over !== null && (state.down === null || state.down === state.over);
     canvas.style.cursor = hand ? 'pointer' : 'default';
+    painted = state.stop;
+    if (numberElement && slides) numberElement.textContent = slideNumberText(state.stop, slides.stops.length);
   };
 
   const loop = (now: number): void => {
@@ -143,15 +188,43 @@ async function start(): Promise<void> {
     state = playerPointer(player, state, { kind: 'move', at: pointAt(e) });
     dirty = true;
   });
-  canvas.addEventListener('pointerdown', (e) => {
-    canvas.setPointerCapture(e.pointerId);
-    state = playerPointer(player, state, { kind: 'down', at: pointAt(e) });
-    dirty = true;
-  });
-  canvas.addEventListener('pointerup', (e) => {
-    state = playerPointer(player, state, { kind: 'up', at: pointAt(e) });
-    dirty = true;
-  });
+  if (!slides) {
+    canvas.addEventListener('pointerdown', (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      state = playerPointer(player, state, { kind: 'down', at: pointAt(e) });
+      dirty = true;
+    });
+    canvas.addEventListener('pointerup', (e) => {
+      state = playerPointer(player, state, { kind: 'up', at: pointAt(e) });
+      dirty = true;
+    });
+  } else {
+    // Numa apresentação o aperto e o soltar valem em qualquer lugar da página (a faixa em volta também): o Button faz o que fazia, e o clique fora de um Button avança (playerClick).
+    window.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target === canvas) canvas.setPointerCapture(e.pointerId);
+      state = playerPointer(player, state, { kind: 'down', at: pointAt(e) });
+      dirty = true;
+    });
+    window.addEventListener('pointerup', (e) => {
+      if (e.button !== 0) return;
+      state = playerClick(player, state, pointAt(e));
+      dirty = true;
+    });
+    window.addEventListener('keydown', (e) => {
+      const action = slideKeyAction(e);
+      if (action === null) return;
+      // Só as teclas que a página trata: Space, Home e End não rolam a página; as outras ficam com o navegador.
+      e.preventDefault();
+      if (action === 'fullscreen') {
+        toggleFullscreen();
+        return;
+      }
+      // O estado muda na hora, mas o slide novo só aparece no próximo tique (como no original); parada pela API de teste, repinta já.
+      state = playerSlide(player, state, action);
+      if (!state.playing) dirty = true;
+    });
+  }
   canvas.addEventListener('pointerleave', () => {
     state = playerPointer(player, state, { kind: 'leave' });
     dirty = true;
@@ -163,11 +236,33 @@ async function start(): Promise<void> {
   dirty = false;
 
   const movieFrameOf = (s: PlayerState): number => player.lengths.slice(0, s.scene).reduce((a, b) => a + b, 0) + s.frame;
+  const slidesState = (): SlidesState | undefined =>
+    slides
+      ? {
+          stop: state.stop,
+          screen: slides.screens[slides.stops[Math.min(state.stop, slides.stops.length - 1)]!.s]!.name,
+          count: slides.stops.length,
+          tick: state.tick,
+          painted,
+          number: numberElement ? (numberElement.textContent ?? '') : null,
+          fullscreen: !!document.fullscreenElement,
+        }
+      : undefined;
   window.CanvasPlayer = {
     ready: true,
     version: movie.v,
     layout: () => ({ ...layout, dpr }),
-    state: () => ({ scene: state.scene, frame: state.frame, movieFrame: movieFrameOf(state), total: player.total, playing: state.playing, over: state.over, down: state.down === 'outside' ? null : state.down, clips: Object.fromEntries(state.clips) }),
+    state: () => ({
+      scene: state.scene,
+      frame: state.frame,
+      movieFrame: movieFrameOf(state),
+      total: player.total,
+      playing: state.playing,
+      over: state.over,
+      down: state.down === 'outside' ? null : state.down,
+      clips: Object.fromEntries(state.clips),
+      ...(slides ? { slides: slidesState()! } : {}),
+    }),
     pause() {
       state = { ...state, playing: false };
     },
@@ -189,8 +284,28 @@ async function start(): Promise<void> {
       const image = paintToPixels(player, s, scale);
       return { width: image.width, height: image.height, rgba: base64Of(new Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength)) };
     },
+    ...(slides
+      ? {
+          renderSlide({ stop, tick, scale, clips = 'first' }: { stop: number; tick: number; scale: number; clips?: 'first' | 'keep' }) {
+            // Um estado à parte: o do começo (ou o de agora com os clipes que tocam) na parada e no tique dados; a tela não muda.
+            const s = playerSeekSlide(player, clips === 'first' ? initialPlayerState(player) : state, stop, tick, clips);
+            const image = paintSlideToPixels(player, s, scale);
+            return { width: image.width, height: image.height, rgba: base64Of(new Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength)) };
+          },
+        }
+      : {}),
   };
   requestAnimationFrame(loop);
+}
+
+/** F liga e desliga a tela cheia da página inteira (Esc sai, pelo navegador). A recusa do navegador (sem gesto, sem permissão) é engolida sem mensagem. */
+function toggleFullscreen(): void {
+  try {
+    const result = document.fullscreenElement ? document.exitFullscreen?.() : document.documentElement.requestFullscreen?.();
+    void Promise.resolve(result).catch(() => undefined);
+  } catch {
+    // Sem a API de tela cheia: a tecla fica sem efeito.
+  }
 }
 
 void start();

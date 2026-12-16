@@ -8,6 +8,7 @@ import { clampCursor, type FramesStageState } from './frames';
 import { documentForSave } from './nfl';
 import { applyControl, releaseForPlayback, type ControlCommand, type Playback } from './playback';
 import { enterScene, memoryHolds, type SceneMemory } from './scenes';
+import { currentScreen } from './screenTree';
 import { stageHoldsEdits } from './multiLayer';
 import type { StageViewState } from './symbolEdit';
 
@@ -161,14 +162,21 @@ export function enterPlaybackScene(view: Doc, memory: SceneMemory | undefined, f
 /**
  * Control > Test Scene: o documento do SWF e o nome do arquivo. `doc` = o documento real como o Save o grava. Na cena: só ela (timelines = [a cena],
  * name = o nome dela). Na edição de símbolo (`symbolId` = o símbolo aberto): a Timeline do símbolo como raiz, com o nome dele na tag de cenas e o
- * registro dele em (0, 0) do palco (as coordenadas do símbolo); símbolo inexistente cai na cena. Library, tamanho, fps, fundo e Publish Settings do
- * documento. Não muta.
+ * registro dele em (0, 0) do palco (as coordenadas do símbolo); símbolo inexistente cai na cena. Num documento de telas, sem símbolo em edição: a tela
+ * atual sozinha, como o original faz com o atalho (sem as mães, sem as filhas e sem navegação), com o nome dela; a timeline dela é a raiz, nas
+ * coordenadas locais da tela. O documento do SWF nunca leva as telas. Library, tamanho, fps, fundo e Publish Settings do documento. Não muta.
  */
 export function testSceneDocument(doc: Doc, scene: number, symbolId: string | null): { readonly doc: Doc; readonly name: string } {
+  const { screens: tree, ...plain } = doc;
   const item = symbolId === null ? undefined : (doc.library ?? []).find((s) => s.id === symbolId);
-  if (item) return { doc: { ...doc, timelines: [{ ...item.timeline, name: item.name }] }, name: item.name };
+  if (item) return { doc: { ...plain, timelines: [{ ...item.timeline, name: item.name }] }, name: item.name };
+  const screen = tree ? currentScreen(doc) : null;
+  if (screen) {
+    const own = doc.timelines[0]!;
+    return { doc: { ...plain, timelines: [own.name === screen.name ? own : { ...own, name: screen.name }] }, name: screen.name };
+  }
   const t = doc.timelines[scene] ?? doc.timelines[0]!;
-  return { doc: { ...doc, timelines: [t] }, name: t.name };
+  return { doc: { ...plain, timelines: [t] }, name: t.name };
 }
 
 // ---- GIF e vídeo ----

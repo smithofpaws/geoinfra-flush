@@ -1,7 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { it, expect } from 'vitest';
 import { buildHtmlMovie } from '../../core/htmlCanvas/build';
-import { nestedDocument } from '../../core/htmlCanvas/htmlScenario';
+import { nestedDocument, pageMovie, slidesDocument } from '../../core/htmlCanvas/htmlScenario';
 import { scriptSafeJson } from '../../core/htmlCanvas/page';
 import { loadPlayerSource } from './playerSource';
 
@@ -37,12 +37,32 @@ async function boot(dataText: string) {
   };
   const canvas = makeCanvas();
   const dataScript = { textContent: dataText };
+  const numberElement = { textContent: '' };
   const frames: ((t: number) => void)[] = [];
   const body: { textContent?: string } = {};
+  // A tela cheia de mentira: quem pediu e se está ligada.
+  const fullscreen = { on: false, requests: 0, exits: 0 };
+  const documentElement = {
+    clientWidth: 800,
+    clientHeight: 600,
+    requestFullscreen: () => {
+      fullscreen.requests++;
+      fullscreen.on = true;
+      return Promise.resolve();
+    },
+  };
   const sandbox: Record<string, unknown> = {
     document: {
-      getElementById: (id: string) => (id === 'nf-stage' ? canvas : id === 'nf-movie' ? dataScript : null),
-      documentElement: { clientWidth: 800, clientHeight: 600 },
+      getElementById: (id: string) => (id === 'nf-stage' ? canvas : id === 'nf-movie' ? dataScript : id === 'nf-slide-number' ? numberElement : null),
+      documentElement,
+      get fullscreenElement() {
+        return fullscreen.on ? documentElement : null;
+      },
+      exitFullscreen: () => {
+        fullscreen.exits++;
+        fullscreen.on = false;
+        return Promise.resolve();
+      },
       body,
       createElement: () => makeCanvas(),
     },
@@ -95,11 +115,12 @@ async function boot(dataText: string) {
   sandbox.window = sandbox;
   sandbox.self = sandbox;
   sandbox.devicePixelRatio = 2;
-  sandbox.addEventListener = () => undefined;
+  const windowListeners: Record<string, ((e: unknown) => void)[]> = {};
+  sandbox.addEventListener = (type: string, f: (e: unknown) => void) => (windowListeners[type] ??= []).push(f);
   runInNewContext(player, sandbox);
   await new Promise((r) => setTimeout(r, 50));
   const api = (sandbox as { CanvasPlayer?: PageApi }).CanvasPlayer!;
-  return { api, canvas, body, frames, listeners, calls };
+  return { api, canvas, body, frames, listeners, windowListeners, numberElement, fullscreen, calls };
 }
 
 interface PageApi {
@@ -108,6 +129,7 @@ interface PageApi {
   layout(): Record<string, number>;
   state(): Record<string, unknown>;
   renderFrame(r: unknown): { width: number; height: number; rgba: string };
+  renderSlide?(r: unknown): { width: number; height: number; rgba: string };
   seek(n: number, c?: string): void;
   pause(): void;
 }
@@ -145,4 +167,120 @@ it('dados de outra versão: a página diz o erro e não toca', async () => {
   expect(api.ready).toBe(false);
   expect(api.error).toContain('version 99');
   expect(body.textContent).toContain('version 99');
+});
+
+/** Os dados de uma apresentação como a página os lê (sete telas, quatro paradas): o número do canto ligado ou não. */
+const slidesData = (number: boolean): string => {
+  const built = buildHtmlMovie(slidesDocument());
+  return scriptSafeJson({ ...pageMovie(built.movie, true, number), bitmaps: built.bitmapIds.map((id) => ({ id, w: 4, h: 3, smooth: true, uri: '' })) });
+};
+
+const key = (name: string, over: Record<string, unknown> = {}) => ({ key: name, ctrlKey: false, altKey: false, metaKey: false, preventDefault() { (over.prevented as { n: number }).n++; }, ...over });
+
+it('a apresentação anda pelas teclas e pelo clique e repinta no tique seguinte', async () => {
+  const { api, canvas, frames, windowListeners } = await boot(slidesData(true));
+  expect(api.error).toBeUndefined();
+  const slides = () => (api.state() as { slides: Record<string, unknown> }).slides;
+  expect(slides()).toMatchObject({ stop: 0, screen: 'slide1', count: 4, painted: 0, fullscreen: false });
+  const prevented = { n: 0 };
+  const press = (name: string, over: Record<string, unknown> = {}) => (windowListeners.keydown ?? []).forEach((f) => f(key(name, { prevented, ...over })));
+  // O tique do relógio a 24 quadros por segundo: cada chamada com 42 ms a mais é um período.
+  let now = 0;
+  const tick = () => frames.shift()!((now += 42));
+  // A tecla muda a parada na hora; o slide novo (o que o canvas mostra) só vem no tique seguinte.
+  press('ArrowRight');
+  expect(slides()).toMatchObject({ stop: 1, screen: 'slide2a1', painted: 0 });
+  expect(prevented.n).toBe(1);
+  tick();
+  expect(slides()).toMatchObject({ stop: 1, painted: 1, tick: 1 });
+  // Space avança, Left volta, Home e End vão às pontas; no último, avançar não faz nada.
+  press(' ');
+  expect(slides().stop).toBe(2);
+  press('ArrowLeft');
+  expect(slides().stop).toBe(1);
+  press('End');
+  expect(slides().stop).toBe(3);
+  press('ArrowRight');
+  expect(slides().stop).toBe(3);
+  press('Home');
+  expect(slides().stop).toBe(0);
+  press('ArrowLeft');
+  expect(slides().stop).toBe(0);
+  // Duas teclas no mesmo intervalo andam duas paradas; o desenho mostra a última no tique seguinte.
+  press('ArrowRight');
+  press('ArrowRight');
+  expect(slides()).toMatchObject({ stop: 2, painted: 1 });
+  tick();
+  expect(slides()).toMatchObject({ stop: 2, painted: 2 });
+  // O que o original não usa, e as teclas com Ctrl, Alt ou Meta, ficam sem efeito e com o navegador (nenhum preventDefault).
+  const before = prevented.n;
+  for (const name of ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter', 'Escape', 'Tab', 'Backspace', 'a']) press(name);
+  press('ArrowRight', { ctrlKey: true });
+  press('ArrowLeft', { altKey: true });
+  press('Home', { metaKey: true });
+  expect(slides().stop).toBe(2);
+  expect(prevented.n).toBe(before);
+  // O clique: o botão principal solto fora de um Button avança; o botão direito e o do meio não.
+  const mouse = (type: 'pointerdown' | 'pointerup', button: number, at: [number, number] = [5, 5]) => (windowListeners[type] ?? []).forEach((f) => f({ button, clientX: at[0], clientY: at[1], pointerId: 1, target: canvas }));
+  mouse('pointerdown', 2);
+  mouse('pointerup', 2);
+  mouse('pointerdown', 1);
+  mouse('pointerup', 1);
+  expect(slides().stop).toBe(2);
+  mouse('pointerdown', 0);
+  mouse('pointerup', 0);
+  expect(slides().stop).toBe(3);
+  // No último slide o clique não faz nada (sem volta ao primeiro).
+  mouse('pointerdown', 0);
+  mouse('pointerup', 0);
+  expect(slides().stop).toBe(3);
+  // Um clique na faixa em volta do canvas (fora do palco) também avança.
+  press('Home');
+  mouse('pointerdown', 0, [-40, -40]);
+  mouse('pointerup', 0, [-40, -40]);
+  expect(slides().stop).toBe(1);
+  // O quadro do slide pela API de teste: a mesma tela, em qualquer escala.
+  const r = api.renderSlide!({ stop: 1, tick: 2, scale: 1 });
+  expect([r.width, r.height]).toEqual([550, 400]);
+  expect(Buffer.from(r.rgba, 'base64').length).toBe(550 * 400 * 4);
+});
+
+it('F liga e desliga a tela cheia; a recusa do navegador não derruba a página', async () => {
+  const { api, windowListeners, fullscreen } = await boot(slidesData(false));
+  const slides = () => (api.state() as { slides: { fullscreen: boolean } }).slides;
+  const prevented = { n: 0 };
+  const press = (name: string) => (windowListeners.keydown ?? []).forEach((f) => f(key(name, { prevented })));
+  press('f');
+  expect(fullscreen.requests).toBe(1);
+  expect(slides().fullscreen).toBe(true);
+  press('F');
+  expect(fullscreen.exits).toBe(1);
+  expect(slides().fullscreen).toBe(false);
+  expect(prevented.n).toBe(2);
+});
+
+it('o canto mostra o número da parada e acompanha as teclas', async () => {
+  const { api, frames, windowListeners, numberElement } = await boot(slidesData(true));
+  const slides = () => (api.state() as { slides: { number: string | null } }).slides;
+  expect(numberElement.textContent).toBe('1 / 4');
+  expect(slides().number).toBe('1 / 4');
+  const prevented = { n: 0 };
+  (windowListeners.keydown ?? []).forEach((f) => f(key('ArrowRight', { prevented })));
+  // O número muda junto com o desenho do slide novo, no tique seguinte.
+  expect(numberElement.textContent).toBe('1 / 4');
+  frames.shift()!(42);
+  expect(numberElement.textContent).toBe('2 / 4');
+  (windowListeners.keydown ?? []).forEach((f) => f(key('End', { prevented })));
+  frames.shift()!(84);
+  expect(slides().number).toBe('4 / 4');
+});
+
+it('sem o número ligado a página não tem o canto; um filme comum não trata as teclas de slide', async () => {
+  const off = await boot(slidesData(false));
+  expect(off.numberElement.textContent).toBe('');
+  expect((off.api.state() as { slides: { number: string | null } }).slides.number).toBeNull();
+  const plain = await boot(dataOf());
+  expect(plain.windowListeners.keydown).toBeUndefined();
+  expect(plain.api.state()).not.toHaveProperty('slides');
+  expect(plain.api.renderSlide).toBeUndefined();
 });

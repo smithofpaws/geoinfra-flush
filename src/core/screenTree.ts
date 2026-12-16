@@ -34,6 +34,14 @@ export function screenPath(doc: Doc, id: string): readonly Screen[] {
   return at ? [] : path.reverse();
 }
 
+/** O parâmetro de componente `name` de uma tela, como texto (numa List, o item escolhido); undefined se não existe. */
+export function paramText(screen: Screen, name: string): string | undefined {
+  const p = screen.params.find((x) => x.name === name);
+  if (!p) return undefined;
+  if (typeof p.value === 'string') return p.value;
+  return p.value[p.listIndex ?? 0];
+}
+
 /** A timeline de `id`: doc.timelines[0] na atual, a guardada nas outras; null se o id não existe. */
 export function screenTimeline(doc: Doc, id: string): Timeline | null {
   const screen = screenById(doc, id);
@@ -114,3 +122,44 @@ export function screensKind(doc: Doc): 'presentation' | 'application' | null {
   return root.screenType === 'Form' ? 'application' : 'presentation';
 }
 
+// ---- As linhas do Screen Outline ----
+
+/** Uma linha do Screen Outline. */
+export interface ScreenOutlineRow {
+  readonly id: string;
+  readonly name: string;
+  /** 0 na raiz. */
+  readonly depth: number;
+  readonly hasChildren: boolean;
+  /** Com filhas e não recolhida. */
+  readonly open: boolean;
+  readonly current: boolean;
+  /** Última filha da mãe: a linha pontilhada termina nela. */
+  readonly last: boolean;
+}
+
+/** As linhas visíveis em pré-ordem: as filhas de uma tela recolhida não entram. */
+export function screenOutlineRows(doc: Doc, collapsed: ReadonlySet<string>): readonly ScreenOutlineRow[] {
+  const screens = doc.screens?.screens;
+  if (!screens) return [];
+  const children = new Map<string | null, Screen[]>();
+  for (const s of screens) {
+    const list = children.get(s.parent);
+    if (list) list.push(s);
+    else children.set(s.parent, [s]);
+  }
+  const current = currentScreen(doc)?.id;
+  const rows: ScreenOutlineRow[] = [];
+  // Pilha explícita (a árvore pode ser funda): cada item sabe a profundidade e se é a última filha.
+  const stack: { screen: Screen; depth: number; last: boolean }[] = [];
+  const roots = children.get(null) ?? [];
+  for (let i = roots.length - 1; i >= 0; i--) stack.push({ screen: roots[i]!, depth: 0, last: i === roots.length - 1 });
+  while (stack.length && rows.length <= screens.length) {
+    const { screen, depth, last } = stack.pop()!;
+    const kids = children.get(screen.id) ?? [];
+    const open = kids.length > 0 && !collapsed.has(screen.id);
+    rows.push({ id: screen.id, name: screen.name, depth, hasChildren: kids.length > 0, open, current: screen.id === current, last });
+    if (open) for (let i = kids.length - 1; i >= 0; i--) stack.push({ screen: kids[i]!, depth: depth + 1, last: i === kids.length - 1 });
+  }
+  return rows;
+}

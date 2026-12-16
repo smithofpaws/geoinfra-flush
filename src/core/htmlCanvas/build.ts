@@ -4,11 +4,14 @@
 // Puro: não muta o documento; o mesmo documento dá o mesmo JSON (a ordem das tabelas é a do primeiro uso).
 
 import { exportMaskRoles, exportShownLayer, exportTimeline } from '../exportImage';
-import { isBlankKeyframe, timelineFrameCount, type Doc, type FrameContent, type FrameElement, type SymbolItem } from '../document';
+import { isBlankKeyframe, timelineFrameCount, type Doc, type FrameContent, type FrameElement, type SymbolItem, type Timeline } from '../document';
 import { isLoopBlank } from '../group';
+import { convertHatchDocument } from '../hatchConvert';
 import { isFolder } from '../layers';
 import { shownLayerAt, symbolFrameContent, symbolFrameCount } from '../looping';
+import { screenTimeline } from '../screenTree';
 import { isTweenFrame, type TweenFrame } from '../shapeTween';
+import { slideShowNotes, slideShowPlan, type SlideShowPlan } from '../slideshow';
 import type { Gradient } from '../gradient';
 import type { Segment } from '../geometry';
 import type { Fill, Shape, Stroke } from '../shape';
@@ -26,26 +29,34 @@ import {
   type HtmlGradient,
   type HtmlMovie,
   type HtmlPaint,
+  type HtmlSlides,
   type HtmlStrokeRecord,
 } from './movie';
 
-/** O que o filme não faz como o palco do original e o Output conta: Input vira texto parado, link não abre, Track as Menu Item age como botão e o tween de dentro de um símbolo mostra o keyframe. */
-export type HtmlApproximation = 'inputText' | 'textLink' | 'menuItem' | 'innerTween';
+/**
+ * O que o filme não faz como o palco do original e o Output conta: Input vira texto parado, link não abre, Track as Menu Item age como botão, o tween de dentro de um símbolo mostra o keyframe,
+ * o script de uma tela de apresentação não roda e a tela com parâmetros de navegação fora da fábrica toca com os de fábrica.
+ */
+export type HtmlApproximation = 'inputText' | 'textLink' | 'menuItem' | 'innerTween' | 'screenScript' | 'screenParams';
 
 export interface HtmlBuildReport {
   /** Quadros do filme (Σ max(1, quadros) das cenas) e quadros guardados (frames.length). */
   readonly movieFrames: number;
   readonly storedFrames: number;
   readonly symbolFrames: number;
+  /** As timelines do filme: as cenas e, numa apresentação, as telas. */
   readonly scenes: number;
   readonly paths: number;
   readonly paints: number;
   readonly approximations: Readonly<Partial<Record<HtmlApproximation, number>>>;
+  /** Só numa apresentação: as paradas da navegação e as telas. */
+  readonly slides?: { readonly stops: number; readonly screens: number };
 }
 
 /** O filme sem bitmaps nem fontes (as dependências do renderer as acrescentam), os bitmaps e os campos usados, e o relatório. */
 export interface HtmlBuild {
-  readonly movie: Omit<HtmlMovie, 'bitmaps' | 'fonts' | 'fit'>;
+  /** Numa apresentação, `slides` ainda sem `number` (é opção da exportação, não do documento). */
+  readonly movie: Omit<HtmlMovie, 'bitmaps' | 'fonts' | 'fit' | 'slides'> & { readonly slides?: Omit<HtmlSlides, 'number'> };
   /** Os ids das mídias de bitmap usadas, na ordem de `movie.bitmaps` (o índice de um elemento 'b'). */
   readonly bitmapIds: readonly string[];
   /** Os campos de texto da tabela `texts`, na mesma ordem. */
@@ -55,6 +66,15 @@ export interface HtmlBuild {
 
 const findItem = (library: readonly SymbolItem[], id: string): SymbolItem | undefined => library.find((i) => i.id === id);
 const hasContent = (c: FrameContent): boolean => c.shape.edges.length > 0 || c.elements.length > 0;
+
+/**
+ * As timelines do filme, na ordem: as cenas do documento comum e, numa apresentação, a de cada tela na pré-ordem (a atual é doc.timelines[0]). `name` = o da cena ou o da tela. Cada uma toca por
+ * si: numa apresentação todas ao mesmo tempo, em loop.
+ */
+function movieTimelines(doc: Doc, plan: SlideShowPlan | null): readonly { readonly name: string; readonly timeline: Timeline }[] {
+  if (!plan) return doc.timelines.map((timeline) => ({ name: timeline.name, timeline }));
+  return plan.screens.map((s) => ({ name: s.name, timeline: screenTimeline(doc, s.id) ?? { name: s.name, layers: [] } }));
+}
 
 /** Algum quadro do símbolo tem desenho (o quadro vazio de um símbolo assim não desenha nada; símbolo sem desenho algum continua com o circulinho). */
 const symbolDrawsSomewhere = (item: SymbolItem): boolean => item.timeline.layers.some((l) => !isFolder(l) && l.keyframes.some((k) => !isBlankKeyframe(k)));
@@ -130,7 +150,7 @@ export function htmlBuildSteps(doc: Doc): number {
   const seen = new Set<string>();
   const queue: string[] = [];
   const found = new Set<string>();
-  for (const timeline of doc.timelines) {
+  for (const { timeline } of movieTimelines(doc, slideShowPlan(doc))) {
     const rows = sceneRows(timeline);
     steps += rows.count;
     for (let f = 0; f < rows.count; f++) {
@@ -211,7 +231,8 @@ class Tables {
   }
 
   private fillRecord(f: Fill): HtmlFillRecord {
-    return { color: f.color, ...(f.gradient ? { gradient: this.gradient(f.gradient) } : {}) };
+    // A hachura vai inteira (a página desenha a pronta como o palco); a de símbolo já chegou aqui como forma (buildHtmlMovieSteps).
+    return { color: f.color, ...(f.gradient ? { gradient: this.gradient(f.gradient) } : {}), ...(f.hatch ? { hatch: f.hatch } : {}) };
   }
 
   private strokeRecord(s: Stroke): HtmlStrokeRecord {
@@ -371,12 +392,29 @@ function bornAt(previous: Map<string, { sym: string; start: number }>, live: Rea
   return births;
 }
 
+/** As telas (nome, mãe, timeline e matriz exata) e as paradas da apresentação, para a página. A timeline de cada tela é a cena de mesmo índice. */
+function slidesOf(plan: SlideShowPlan): Omit<HtmlSlides, 'number'> {
+  const index = new Map(plan.screens.map((s, i) => [s.id, i]));
+  return {
+    screens: plan.screens.map((s, i) => ({
+      name: s.name,
+      parent: s.parent === null ? -1 : (index.get(s.parent) ?? -1),
+      scene: i,
+      m: [s.matrix.a, s.matrix.b, s.matrix.c, s.matrix.d, s.matrix.tx, s.matrix.ty],
+    })),
+    stops: plan.stops.map((s, k) => ({ s, shown: plan.shown[k]! })),
+  };
+}
+
 /**
  * Um yield por quadro avaliado (os quadros da raiz, depois os quadros dos símbolos usados como Movie Clip ou Button); o valor é quantos já foram. Determinístico: o mesmo documento dá o mesmo
  * JSON. Cada cena: exportTimeline, papéis exportMaskRoles e, por quadro e linha, o que o Export Image pintaria (exportShownLayer); cada símbolo alcançável: symbolFrameContent de 0 a N − 1.
- * `doc` é o documento como o Save o grava (savedDoc/documentForSave). Não muta nada.
+ * `source` é o documento como o Save o grava (savedDoc/documentForSave). Não muta nada.
  */
-export function* buildHtmlMovieSteps(doc: Doc): Generator<number, HtmlBuild, void> {
+export function* buildHtmlMovieSteps(source: Doc): Generator<number, HtmlBuild, void> {
+  // A página desenha as hachuras prontas como o palco; a de símbolo (a página não tem a Library) entra como o vetor recortado.
+  const doc = convertHatchDocument(source, 'symbol').doc;
+  const plan = slideShowPlan(doc);
   const library = doc.library ?? [];
   const tables = new Tables(library);
   let done = 0;
@@ -386,7 +424,7 @@ export function* buildHtmlMovieSteps(doc: Doc): Generator<number, HtmlBuild, voi
   const frames: { l: number[]; b?: HtmlBirths }[] = [];
   const frameKeys = new Map<string, number>();
 
-  for (const timeline of doc.timelines) {
+  for (const { name, timeline } of movieTimelines(doc, plan)) {
     const rows = sceneRows(timeline);
     movieFrames += rows.count;
     const sceneFrames: number[] = [];
@@ -411,7 +449,7 @@ export function* buildHtmlMovieSteps(doc: Doc): Generator<number, HtmlBuild, voi
       sceneFrames.push(at);
       yield ++done;
     }
-    scenes.push({ name: timeline.name, roles: rows.roles, drawn: rows.drawn, frames: sceneFrames });
+    scenes.push({ name, roles: rows.roles, drawn: rows.drawn, frames: sceneFrames });
   }
 
   // Os símbolos alcançáveis, na ordem em que apareceram (a fila cresce enquanto os de dentro são lidos).
@@ -451,6 +489,9 @@ export function* buildHtmlMovieSteps(doc: Doc): Generator<number, HtmlBuild, voi
   if (textLink) approximations.textLink = textLink;
   if (menuItem) approximations.menuItem = menuItem;
   if (innerTween) approximations.innerTween = innerTween;
+  const notes = slideShowNotes(doc);
+  if (notes.scripts) approximations.screenScript = notes.scripts;
+  if (notes.params) approximations.screenParams = notes.params;
 
   return {
     movie: {
@@ -469,10 +510,20 @@ export function* buildHtmlMovieSteps(doc: Doc): Generator<number, HtmlBuild, voi
       symbols: tables.symbols,
       scenes,
       frames,
+      ...(plan ? { slides: slidesOf(plan) } : {}),
     },
     bitmapIds: tables.bitmapIds,
     fields: tables.texts,
-    report: { movieFrames, storedFrames: frames.length, symbolFrames, scenes: scenes.length, paths: tables.paths.length, paints: tables.paints.length, approximations },
+    report: {
+      movieFrames,
+      storedFrames: frames.length,
+      symbolFrames,
+      scenes: scenes.length,
+      paths: tables.paths.length,
+      paints: tables.paints.length,
+      approximations,
+      ...(plan ? { slides: { stops: plan.stops.length, screens: plan.screens.length } } : {}),
+    },
   };
 }
 

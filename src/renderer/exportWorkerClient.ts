@@ -7,6 +7,7 @@
 
 import { createExportQueue, createSwfMemo, frameHash, stoppedBeforeStart, type ExportJob, type FromExportWorker, type GateState, type ToExportWorker } from '../core/exportJob';
 import { gifMovieOf } from '../core/gifExport';
+import type { HatchConversionReport } from '../core/hatchConvert';
 import { exportHtml, type HtmlExportReport } from '../core/htmlCanvas/exportHtml';
 import type { RgbaImage } from '../core/png';
 import { swfStepsTotal } from '../core/swfExport';
@@ -31,6 +32,8 @@ export interface ExportRunResult {
   readonly deviceFaces?: readonly FontFaceInfo[];
   /** O relatório da Export HTML Canvas (tamanho, quadros guardados e o que foi aproximado), para o Output. */
   readonly html?: HtmlExportReport;
+  /** O que a conversão da hachura fez (só com hachura no documento): o Output avisa a que passou do teto de densidade. */
+  readonly hatch?: HatchConversionReport;
   /** Onde o desenho e o encoder rodaram: o Worker ou a janela (a sonda do e2e desliga o Worker; o vídeo sem VideoEncoder no Worker cai na janela). */
   readonly path: 'worker' | 'main';
 }
@@ -43,7 +46,7 @@ export interface ExportRun {
 /** O intervalo mínimo entre duas atualizações da barra: cada uma refaz o App, e a barra a 10 por segundo já anda suave. */
 const PROGRESS_MIN_MS = 100;
 
-type Outcome = { readonly bytes: Uint8Array | null; readonly frames: number; readonly complete: boolean; readonly deviceFaces?: readonly FontFaceInfo[]; readonly html?: HtmlExportReport };
+type Outcome = { readonly bytes: Uint8Array | null; readonly frames: number; readonly complete: boolean; readonly deviceFaces?: readonly FontFaceInfo[]; readonly html?: HtmlExportReport; readonly hatch?: HatchConversionReport };
 
 /** A fila das exportações do programa, da interface e do MCP: uma de cada vez, na ordem de chegada. */
 const exportQueue = createExportQueue();
@@ -153,17 +156,24 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
       const made = gifBytes(job.doc, job.options, onFrame);
       return { bytes: made.bytes, frames: gifMovieOf(job.doc, job.options).frameCount, complete: true };
     }
+    let hatch: HatchConversionReport | undefined;
+    const onHatch = (report: HatchConversionReport): void => {
+      hatch = report;
+    };
     if (job.kind === 'swf') {
-      const made = await swfExported(job.doc, job.settings, job.deviceFaces);
-      return { bytes: made.bytes, frames: made.frames, complete: true, ...(made.deviceFaces ? { deviceFaces: made.deviceFaces } : {}) };
+      const made = await swfExported(job.doc, job.settings, job.deviceFaces, onHatch);
+      return { bytes: made.bytes, frames: made.frames, complete: true, ...(made.deviceFaces ? { deviceFaces: made.deviceFaces } : {}), ...(hatch ? { hatch } : {}) };
     }
-    if (job.kind === 'image') return { bytes: await exportBytes(job.source, job.request, await ensureFonts(job.doc)), frames: 1, complete: true };
+    if (job.kind === 'image') {
+      const bytes = await exportBytes(job.source, job.request, await ensureFonts(job.doc), onHatch);
+      return { bytes, frames: 1, complete: true, ...(hatch ? { hatch } : {}) };
+    }
     if (job.kind === 'html') {
       // O mesmo exportHtml do Worker, na janela (a sonda do e2e com o Worker desligado): fontes, bitmaps decodificados e o gate da pergunta do Cancel.
       const [env, payload] = [await ensureFonts(job.doc), await exportFontPayload(job.doc)];
       await ensureBitmaps(job.doc);
-      const made = await exportHtml(job.doc, job.options, { fonts: env, payload, bitmap: htmlBitmapData, player: job.player, gate, progress: onProgress });
-      return { bytes: made.bytes, frames: made.report.movieFrames, complete: made.bytes !== null, html: made.report };
+      const made = await exportHtml(job.doc, job.options, { fonts: env, payload, bitmap: htmlBitmapData, player: job.player, gate, progress: onProgress, onHatch });
+      return { bytes: made.bytes, frames: made.report.movieFrames, complete: made.bytes !== null, html: made.report, ...(hatch ? { hatch } : {}) };
     }
     return encodeVideo(job.doc, videoMovieOf(job.doc, job.format, job.size, job.quality), { gate, progress: onProgress, ...(onFrame ? { onFrame } : {}) });
   };
@@ -174,15 +184,18 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
     marks.fonts = epochNow();
     // O SWF que o Worker já montou deste documento (com as mesmas fontes e Publish Settings) sai do memo; ao Test Movie, se faltam só as faces, o Worker monta só elas.
     let sent: ExportJob = job;
+    // O relatório da hachura do arquivo que o memo já tem (o Worker, com o arquivo pronto, não converte nada e não o devolve).
+    let known: HatchConversionReport | undefined;
     if (job.kind === 'swf') {
-      const known = swfMemo.plan(job, fonts);
-      if (known.kind === 'done') {
+      const plan = swfMemo.plan(job, fonts);
+      known = plan.kind === 'full' ? undefined : plan.hatch;
+      if (plan.kind === 'done') {
         const total = swfStepsTotal(job.doc, job.deviceFaces);
         onProgress(total, total);
         marks.done = epochNow();
-        return { bytes: known.bytes, frames: known.frames, complete: true, frameHashes: [], ...(known.deviceFaces ? { deviceFaces: known.deviceFaces } : {}) };
+        return { bytes: plan.bytes, frames: plan.frames, complete: true, frameHashes: [], ...(plan.deviceFaces ? { deviceFaces: plan.deviceFaces } : {}), ...(known ? { hatch: known } : {}) };
       }
-      if (known.kind === 'faces') sent = { ...job, built: known.bytes };
+      if (plan.kind === 'faces') sent = { ...job, built: plan.bytes };
     }
     const w = await takeWorker();
     marks.spawned = epochNow();
@@ -231,8 +244,9 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
           marks.done = epochNow();
           for (const [name, at] of Object.entries(m.marks ?? {})) marks[`w.${name}`] = at;
           close();
-          if (job.kind === 'swf' && m.complete && m.bytes) swfMemo.store(job, fonts, { bytes: m.bytes, frames: m.frames, ...(m.deviceFaces ? { deviceFaces: m.deviceFaces } : {}) });
-          resolve({ bytes: m.bytes, frames: m.frames, complete: m.complete, frameHashes: m.frameHashes ?? [], ...(m.deviceFaces ? { deviceFaces: m.deviceFaces } : {}), ...(m.html ? { html: m.html } : {}) });
+          const hatch = m.hatch ?? known;
+          if (job.kind === 'swf' && m.complete && m.bytes) swfMemo.store(job, fonts, { bytes: m.bytes, frames: m.frames, ...(m.deviceFaces ? { deviceFaces: m.deviceFaces } : {}), ...(hatch ? { hatch } : {}) });
+          resolve({ bytes: m.bytes, frames: m.frames, complete: m.complete, frameHashes: m.frameHashes ?? [], ...(m.deviceFaces ? { deviceFaces: m.deviceFaces } : {}), ...(m.html ? { html: m.html } : {}), ...(hatch ? { hatch } : {}) });
         } else if (m.type === 'unsupported') {
           close();
           resolve(null);
@@ -256,7 +270,7 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
     marks.begun = epochNow();
     const note = (path: 'worker' | 'main', done: Outcome, frameHashes: readonly string[]): ExportRunResult => {
       noteExportRun({ path, kind, origin, frames: done.frames, complete: done.complete, bytes: done.bytes?.length ?? 0, frameHashes, marks: { ...marks, done: marks.done ?? epochNow() } });
-      return { bytes: done.bytes, frames: done.frames, complete: done.complete, path, ...(done.deviceFaces ? { deviceFaces: done.deviceFaces } : {}), ...(done.html ? { html: done.html } : {}) };
+      return { bytes: done.bytes, frames: done.frames, complete: done.complete, path, ...(done.deviceFaces ? { deviceFaces: done.deviceFaces } : {}), ...(done.html ? { html: done.html } : {}), ...(done.hatch ? { hatch: done.hatch } : {}) };
     };
     // Um Yes dado antes da vez (a janela já fechou, ver `send`): nem as fontes (IPC) nem o Worker, que nasceria só para parar no 1º gate.
     if (state === 'stop') return note(pathOf(), stoppedBeforeStart(job), []);

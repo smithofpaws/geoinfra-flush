@@ -22,7 +22,7 @@ import { selectionBox, type FrameSelection } from './group';
 import { driverPath, replayGroupScenario, type BrushUiLayout } from './groupScenario';
 import { regionLocator } from './paint';
 import { lift, moveSelection, partsAt } from './selection';
-import { emptyShape, fillAt, fillLoops, lineShape, loopArea, mergeShapes, ovalShape, rectangleShape, shapeBounds, shapeFaces, summarizeShape, type Shape } from './shape';
+import { emptyShape, fillAt, fillLoops, lineShape, loopArea, mergeShapes, ovalShape, rectangleShape, sameFill, shapeBounds, shapeFaces, summarizeShape, type Edge, type Shape } from './shape';
 import { rewriteInSweep, type SweepRules } from './sweep';
 import { BRUSH_SHAPES, INITIAL_TOOL_OPTION_VALUES, type BrushMode } from './toolOptions';
 
@@ -636,6 +636,22 @@ describe('rewriteInSweep', () => {
     expect(ovalStrokes(cut).length).toBeGreaterThan(8);
     expect(regions(cut, GREEN.color)).toBe(1);
     expect(Math.abs(area(cut, GREEN.color) - area(kept, GREEN.color))).toBeLessThan(2);
+  });
+
+  it('o contorno com dois trechos na mesma reta pinta o lado de dentro, em qualquer ordem das arestas da passada', () => {
+    // O corte leva os cruzamentos à grade de twips e o `joinCollinear` junta dois pedaços do contorno que caem na mesma reta, e pode juntá-los virados (o lado de dentro passa a ser o esquerdo).
+    const under = rectangleShape({ left: 0, top: 0, right: 40, bottom: 40 }, BLUE, null);
+    const side = (a: Point, b: Point): Edge => ({ seg: lineSeg(a, b), left: null, right: GREEN, stroke: null });
+    const sweepWith = (leftSide: readonly Edge[]): Shape => ({ edges: [side([10, 10], [30, 10]), side([30, 10], [30, 30]), side([30, 30], [10, 30]), ...leftSide] });
+    const lowerFirst = [side([10, 30], [10, 20]), side([10, 20], [10, 10])];
+    for (const [name, sweep] of [['a de baixo primeiro', sweepWith(lowerFirst)], ['a de cima primeiro', sweepWith([...lowerFirst].reverse())]] as const) {
+      const painted = rewriteInSweep(under, sweep, { side: (_, current) => (sameFill(current, BLUE) ? GREEN : current), stroke: () => false })!;
+      expect(area(painted, GREEN.color), name).toBeCloseTo(400, 6);
+      expect(regions(painted, GREEN.color), name).toBe(1);
+      expect(area(painted, BLUE.color), name).toBeCloseTo(1200, 6);
+      const loop = fillLoops(painted).flatMap((f) => f.loops).filter((l) => l.length > 0);
+      for (const l of loop) expect(l.at(-1)!.b, name).toEqual(l[0]!.a);
+    }
   });
 
   it('só o Brush liga `restoreUntouched`: no Paint Inside o oval que a passada atravessa sem pintar fica com os 8 trechos', () => {

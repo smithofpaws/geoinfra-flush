@@ -3,8 +3,8 @@ import { buildTrueType } from './fontBuilder';
 import { substituteStyles, type FontMappingRow } from './fonts';
 import type { FontFaceInfo } from './sfnt';
 import {
-  FONT_FILE_FILTERS, USER_FONT_MAX_BYTES, applyLoadedFont, cancelLoadedRows, checkFontFile, faceForRow, fontFileProblemText, fontFileSizeProblem, fontsToStore, loadFontButton,
-  preferUserFaces, revertRowsOf, userFontPlan, withLoadedFaces, type FontFilePick,
+  FONT_FILE_FILTERS, USER_FONT_MAX_BYTES, applyLoadedFont, cancelLoadedRows, checkFontFile, faceForRow, fontFileProblemText, fontFileSizeProblem, fontLoadFailureText, fontStoreFailureText,
+  fontsToStore, loadFontButton, preferUserFaces, revertRowsOf, userFontPlan, withLoadedFaces, type FontFilePick, type FontLoadResult,
 } from './userFonts';
 
 const face = (family: string, style: string, postScript: string, file = `C:\\x\\${postScript}.ttf`, index = 0, over: Partial<FontFaceInfo> = {}): FontFaceInfo => ({
@@ -50,6 +50,25 @@ describe('janela de abrir e conferência do arquivo', () => {
   it('fontFileProblemText', () => {
     expect(fontFileProblemText('nota.txt', 'invalid')).toBe('"nota.txt" is not a valid font file.');
     expect(fontFileProblemText('Big.ttc', 'tooLarge')).toBe('"Big.ttc" is too large to load as a font (the limit is 64 MB).');
+  });
+});
+
+describe('fontLoadFailureText', () => {
+  const fail = (name: string, problem: Extract<FontLoadResult, { ok: false }>['problem'], message?: string): Extract<FontLoadResult, { ok: false }> => ({ ok: false, name, problem, ...(message === undefined ? {} : { message }) });
+  it('fontLoadFailureText: as mensagens do Load Font File e as do arquivo que falta, da pasta, da leitura e da gravação', () => {
+    expect(fontLoadFailureText('C:\f\nota.txt', fail('nota.txt', 'invalid'))).toBe('"nota.txt" is not a valid font file.');
+    expect(fontLoadFailureText('C:\f\Big.ttc', fail('Big.ttc', 'tooLarge'))).toBe('"Big.ttc" is too large to load as a font (the limit is 64 MB).');
+    expect(fontLoadFailureText('C:\f\nao.ttf', fail('nao.ttf', 'missing'))).toBe('File "C:\f\nao.ttf" does not exist.');
+    expect(fontLoadFailureText('C:\f\pasta', fail('pasta', 'folder'))).toBe('"C:\f\pasta" is a folder.');
+    expect(fontLoadFailureText('C:\f\a.ttf', fail('a.ttf', 'unreadable', 'EACCES: permission denied'))).toBe('Could not read "a.ttf". EACCES: permission denied');
+    expect(fontLoadFailureText('C:\f\a.ttf', fail('a.ttf', 'storeFailed', 'The font folder is not available.'))).toBe('Could not save the font file "a.ttf". The font folder is not available.');
+  });
+  it('fontStoreFailureText é o texto do aviso do OK da Font Mapping', () => {
+    expect(fontStoreFailureText('a.ttf', 'The font folder is not available.')).toBe('Could not save the font file "a.ttf". The font folder is not available.');
+  });
+  it('sem message, a leitura e a gravação dão a frase sem o resto', () => {
+    expect(fontLoadFailureText('C:\f\a.ttf', fail('a.ttf', 'unreadable'))).toBe('Could not read "a.ttf".');
+    expect(fontLoadFailureText('C:\f\a.ttf', fail('a.ttf', 'storeFailed'))).toBe('Could not save the font file "a.ttf".');
   });
 });
 

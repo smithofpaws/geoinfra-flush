@@ -25,6 +25,10 @@ export type OmittedKind =
   | 'cacheAsBitmap'
   | 'customEase'
   | 'shapeHint'
+  // A hachura (função do Flush) vira formas na gravação: o gravador conta o que converteu e o que ficou acima do teto de densidade.
+  | 'hatchFill'
+  | 'hatchTween'
+  | 'hatchDense'
   // O que só o XFL traz (os  leem instâncias, bitmaps, texto, filtros, tweens e a Library e tiram os seus daqui).
   | XflExtraKind;
 
@@ -171,6 +175,9 @@ const PHRASES: Readonly<Record<OmittedKind, (n: number) => string>> = {
   cacheAsBitmap: (n) => `Cache as bitmap on ${plural(n, 'item', 'items')}`,
   customEase: (n) => `custom ease on ${plural(n, 'tween', 'tweens')}`,
   shapeHint: (n) => plural(n, 'shape hint', 'shape hints'),
+  hatchFill: (n) => plural(n, 'hatch fill', 'hatch fills'),
+  hatchTween: (n) => `${plural(n, 'shape tween', 'shape tweens')} with a hatch fill, as one keyframe per frame`,
+  hatchDense: (n) => `${plural(n, 'hatch fill', 'hatch fills')} with too many tiles`,
 };
 
 /** O texto de cada tipo, para o aviso de gravar. */

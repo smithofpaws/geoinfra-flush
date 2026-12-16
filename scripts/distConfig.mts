@@ -3,7 +3,7 @@
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ICON_ICO, linuxIconSet } from '../src/core/appIcon.ts';
-import { APP_ID, APP_NAME, ICON_LICENSE_FILE, KEPT_LOCALES, copyrightNotice, executableName, packageAuthor, packageFileName, type PackageArch, type PackagePlatform } from '../src/core/packaging.ts';
+import { APP_ID, APP_NAME, CLI_COMMAND_FILE, ICON_LICENSE_FILE, KEPT_LOCALES, copyrightNotice, executableName, packageAuthor, packageFileName, type PackageArch, type PackagePlatform } from '../src/core/packaging.ts';
 
 /** O titular (author do package.json), lido uma vez ao carregar: o copyright do executável. */
 const HOLDER = packageAuthor(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -38,7 +38,8 @@ export function electronBuilderConfig(platform: PackagePlatform, arch: PackageAr
       { from: ICON_LICENSE_FILE, to: ICON_LICENSE_FILE },
     ],
     // Os dicionários de ortografia (com a licença de cada um) ficam em resources/dictionaries ao lado do app.asar, nos dois sistemas.
-    win: { target: 'zip', icon: ICON_ICO, artifactName, extraResources: [DICTIONARIES] },
+    // O comando flush.cmd (a linha de comando) fica em bin/, ao lado da pasta do executável: o .cmd espera o Flush.exe e devolve o código de saída.
+    win: { target: 'zip', icon: ICON_ICO, artifactName, extraResources: [DICTIONARIES], extraFiles: [{ from: 'resources/cli/flush.cmd', to: CLI_COMMAND_FILE }] },
     linux: {
       target: 'AppImage',
       icon: `${ICON_BUILD_DIR}/icons`,

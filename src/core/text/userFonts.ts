@@ -43,6 +43,36 @@ export function fontFileProblemText(name: string, problem: FontFileProblem): str
   return problem === 'tooLarge' ? `"${name}" is too large to load as a font (the limit is ${USER_FONT_MAX_BYTES / (1024 * 1024)} MB).` : `"${name}" is not a valid font file.`;
 }
 
+/** O que pode dar errado ao carregar uma fonte por um caminho dado (sem janela), além do que a janela de abrir já confere. */
+export type FontLoadProblem = FontFileProblem | 'missing' | 'folder' | 'unreadable' | 'storeFailed';
+
+/** O que o main devolve ao carregar uma fonte por caminho. `stored` = o arquivo em <userData>/fonts, `removed` = os que o mais recente substituiu, `faces[].file` = `stored`. `name` = o nome do arquivo dado. */
+export type FontLoadResult =
+  | { readonly ok: true; readonly name: string; readonly stored: string; readonly removed: readonly string[]; readonly faces: readonly FontFaceInfo[] }
+  | { readonly ok: false; readonly name: string; readonly problem: FontLoadProblem; readonly message?: string };
+
+/** O aviso de um arquivo de fonte que não foi guardado (o OK da Font Mapping e o carregamento por caminho dizem o mesmo). */
+export function fontStoreFailureText(name: string, message: string): string {
+  return `Could not save the font file "${name}".${message === '' ? '' : ` ${message}`}`;
+}
+
+/** A recusa em inglês: as da janela de abrir, e o arquivo que não existe, a pasta, a leitura e a gravação. */
+export function fontLoadFailureText(path: string, failure: Extract<FontLoadResult, { ok: false }>): string {
+  switch (failure.problem) {
+    case 'invalid':
+    case 'tooLarge':
+      return fontFileProblemText(failure.name, failure.problem);
+    case 'missing':
+      return `File "${path}" does not exist.`;
+    case 'folder':
+      return `"${path}" is a folder.`;
+    case 'unreadable':
+      return `Could not read "${failure.name}".${failure.message ? ` ${failure.message}` : ''}`;
+    case 'storeFailed':
+      return fontStoreFailureText(failure.name, failure.message ?? '');
+  }
+}
+
 /** A face que vale para a linha: a do PostScript igual (exact), senão a primeira. null sem faces. */
 export function faceForRow(missing: string, faces: readonly FontFaceInfo[]): { readonly face: FontFaceInfo; readonly exact: boolean } | null {
   const hit = faces.find((f) => f.postScript === missing && missing !== '');

@@ -26,11 +26,17 @@ import {
   screenTextBoxes,
   screenTimeline,
   screenTimelines,
+  SCREEN_CONTEXT_MENU,
+  SCREEN_MENU_ROUTES,
   SCREENS_DOCUMENT_DISABLED,
+  TEST_FROM_CURRENT_SLIDE_LABEL,
+  screenContextMenu,
   switchScreen,
+  type ScreenMenuItem,
   type ScreenOutlineKey,
 } from './screens';
 import { screensDocument, screenTimeline as screenTimelineOf } from './screensScenario';
+import { UNAVAILABLE } from './unavailable';
 
 const names = (rows: ReturnType<typeof screenOutlineRows>) => rows.map((r) => r.name);
 
@@ -166,6 +172,16 @@ describe('teclado do painel', () => {
     const closed = screenOutlineRows(doc, new Set(['screen-3']));
     expect(screenOutlineKey(closed, 'ArrowRight')).toEqual({ kind: 'expand', id: 'screen-3' });
   });
+  it('Delete e Backspace pedem apagar a atual, F2 pede renomear; na raiz o Delete não faz nada', () => {
+    const rows = screenOutlineRows(screensDocument(3), new Set());
+    for (const key of ['Delete', 'Backspace'] as const) expect(screenOutlineKey(rows, key)).toEqual({ kind: 'delete', id: 'screen-3' });
+    expect(screenOutlineKey(rows, 'F2')).toEqual({ kind: 'rename', id: 'screen-3' });
+    const root = screenOutlineRows(screensDocument(1), new Set());
+    expect(screenOutlineKey(root, 'Delete')).toEqual({ kind: 'none' });
+    expect(screenOutlineKey(root, 'Backspace')).toEqual({ kind: 'none' });
+    expect(screenOutlineKey(root, 'F2')).toEqual({ kind: 'rename', id: 'screen-1' });
+    expect(screenOutlineKey([], 'Delete')).toEqual({ kind: 'none' });
+  });
   it('Left na raiz recolhida e Right numa folha não fazem nada', () => {
     const doc = screensDocument(1);
     expect(screenOutlineKey(screenOutlineRows(doc, new Set(['screen-1'])), 'ArrowLeft')).toEqual({ kind: 'none' });
@@ -265,18 +281,74 @@ describe('propriedades e menus', () => {
     expect(screenById(doc, 'screen-2')?.name).toBe('slide1');
   });
   it('screensMenuState: Screens marcado no documento de telas, cinza no comum', () => {
-    expect(screensMenuState(screensDocument(1), false).checked).toEqual(['Screens']);
-    expect(screensMenuState(screensDocument(1), true).checked).toEqual([]);
-    expect(screensMenuState(createDocument('x'), false).disabled).toContain('Screens');
-    expect(screensMenuState(createDocument('x'), false).hidden).toContain('Insert Screen');
+    expect(screensMenuState(screensDocument(1), false, false).checked).toEqual(['Screens']);
+    expect(screensMenuState(screensDocument(1), true, false).checked).toEqual([]);
+    expect(screensMenuState(createDocument('x'), false, false).disabled).toContain('Screens');
+    expect(screensMenuState(createDocument('x'), false, false).hidden).toContain('Insert Screen');
   });
-  it('screensMenuState desliga Test Movie, Test Scene, Publish, Publish Preview, Export Image, Export Movie, Export HTML Canvas e Print', () => {
-    const state = screensMenuState(screensDocument(1), false);
-    for (const label of ['Test Movie', 'Test Scene', 'Publish', 'Publish Preview', 'Export Image...', 'Export Movie...', 'Export HTML Canvas...', 'Print...']) {
+  it('screensMenuState desliga Publish, Publish Preview, Export Image, Export Movie, Print e Play All Scenes; o Test Movie vale na apresentação', () => {
+    const state = screensMenuState(screensDocument(1), false, true);
+    for (const label of ['Publish', 'Publish Preview', 'Export Image...', 'Export Movie...', 'Print...', 'Play All Scenes']) {
       expect(state.disabled).toContain(label);
     }
     expect(state.disabled).toEqual(SCREENS_DOCUMENT_DISABLED);
-    expect(state.hidden).toEqual(['Insert Scene']);
+    expect(state.disabled).not.toContain('Test Movie');
+    expect(state.disabled).not.toContain('Test Scene');
+  });
+  it('na apresentação o Test Movie vale; no formulário Test Movie e Test Scene ficam cinza', () => {
+    const doc = screensDocument(1);
+    expect(screensMenuState(doc, false, false).disabled).not.toContain('Test Movie');
+    const form = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((s, i) => (i === 0 ? { ...s, screenType: 'Form' as const } : s)) } };
+    for (const flush of [false, true]) {
+      const state = screensMenuState(form, false, flush);
+      expect(state.disabled).toEqual(expect.arrayContaining(['Test Movie', 'Test Scene', 'Play All Scenes', TEST_FROM_CURRENT_SLIDE_LABEL]));
+      expect(state.hidden).toEqual(['Insert Scene', 'Test Scene', 'Play All Scenes', TEST_FROM_CURRENT_SLIDE_LABEL]);
+    }
+  });
+  it('na apresentação Test Scene e Play All Scenes somem do Control e o atalho do Test Scene continua valendo', () => {
+    const state = screensMenuState(screensDocument(1), false, true);
+    expect(state.hidden).toEqual(['Insert Scene', 'Test Scene', 'Play All Scenes']);
+    // Escondido, mas não cinza: o Ctrl+Alt+Enter testa a tela atual sozinha. O Play All Scenes, escondido, fica cinza também (uma tecla dada a ele não age).
+    expect(state.disabled).not.toContain('Test Scene');
+    expect(state.disabled).toContain('Play All Scenes');
+  });
+  it('Test Movie from Current Slide só aparece numa apresentação com as opções do Flush', () => {
+    expect(TEST_FROM_CURRENT_SLIDE_LABEL).toBe('Test Movie from Current Slide');
+    const doc = screensDocument(1);
+    const on = screensMenuState(doc, false, true);
+    expect(on.disabled).not.toContain(TEST_FROM_CURRENT_SLIDE_LABEL);
+    expect(on.hidden).not.toContain(TEST_FROM_CURRENT_SLIDE_LABEL);
+    const off = screensMenuState(doc, false, false);
+    expect(off.disabled).toEqual([...SCREENS_DOCUMENT_DISABLED, TEST_FROM_CURRENT_SLIDE_LABEL]);
+    expect(off.hidden).toEqual(['Insert Scene', 'Test Scene', 'Play All Scenes', TEST_FROM_CURRENT_SLIDE_LABEL]);
+    // Sem telas o item some e fica cinza, com ou sem as opções.
+    for (const flush of [false, true]) {
+      const plain = screensMenuState(createDocument('x'), false, flush);
+      expect(plain.disabled).toEqual(['Screens', TEST_FROM_CURRENT_SLIDE_LABEL]);
+      expect(plain.hidden).toEqual(['Insert Screen', 'Insert Nested Screen', TEST_FROM_CURRENT_SLIDE_LABEL]);
+    }
+  });
+  it('Export HTML Canvas fica ligado na apresentação e cinza no formulário', () => {
+    const doc = screensDocument(1);
+    expect(SCREENS_DOCUMENT_DISABLED).not.toContain('Export HTML Canvas...');
+    expect(screensMenuState(doc, false, false).disabled).not.toContain('Export HTML Canvas...');
+    const form = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((s, i) => (i === 0 ? { ...s, screenType: 'Form' as const } : s)) } };
+    expect(screensMenuState(form, false, false).disabled).toContain('Export HTML Canvas...');
+    // O documento comum não passa por aqui: o item vale como sempre.
+    expect(screensMenuState(createDocument('x'), false, false).disabled).not.toContain('Export HTML Canvas...');
+  });
+  it('o Insert Screen e o Insert Nested Screen valem na apresentação; o formulário os desliga (a tela nova seria Form)', () => {
+    expect(SCREENS_DOCUMENT_DISABLED).not.toContain('Insert Screen');
+    expect(SCREENS_DOCUMENT_DISABLED).not.toContain('Insert Nested Screen');
+    expect(screensMenuState(screensDocument(1), false, false).disabled).not.toContain('Insert Screen');
+    const doc = screensDocument(1);
+    const form = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((s, i) => (i === 0 ? { ...s, screenType: 'Form' as const } : s)) } };
+    const off = screensMenuState(form, false, false).disabled;
+    expect(off).toContain('Insert Screen');
+    expect(off).toContain('Insert Nested Screen');
+    for (const label of SCREENS_DOCUMENT_DISABLED) expect(off).toContain(label);
+    // Sem telas os dois somem do menu.
+    expect(screensMenuState(createDocument('x'), false, false).hidden).toEqual(['Insert Screen', 'Insert Nested Screen', TEST_FROM_CURRENT_SLIDE_LABEL]);
   });
   it('a sessão começa com o painel de 95 px, aberto e sem memória', () => {
     const s = initialScreenSession();
@@ -344,5 +416,43 @@ describe('planScreenHistoryStep', () => {
   });
   it('sem passo: none', () => {
     expect(planScreenHistoryStep('undo', undefined, { doc: a, levels: [], scope: null }, undefined)).toEqual({ kind: 'none' });
+  });
+});
+
+describe('o menu de contexto', () => {
+  const none = new Set<ScreenMenuItem>();
+  it('o menu de contexto: Insert Screen, Insert Nested Screen e Delete Screen têm rota; Form desligado; Cut e Delete Screen cinza na raiz; Hide Screen marcado na Slide; Form some com a opção de esconder', () => {
+    expect(SCREEN_MENU_ROUTES).toEqual({ 'Insert Screen': 'insert', 'Insert Nested Screen': 'insertNested', 'Delete Screen': 'delete' });
+    const doc = screensDocument(1);
+    const row = screenContextMenu(doc, 'screen-2', none);
+    expect(row.items).toEqual(SCREEN_CONTEXT_MENU);
+    expect(row.items.filter((e) => e !== 'separator' && typeof e !== 'object')).toEqual(['Insert Screen', 'Insert Nested Screen', 'Cut', 'Copy', 'Paste', 'Paste Nested Screen', 'Delete Screen', 'Hide Screen']);
+    expect([...row.enabled].sort()).toEqual(['Copy', 'Cut', 'Delete Screen', 'Hide Screen', 'Insert Nested Screen', 'Insert Screen', 'Paste', 'Paste Nested Screen', 'Saved Templates...', 'Slide']);
+    expect(row.enabled.has('Form')).toBe(false);
+    expect([...row.checked]).toEqual(['Hide Screen']);
+    // A raiz: Cut e Delete Screen cinza.
+    const root = screenContextMenu(doc, 'screen-1', none);
+    expect(root.enabled.has('Cut')).toBe(false);
+    expect(root.enabled.has('Delete Screen')).toBe(false);
+    expect(root.enabled.has('Copy')).toBe(true);
+    expect(root.items).toEqual(SCREEN_CONTEXT_MENU);
+    // Uma tela sem tipo não tem Hide Screen marcado.
+    const plain: Doc = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map(({ screenType, ...s }) => (s.id === 'screen-2' ? s : { ...s, screenType })) } };
+    expect(screenContextMenu(plain, 'screen-2', none).checked.size).toBe(0);
+    // O formulário: os dois Insert ficam cinza.
+    const form = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((s, i) => (i === 0 ? { ...s, screenType: 'Form' as const } : s)) } };
+    const inForm = screenContextMenu(form, 'screen-2', none);
+    expect(inForm.enabled.has('Insert Screen')).toBe(false);
+    expect(inForm.enabled.has('Insert Nested Screen')).toBe(false);
+    expect(inForm.enabled.has('Delete Screen')).toBe(true);
+    // Com a opção de esconder o que não existe no Flush, o Form some e o resto fica.
+    const hidden = screenContextMenu(doc, 'screen-2', UNAVAILABLE.screenMenuItems);
+    const submenu = hidden.items.find((e) => typeof e === 'object');
+    expect(submenu).toEqual({ submenu: 'Insert Screen Type', items: ['Slide', 'separator', 'Saved Templates...'] });
+    // Esconder todos os itens do submenu tira o submenu e o separador que ficou sobrando.
+    const bare = screenContextMenu(doc, 'screen-2', new Set<ScreenMenuItem>(['Form', 'Slide', 'Saved Templates...']));
+    expect(bare.items.some((e) => typeof e === 'object')).toBe(false);
+    expect(bare.items.slice(0, 3)).toEqual(['Insert Screen', 'Insert Nested Screen', 'separator']);
+    expect(screenContextMenu(doc, 'nope', none).checked.size).toBe(0);
   });
 });

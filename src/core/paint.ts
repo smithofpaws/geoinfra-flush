@@ -2,6 +2,7 @@
 // às bordas de um preenchimento ou a um traço inteiro.
 
 import type { Matrix } from './affine';
+import { canonicalColor } from './color';
 import { gapClosures, gapWidth, insertClosures } from './gaps';
 import type { Point, Segment } from './geometry';
 import { withMatrix } from './gradient';
@@ -231,7 +232,27 @@ export function inkBottle(shape: Shape, p: Point, stroke: Stroke, tolerance: num
   return { edges: shape.edges.map((e, i) => (edges.has(i) ? { ...e, stroke: inked } : e)) };
 }
 
-export type PickedStyle = { kind: 'stroke'; stroke: Stroke } | { kind: 'fill'; fill: Fill };
+export type PickedStyle =
+  | { kind: 'stroke'; stroke: Stroke }
+  | { kind: 'fill'; fill: Fill }
+  /** Pixel de um bitmap não separado: a cor guardada, "#rrggbb" ou "#rrggbbaa" canônica (pixelPickColor). */
+  | { kind: 'pixel'; color: string };
+
+/** A cor de um pixel de alfa 0: o original não guarda o RGB dele, e o Eyedropper entrega este. */
+const TRANSPARENT_PIXEL_COLOR = '#01010100'; // doc-color: a cor que o original entrega de um pixel transparente
+
+/**
+ * A cor que o Eyedropper pega de um pixel guardado `[r, g, b, a]` (o de PixelSource: no lossless com alfa, R, G, B já pré-multiplicados): R, G, B como
+ * estão e o alfa guardado; item sem alfa (`hasAlpha` falso: lossless sem alfa, JPEG) é opaco; alfa 0 dá "#01010100". Canônica como Fill.color
+ * (minúscula, sem "ff" no fim).
+ */
+export function pixelPickColor(px: readonly [number, number, number, number], hasAlpha: boolean): string {
+  const [r, g, b, a] = px;
+  if (hasAlpha && a === 0) return TRANSPARENT_PIXEL_COLOR;
+  const hex = (v: number) => v.toString(16).padStart(2, '0');
+  const alpha = hasAlpha ? a : 255;
+  return canonicalColor(`#${hex(r)}${hex(g)}${hex(b)}${hex(alpha)}`)!;
+}
 
 /**
  * Eyedropper: o traço (dentro da tolerância) ou o preenchimento sob o ponto. Como no original, quem usa

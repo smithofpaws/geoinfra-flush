@@ -21,6 +21,47 @@ export const NEW_FEATURES_TITLE = 'New Features';
 /** Da mais nova para a mais velha; a do package.json é obrigatória (teste): subir a versão sem escrever a entrada quebra o npm test. */
 export const RELEASE_NOTES: readonly ReleaseNotes[] = [
   {
+    version: '0.15.0',
+    notes: [
+      {
+        text: 'Hatch fills, with "Enable Flush specific options": Convert to Symbol has a Hatch type, and the Color panel a Hatch fill type with eight ready-made patterns (Diagonal, Diagonal Reverse, Crosshatch, Horizontal, Vertical, Grid, Dots, Brick) and the Hatch symbols of the Library. The Gradient Transform tool moves, scales and rotates them.',
+      },
+      {
+        text: 'Hatch fills become shapes when saving FLA files and exporting SWF, SVG, PDF, DXF and HTML Canvas, cut to each region without seams. A hatch too complex to convert stays empty, with a line in the Output panel, instead of slowing Flush down.',
+      },
+      {
+        text: 'New Document and the Start Page create a Flush Slide Presentation, and the Screen Outline inserts, nests, deletes, renames and drags screens, with a context menu and Undo.',
+      },
+      {
+        text: 'Export HTML Canvas of a presentation writes a page to present it: Right, Left and Space change slides and, with the Flush options, also a click, Home, End, full screen and the slide number.',
+      },
+      {
+        text: 'Test Movie of a presentation opens it on the first slide, with F or Ctrl+F for full screen; Ctrl+Alt+Enter tests the current screen alone.',
+      },
+      {
+        text: 'Command line: flush drawing.nfl --set name=value --export drawing.png exports a drawing without opening a window, replacing {{name}} markers and Dynamic or Input text fields by instance name (also --params and --frame; bin\\flush.cmd in the Windows zip).',
+      },
+      {
+        text: 'MCP: load_font and list_fonts use a font file (.ttf, .otf, .ttc, .otc) without installing it.',
+      },
+      {
+        text: 'Modify > Break Apart (Ctrl+B) on a bitmap turns it into a shape filled with the bitmap, and SWF files keep the bitmap fill.',
+      },
+      {
+        text: 'The Eyedropper on a bitmap fill picks the bitmap: the Paint Bucket then paints with it, with Lock Fill following the source.',
+      },
+      {
+        text: 'Dragging a bitmap from the Library, by its row or its preview, places an instance centered on the mouse, on top and selected; several items are placed together.',
+      },
+      {
+        text: 'Images exported from screen documents are sampled like the stage, also through filters and cached Movie Clips.',
+      },
+      {
+        text: 'Bitmap Properties and Sound Properties open at full size, with the buttons in a column on the right and nothing cut off.',
+      },
+    ],
+  },
+  {
     version: '0.14.0',
     notes: [
       {
@@ -184,6 +225,16 @@ export const FLUSH_ONLY_FEATURES: readonly FlushOnlyFeature[] = [
     text: 'The Open and Export dialogs start in the last used folder or in a fixed one. Preferences > Flush.',
   },
   { id: 'linux', title: 'Windows and Linux', text: 'Portable packages for Windows and Linux, x64 and arm64.' },
+  {
+    id: 'hatch',
+    title: 'Hatch fills',
+    text: 'Hatch symbols and eight ready-made hatch patterns as fills, converted to shapes on export. Preferences > Enable Flush specific options.',
+  },
+  {
+    id: 'command-line',
+    title: 'Command line export',
+    text: 'flush drawing.nfl --set name=value --export drawing.png exports without a window, replacing text by parameter.',
+  },
 ];
 
 /** As novidades da versão, ou null se ninguém as escreveu. */

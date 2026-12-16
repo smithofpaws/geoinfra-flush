@@ -28,6 +28,7 @@ import {
 import type { Doc } from '../core/document';
 import { exportAreaSizes, exportPlan, exportTooLarge, type ExportRequest, type ExportSource } from '../core/exportImage';
 import { IMAGE_PROGRESS_TITLE, imageStepsTotal } from '../core/exportImageFile';
+import { hatchOutputLines } from '../core/hatchConvert';
 import { HTML_PROGRESS_TITLE, htmlOutputLines, htmlStepsTotal } from '../core/htmlCanvas/exportHtml';
 import { fileNameOf, type DocumentFile } from '../core/session';
 import { folderStartDirs, type FolderPref } from '../core/extraOptions';
@@ -66,6 +67,8 @@ export interface ExportActionsDeps {
   tell(text: string): Promise<void>;
   /** Soma linhas ao Output (e o traz para a frente). */
   output?(lines: readonly string[]): void;
+  /** "Enable Flush specific options" efetivo (o App: preferencesRef.extras.enabled): numa apresentação a página leva o número do slide. */
+  slideNumber?(): boolean;
 }
 
 export interface ExportActions {
@@ -151,6 +154,8 @@ export function useExportActions(deps: ExportActionsDeps): ExportActions {
         if (!out?.bytes) return;
         const written = await api.writeBinaryFile(target, out.bytes);
         if (!written.ok) throw new Error(written.message);
+        // A hachura que passou do teto de densidade ficou vazia no arquivo: o Output diz (SVG e DXF).
+        if (out.hatch) latest.current.output?.(hatchOutputLines(fileNameOf(target), out.hatch));
       });
     } catch (err) {
       await tell(`Could not export "${fileNameOf(target || file.name)}". ${(err as Error).message}`);
@@ -202,14 +207,14 @@ export function useExportActions(deps: ExportActionsDeps): ExportActions {
       if (!answer) return;
       store(rememberHtml(prefs, { fitToWindow: answer.fitToWindow }));
       const player = await loadPlayerSource();
-      const options = { title: answer.title, fitToWindow: answer.fitToWindow };
+      const options = { title: answer.title, fitToWindow: answer.fitToWindow, slideNumber: latest.current.slideNumber?.() ?? false };
       // O Yes do Cancel não grava nada (a página pela metade não serve): o Worker devolve sem bytes e o arquivo não é escrito.
       await withExportProgress(setProgress, HTML_PROGRESS_TITLE, htmlStepsTotal(doc), async (r) => {
         const out = await r.run({ kind: 'html', doc, options, player });
         if (!out?.bytes || !out.html) return;
         const written = await api.writeBinaryFile(target, out.bytes);
         if (!written.ok) throw new Error(written.message);
-        latest.current.output?.(htmlOutputLines(fileNameOf(target), out.html));
+        latest.current.output?.([...htmlOutputLines(fileNameOf(target), out.html), ...(out.hatch ? hatchOutputLines(fileNameOf(target), out.hatch) : [])]);
       });
     } catch (err) {
       await tell(`Could not export "${fileNameOf(target || file.name)}". ${(err as Error).message}`);

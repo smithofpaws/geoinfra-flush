@@ -25,7 +25,7 @@ describe('catálogo de edição', () => {
       expect(def(name).annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
     for (const name of ['set_fill', 'set_stroke', 'delete_selection', 'break_apart']) expect(def(name).annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
     expect(MCP_TOOLS.slice(0, 44)).toEqual([...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS]);
-    expect(new Set(MCP_TOOLS.map((t) => t.name)).size).toBe(51);
+    expect(new Set(MCP_TOOLS.map((t) => t.name)).size).toBe(53);
     expect(isEditTool('draw_path')).toBe(true);
     expect(isEditTool('get_selection')).toBe(false);
     expect(MCP_INSTRUCTIONS).toContain('one Undo step');

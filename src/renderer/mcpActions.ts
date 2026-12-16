@@ -16,6 +16,8 @@ import { timelineResult, type McpTimelineEdit } from '../core/mcp/timeline';
 import { MCP_TIMELINE_TOOLS, isTimelineTool } from '../core/mcp/timelineTools';
 import { MCP_FILE_TOOLS, isFileTool, mcpCallDeadline, mcpDeadlineText } from '../core/mcp/fileTools';
 import { fileDoneResult, runFileTool, type McpFileDone, type McpFileEnv } from '../core/mcp/files';
+import { MCP_FONT_TOOLS, isFontTool } from '../core/mcp/fontTools';
+import { fontToolResult, runFontTool, type McpFontEnv } from '../core/mcp/fonts';
 import { FACTORY_EXPORT_PREFS, parseExportPrefs } from '../core/exportDialog';
 import type { DocumentPropertiesChange } from '../core/documentProperties';
 import { mcpExportHtml, mcpExportImage, mcpExportMovie } from './mcpFiles';
@@ -25,12 +27,12 @@ import type { McpToolResult } from '../core/mcp/protocol';
 import { outcomeResult, runReadTool } from '../core/mcp/read';
 import { mcpListenConfig, type McpServerStatus } from '../core/mcp/settings';
 import { MCP_READ_TOOLS, checkToolArguments } from '../core/mcp/tools';
-import type { McpOutcome, McpOpenDocument, McpWorld } from '../core/mcp/world';
+import { savedDoc, type McpOutcome, type McpOpenDocument, type McpWorld } from '../core/mcp/world';
 import type { TextToolAttributes } from '../core/text/textTool';
 import { exportPngOfPlan } from './exportImage';
 import { readSvg, readSvgBytes } from '../core/svg/svgImport';
 import { svgTextFaces } from '../core/svg/svgTextPlacement';
-import { ensureFontFaces, ensureRunFont, fontEnvironment, loadedFontCatalog } from './fontCache';
+import { ensureFontFaces, ensureFonts, ensureRunFont, fontEnvironment, loadedFontCatalog, refreshFontCatalog } from './fontCache';
 import { APP_NAME } from '../core/packaging';
 
 /** O que o renderer lê antes da chamada de edição (arquivos e leituras de SVG e DXF), para o env da ferramenta. */
@@ -53,7 +55,7 @@ export interface McpActionsDeps {
   isPlaying(): boolean;
   /** Os arquivos: o estado do programa de agora (janela, arraste, texto, ação de arquivo), New, Open e Save sem janela (fileActions.mcp). */
   files: {
-    env(): Pick<McpFileEnv, 'busy' | 'fileBusy' | 'platform' | 'exporting'>;
+    env(): Pick<McpFileEnv, 'busy' | 'fileBusy' | 'platform' | 'exporting' | 'slideNumber'>;
     newDocument(change: DocumentPropertiesChange): number;
     open(path: string, alreadyOpen: number | null): Promise<McpOutcome<McpFileDone>>;
     save(id: number, path: string, overwrite: boolean): Promise<McpOutcome<McpFileDone>>;
@@ -127,6 +129,7 @@ async function callTool(deps: { readonly current: McpActionsDeps }, name: string
   if (isEditTool(name)) return callEditTool(deps, name, args);
   if (isTimelineTool(name)) return callTimelineTool(deps, name, args);
   if (isFileTool(name)) return callFileTool(deps, name, args);
+  if (isFontTool(name)) return callFontTool(deps, name, args);
   const world = deps.current.world();
   if (name === 'capture_stage') {
     const def = MCP_READ_TOOLS.find((t) => t.name === name)!;
@@ -287,9 +290,12 @@ async function callFileTool(deps: { readonly current: McpActionsDeps }, name: st
       break;
     case 'image':
       done = await mcpExportImage(plan);
+      // A hachura que passou do teto de densidade ficou vazia no arquivo: a linha vai ao Output da interface.
+      if (done.ok && done.value.output) deps.current.files.output(done.value.output);
       break;
     case 'movie':
       done = await mcpExportMovie(plan);
+      if (done.ok && done.value.output) deps.current.files.output(done.value.output);
       break;
     case 'html':
       done = await mcpExportHtml(plan);
@@ -298,6 +304,35 @@ async function callFileTool(deps: { readonly current: McpActionsDeps }, name: st
       break;
   }
   return fileDoneResult(plan, done, deps.current.world());
+}
+
+/**
+ * Uma ferramenta de fonte. O catálogo do programa e as faces carregadas são lidos antes (a regra do core os recebe prontos); o load_font é executado no main, que confere e guarda o
+ * arquivo. Com ok, o catálogo é lido de novo (o palco, o Properties e o Text > Font redesenham) e as faces que o documento da frente pede e que faltavam são lidas: o texto que caía na
+ * substituta passa a desenhar com a fonte carregada. Nenhuma regra mora aqui e nada disto é passo de Desfazer.
+ */
+async function callFontTool(deps: { readonly current: McpActionsDeps }, name: string, args: Readonly<Record<string, unknown>>): Promise<McpToolResult> {
+  const def = MCP_FONT_TOOLS.find((t) => t.name === name)!;
+  const bad = checkToolArguments(def, args);
+  if (bad !== null) return errorResult(bad);
+  const catalog = await loadedFontCatalog();
+  const loaded = await window.host.listLoadedFonts();
+  // O estado do programa só depois das esperas: uma janela aberta nesse meio tempo conta.
+  const state = deps.current.files.env();
+  const env: McpFontEnv = { busy: state.busy, fileBusy: state.fileBusy, platform: state.platform, catalog, loaded };
+  const outcome = runFontTool(env, name, args);
+  if (outcome === null) return errorResult(`Unknown tool: ${name}`);
+  if (!outcome.ok) return errorResult(outcome.message);
+  const plan = outcome.value;
+  if (plan.kind === 'list') return fontToolResult(plan);
+  const done = await window.host.loadFontFile(plan.path);
+  if (done.ok) {
+    await refreshFontCatalog([done.stored, ...done.removed]);
+    const world = deps.current.world();
+    const front = world.documents.find((d) => d.id === world.front);
+    if (front) await ensureFonts(savedDoc(front.editor));
+  }
+  return fontToolResult(plan, done);
 }
 
 /**

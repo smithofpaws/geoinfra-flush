@@ -3,6 +3,7 @@
 // de arquivo. A regra (opções, avisos, erros) é do core (src/core/mcp/files.ts); nada daqui muda o documento, o Desfazer nem o History.
 import { folderOf, parseExportPrefs, rememberMovieTarget, rememberTarget, serializeExportPrefs, type ExportPrefs } from '../core/exportDialog';
 import type { ExportJob } from '../core/exportJob';
+import { hatchOutputLines, type HatchConversionReport } from '../core/hatchConvert';
 import { htmlOutputLines } from '../core/htmlCanvas/exportHtml';
 import { writeFailureText, type McpFileDone, type McpFilePlan } from '../core/mcp/files';
 import { failOutcome, okOutcome, type McpOutcome } from '../core/mcp/world';
@@ -27,12 +28,19 @@ const failed = (path: string, err: unknown): McpOutcome<McpFileDone> =>
 /** O pedido no Worker, na fila das exportações, de origem 'mcp' (a sonda do e2e a distingue da interface); sem janela de progresso, sem Cancel. */
 const runForMcp = (job: ExportJob) => runExportJob(job, () => undefined, { origin: 'mcp' }).result;
 
+/** A hachura que passou do teto de densidade ficou vazia no arquivo: o resultado da gravação leva a linha do Output (sem hachura densa, o resultado é o mesmo de antes). */
+function withHatchLines(written: McpOutcome<McpFileDone>, path: string, hatch: HatchConversionReport | undefined): McpOutcome<McpFileDone> {
+  const lines = hatch ? hatchOutputLines(fileNameOf(path), hatch) : [];
+  return written.ok && lines.length > 0 ? okOutcome({ ...written.value, output: lines }) : written;
+}
+
 /** runExportJob(image) → writeFileChecked → ok: rememberTarget(prefs, format, pasta). Bytes null só vem de um Yes, que o MCP não tem: seria erro. */
 export async function mcpExportImage(plan: Extract<McpFilePlan, { kind: 'image' }>): Promise<McpOutcome<McpFileDone>> {
   try {
     const made = await runForMcp({ kind: 'image', doc: plan.doc, source: plan.source, request: plan.request });
     if (!made.bytes) throw new Error('A exportação da imagem não devolveu bytes');
-    return await writeAndRemember(plan.path, made.bytes, plan.overwrite, (prefs, dir) => rememberTarget(prefs, plan.request.format, dir));
+    const written = await writeAndRemember(plan.path, made.bytes, plan.overwrite, (prefs, dir) => rememberTarget(prefs, plan.request.format, dir));
+    return withHatchLines(written, plan.path, made.hatch);
   } catch (err) {
     return failed(plan.path, err);
   }
@@ -57,7 +65,8 @@ export async function mcpExportMovie(plan: Extract<McpFilePlan, { kind: 'movie' 
       if (job.kind === 'video') return failOutcome(`Could not export "${fileNameOf(plan.path)}". The movie has no frames.`);
       throw new Error('A exportação não devolveu bytes');
     }
-    return await writeAndRemember(plan.path, made.bytes, plan.overwrite, (prefs, dir) => rememberMovieTarget(prefs, request.format, dir));
+    const written = await writeAndRemember(plan.path, made.bytes, plan.overwrite, (prefs, dir) => rememberMovieTarget(prefs, request.format, dir));
+    return withHatchLines(written, plan.path, made.hatch);
   } catch (err) {
     return failed(plan.path, err);
   }
@@ -72,7 +81,7 @@ export async function mcpExportHtml(plan: Extract<McpFilePlan, { kind: 'html' }>
     const made = await runForMcp({ kind: 'html', doc: plan.doc, options: plan.options, player: await loadPlayerSource() });
     if (!made.bytes || !made.html) throw new Error('A exportação da página não devolveu bytes');
     const written = await writeAndRemember(plan.path, made.bytes, plan.overwrite, (prefs, dir) => ({ ...prefs, dir }));
-    return written.ok ? okOutcome({ ...written.value, output: htmlOutputLines(fileNameOf(plan.path), made.html), storedFrames: made.html.storedFrames }) : written;
+    return written.ok ? okOutcome({ ...written.value, output: [...htmlOutputLines(fileNameOf(plan.path), made.html), ...(made.hatch ? hatchOutputLines(fileNameOf(plan.path), made.hatch) : [])], storedFrames: made.html.storedFrames }) : written;
   } catch (err) {
     return failed(plan.path, err);
   }

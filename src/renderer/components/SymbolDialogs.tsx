@@ -1,8 +1,7 @@
 import { MediaDialogs, SwapBitmapDialog, type MediaDialogState, type SwapBitmapDialogState } from './MediaDialogs';
 import { FontSymbolDialogView, type FontSymbolDialogState } from './FontSymbolDialog';
 import { useEffect, useRef, useState } from 'react';
-import type { SymbolType } from '../../core/document';
-import { REGISTRATION_GRID, SYMBOL_TYPES, SYMBOL_TYPE_LABELS, type ConvertOptions, type RegistrationPoint } from '../../core/symbol';
+import { REGISTRATION_GRID, SYMBOL_KIND_LABELS, type ConvertOptions, type RegistrationPoint, type SymbolKind } from '../../core/symbol';
 import type { Doc } from '../../core/document';
 import { SYMBOL_ICONS, SymbolPreview } from './LibraryPanel';
 
@@ -10,7 +9,9 @@ import { SYMBOL_ICONS, SymbolPreview } from './LibraryPanel';
 export interface ConvertDialogState {
   kind: 'convert';
   name: string;
-  type: SymbolType;
+  type: SymbolKind;
+  /** A lista Type da janela (symbolKindList): o Hatch só com as opções do Flush ligadas. */
+  kinds: readonly SymbolKind[];
   registration: RegistrationPoint;
   ok: (options: ConvertOptions) => void;
   cancel: () => void;
@@ -20,8 +21,9 @@ export interface ConvertDialogState {
 export interface SymbolFormDialogState {
   kind: 'duplicate' | 'properties' | 'newSymbol';
   name: string;
-  type: SymbolType;
-  ok: (o: { name: string; type: SymbolType }) => void;
+  type: SymbolKind;
+  kinds: readonly SymbolKind[];
+  ok: (o: { name: string; type: SymbolKind }) => void;
   cancel: () => void;
 }
 
@@ -59,7 +61,7 @@ export interface SymbolNameDialogState {
 export interface SwapDialogState {
   kind: 'swap';
   doc: Doc;
-  items: readonly { id: string; name: string; type: SymbolType; current: boolean }[];
+  items: readonly { id: string; name: string; kind: SymbolKind; current: boolean }[];
   ok: (id: string) => void;
   cancel: () => void;
   highlight?: string;
@@ -213,15 +215,15 @@ function useDialogKeys(frozen: boolean, ok: () => void, cancel: () => void) {
   }, []);
 }
 
-/** O Type da janela: a lista na ordem do original. */
-function TypeSelect({ value, onChange }: { value: SymbolType; onChange: (t: SymbolType) => void }) {
+/** O Type da janela: a lista na ordem do original e o Hatch no fim (quando `kinds` o traz). */
+function TypeSelect({ kinds, value, onChange }: { kinds: readonly SymbolKind[]; value: SymbolKind; onChange: (t: SymbolKind) => void }) {
   return (
     <label className="symbol-field">
       <span>Type:</span>
-      <select value={value} aria-label="Symbol type" onChange={(e) => onChange(e.target.value as SymbolType)}>
-        {SYMBOL_TYPES.map((t) => (
+      <select value={value} aria-label="Symbol type" onChange={(e) => onChange(e.target.value as SymbolKind)}>
+        {kinds.map((t) => (
           <option key={t} value={t}>
-            {SYMBOL_TYPE_LABELS[t]}
+            {SYMBOL_KIND_LABELS[t]}
           </option>
         ))}
       </select>
@@ -249,7 +251,7 @@ function ConvertDialog({ dialog, frozen }: { dialog: ConvertDialogState; frozen:
           <span>Name:</span>
           <input ref={nameRef} type="text" value={name} aria-label="Symbol name" onChange={(e) => setName(e.target.value)} />
         </label>
-        <TypeSelect value={type} onChange={setType} />
+        <TypeSelect kinds={dialog.kinds} value={type} onChange={setType} />
         <div className="symbol-field">
           <span>Registration:</span>
           <div className="symbol-grid" role="group" aria-label="Registration">
@@ -294,7 +296,7 @@ function FormDialog({ dialog, frozen }: { dialog: SymbolFormDialogState; frozen:
           <span>Name:</span>
           <input ref={nameRef} type="text" value={name} aria-label="Symbol name" onChange={(e) => setName(e.target.value)} />
         </label>
-        <TypeSelect value={type} onChange={setType} />
+        <TypeSelect kinds={dialog.kinds} value={type} onChange={setType} />
         {(dialog.kind === 'duplicate' || dialog.kind === 'newSymbol') && (
           <div className="symbol-field">
             <span>Folder:</span>
@@ -443,7 +445,7 @@ function SwapDialog({ dialog }: { dialog: SwapDialogState }) {
                   onClick={() => setPicked(i.id)}
                   onDoubleClick={() => dialog.ok(i.id)}
                 >
-                  <span className="swap-icon">{SYMBOL_ICONS[i.type]}</span>
+                  <span className="swap-icon">{SYMBOL_ICONS[i.kind]}</span>
                   <span className="swap-name">{i.name}</span>
                   {i.current && <span className="swap-check" aria-label="Current">{'✓'}</span>}
                 </button>

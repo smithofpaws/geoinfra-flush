@@ -13,7 +13,7 @@ import { isFolder } from './layers';
 import { findLibraryEntry, isInsideFolder, libraryDependencies, libraryFoldersOf, mediaItemsOf, nextLibraryId, repointInstances, suggestedCopyName } from './library';
 import { commitStageSelection, deleteStageSelection } from './multiLayer';
 import { floatingAtOffset, isMultiFrame, isMultiLayer, pastedSelection, placeStageSelection, stageParts, type PlacedSelection } from './selection';
-import { bitmapFillIds, cleanupShape, mapBitmapFillIds, mergeShapes, shapeBounds, translateShape, type Shape } from './shape';
+import { bitmapFillIds, cleanupShape, hatchFillIds, mapFillIds, mergeShapes, shapeBounds, translateShape, type Shape } from './shape';
 import { findSymbol, libraryOf, nextSymbolId, resolveInstances } from './symbol';
 import { libraryInstanceElement, placeLibraryItem, symbolDependsOn, type PlaceResult } from './symbolEdit';
 
@@ -65,8 +65,11 @@ export const isEmptyClipboard = (c: StageClipboard): boolean => (!c.shape || c.s
 function dependencies(view: Doc, elements: readonly FrameElement[], loose: Shape | null = null): { symbols: SymbolItem[]; media: MediaItem[] } {
   const seen = new Set<string>();
   const seenMedia = new Set<string>();
-  // O bitmap de um preenchimento também é dependência (a forma solta copiada, a dos grupos e a dos keyframes dos símbolos levados).
-  const fills = (shape: Shape): void => bitmapFillIds(shape).forEach((id) => seenMedia.add(id));
+  // O bitmap de um preenchimento também é dependência, e o símbolo de uma hachura (a forma solta copiada, a dos grupos e a dos keyframes dos símbolos levados).
+  const fills = (shape: Shape): void => {
+    bitmapFillIds(shape).forEach((id) => seenMedia.add(id));
+    hatchFillIds(shape).forEach((id) => visitSymbol(id));
+  };
   const visitList = (list: readonly FrameElement[]): void => {
     for (const e of list) {
       if (e.bitmap) seenMedia.add(e.bitmap.mediaId);
@@ -276,13 +279,13 @@ const remapElement = (e: FrameElement, ids: ReadonlyMap<string, string>): FrameE
     return to !== undefined && to !== e.instance.symbolId ? { ...e, instance: { ...e.instance, symbolId: to } } : e;
   }
   const children = e.elements.map((c) => remapElement(c, ids));
-  // O grupo leva a forma dele (o preenchimento de bitmap aponta para o item do destino).
-  const shape = mapBitmapFillIds(e.shape, ids);
+  // O grupo leva a forma dele (o preenchimento de bitmap e o de hachura apontam para o item do destino).
+  const shape = mapFillIds(e.shape, ids);
   return shape !== e.shape || children.some((c, i) => c !== e.elements[i]) ? { ...e, shape, elements: children } : e;
 };
 const remapTimeline = (t: Timeline, ids: ReadonlyMap<string, string>): Timeline => ({
   ...t,
-  layers: t.layers.map((l) => ({ ...l, keyframes: l.keyframes.map((k) => ({ ...k, shape: mapBitmapFillIds(k.shape, ids), elements: k.elements.map((e) => remapElement(e, ids)) })) })),
+  layers: t.layers.map((l) => ({ ...l, keyframes: l.keyframes.map((k) => ({ ...k, shape: mapFillIds(k.shape, ids), elements: k.elements.map((e) => remapElement(e, ids)) })) })),
 });
 
 /**
@@ -444,7 +447,7 @@ export function pasteStage(
   const moved = remapped.map((placed) => (dx === 0 && dy === 0 ? placed : translateGroup(placed, dx, dy)));
   const elements = [...content.elements, ...moved];
   const groups = moved.map((_, i) => content.elements.length + i);
-  const piece = clip.shape && clip.shape.edges.length ? translateShape(mapBitmapFillIds(clip.shape, ids), dx, dy) : null;
+  const piece = clip.shape && clip.shape.edges.length ? translateShape(mapFillIds(clip.shape, ids), dx, dy) : null;
   let doc: Doc;
   try {
     doc = resolveInstances(setFrameContent(base, at.layer, at.frame, { shape: content.shape, elements }));
@@ -686,9 +689,9 @@ export function planLibraryDrop(
 }
 
 /**
- * Soltar no palco um símbolo de outra Library (documento de trás ou externa): solta a seleção, leva o símbolo e o que ele usa
- * (copyLibraryItems + pasteLibraryItems, nome repetido como no Paste: { conflict } sem `choice`) e põe a instância com placeLibraryItem
- * (centro da caixa no ponto, a do destino depois de keep/replace). Recusas de placeLibraryItem iguais ('blocked', 'cycle').
+ * Soltar no palco um símbolo ou bitmap de outra Library (documento de trás ou externa): solta a seleção, leva o item e o que ele usa
+ * (copyLibraryItems + pasteLibraryItems, nome repetido como no Paste: { conflict } sem `choice`; o bitmap vai para a raiz) e põe a instância com placeLibraryItem
+ * (centro da caixa no ponto, a do destino depois de keep/replace). Pasta, som, fonte e id que não existe: 'blocked'. Recusas de placeLibraryItem iguais ('blocked', 'cycle').
  */
 export function placeForeignLibraryItem(
   view: Doc,
@@ -696,12 +699,13 @@ export function placeForeignLibraryItem(
   at: { layer: number; frame: number },
   source: Doc,
   sourceId: number,
-  symbolId: string,
+  itemId: string,
   point: Point,
   opts: { choice?: LibraryConflictChoice; host: string | null },
 ): PlaceResult | { conflict: readonly string[] } {
-  if (findLibraryEntry(source, symbolId)?.kind !== 'symbol') return { refused: 'blocked' };
-  const clip = copyLibraryItems(source, [symbolId], sourceId)!;
+  const entry = findLibraryEntry(source, itemId);
+  if (entry?.kind !== 'symbol' && !(entry?.kind === 'media' && entry.item.kind === 'bitmap')) return { refused: 'blocked' };
+  const clip = copyLibraryItems(source, [itemId], sourceId)!;
   if (!opts.choice) {
     const names = libraryPasteConflicts(view, clip, false, 'paste');
     if (names.length) return { conflict: names };
@@ -713,5 +717,5 @@ export function placeForeignLibraryItem(
   } catch {
     return { refused: 'cycle' };
   }
-  return placeLibraryItem(pasted.doc, null, at, pasted.ids.get(symbolId) ?? symbolId, point, opts.host);
+  return placeLibraryItem(pasted.doc, null, at, pasted.ids.get(itemId) ?? itemId, point, opts.host);
 }

@@ -4,9 +4,9 @@
 
 import { MISSING_BITMAP_FILL_COLOR } from './bitmapFill';
 import type { Doc, FrameElement, Keyframe, LibraryFolder, MediaItem, SymbolItem, SymbolType, Timeline } from './document';
-import { bitmapFillIds, type Fill, type Shape } from './shape';
+import { bitmapFillIds, hatchFillIds, type Fill, type Shape } from './shape';
 import { fontSymbolRef, isFontSymbolRef, rewriteFontSymbolRuns } from './text/fontSymbol';
-import { compareLibraryNames, libraryCountText, libraryOf, resolveInstances, SYMBOL_TYPE_LABELS } from './symbol';
+import { compareLibraryNames, libraryCountText, libraryOf, resolveInstances, SYMBOL_KIND_LABELS, symbolKindOf, withSymbolKind, type SymbolKind } from './symbol';
 import { mapScreenTimelines, screenTimelines } from './screenTree';
 
 /** Símbolo ou pasta: o que a seleção e os comandos da Library recebem pelo id. */
@@ -156,14 +156,14 @@ export function nextLibraryId(prefix: string, ids: readonly string[]): string {
 }
 
 /**
- * Duplicate: um símbolo novo (id novo, `name`, `symbolType` = `type`, a mesma timeline com `name` novo, `folder` = a do original,
+ * Duplicate: um símbolo novo (id novo, `name`, o tipo `type` (o Hatch leva a marca), a mesma timeline com `name` novo, `folder` = a do original,
  * `modified` = `now` se dado) no fim de `library`. Nenhuma instância. Recusa 'empty'/'taken' (checkLibraryName na pasta do original).
  * null se `id` não é símbolo.
  */
 export function duplicateSymbol(
   doc: Doc,
   id: string,
-  opts: { name: string; type: SymbolType },
+  opts: { name: string; type: SymbolKind },
   now?: number,
 ): { doc: Doc; id: string } | Refused | null {
   const item = libraryOf(doc).find((i) => i.id === id);
@@ -171,14 +171,17 @@ export function duplicateSymbol(
   const verdict = checkLibraryName(doc, item.folder, opts.name);
   if (verdict !== 'ok') return { refused: verdict };
   const copyId = nextLibraryId('sym', libraryOf(doc).map((i) => i.id));
-  const copy: SymbolItem = {
-    id: copyId,
-    name: opts.name,
-    symbolType: opts.type,
-    timeline: { ...item.timeline, name: opts.name },
-    ...(item.folder !== undefined ? { folder: item.folder } : {}),
-    ...(now !== undefined ? { modified: now } : {}),
-  };
+  const copy: SymbolItem = withSymbolKind(
+    {
+      id: copyId,
+      name: opts.name,
+      symbolType: 'movieClip',
+      timeline: { ...item.timeline, name: opts.name },
+      ...(item.folder !== undefined ? { folder: item.folder } : {}),
+      ...(now !== undefined ? { modified: now } : {}),
+    },
+    opts.type,
+  );
   return { doc: { ...doc, library: [...libraryOf(doc), copy] }, id: copyId };
 }
 
@@ -193,16 +196,16 @@ export function createLibraryFolder(doc: Doc, folder: string | undefined, name?:
  * Symbol Properties: nome (como renameLibraryItem) e tipo do símbolo juntos. As instâncias mantêm `instance.type` e o conteúdo
  *. Recusa 'empty'/'taken'; null se nada muda (nome igual, ou só outra caixa, e o mesmo tipo) ou `id` não é símbolo.
  */
-export function setSymbolProperties(doc: Doc, id: string, opts: { name: string; type: SymbolType }): { doc: Doc } | Refused | null {
+export function setSymbolProperties(doc: Doc, id: string, opts: { name: string; type: SymbolKind }): { doc: Doc } | Refused | null {
   const item = libraryOf(doc).find((i) => i.id === id);
   if (!item) return null;
   const verdict = checkLibraryName(doc, item.folder, opts.name, id);
   if (verdict !== 'ok') return { refused: verdict };
   const sameName = opts.name.toLowerCase() === item.name.toLowerCase();
-  if (sameName && opts.type === item.symbolType) return null;
+  if (sameName && opts.type === symbolKindOf(item)) return null;
   // Só outra caixa no nome, com o tipo mudando: o nome fica (como no renomear).
   const renamed = sameName ? item : withName(item, opts.name);
-  const next: SymbolItem = { ...renamed, symbolType: opts.type };
+  const next: SymbolItem = withSymbolKind(renamed, opts.type);
   return { doc: { ...doc, library: libraryOf(doc).map((i) => (i.id === id ? next : i)) } };
 }
 
@@ -349,25 +352,32 @@ function placeSymbol(item: SymbolItem, name: string, target: string | undefined)
   return root;
 }
 
-/** A forma com os preenchimentos de bitmap dos itens de `gone` trocados por sólido vermelho (um Fill novo por Fill de origem); a mesma forma se nenhum usa. */
+/** O item que o preenchimento cita (o bitmap ou o símbolo da hachura); undefined num sólido ou num gradiente. */
+const citedItem = (f: Fill | null): string | undefined => (f?.bitmap ? f.bitmap.mediaId : f?.hatch && 'symbolId' in f.hatch.source ? f.hatch.source.symbolId : undefined);
+
+/** A forma com os preenchimentos de bitmap e de hachura dos itens de `gone` trocados por sólido vermelho (um Fill novo por Fill de origem); a mesma forma se nenhum usa. */
 function solidifyShape(shape: Shape, gone: ReadonlySet<string>): Shape {
-  if (!shape.edges.some((e) => (e.left?.bitmap && gone.has(e.left.bitmap.mediaId)) || (e.right?.bitmap && gone.has(e.right.bitmap.mediaId)))) return shape;
+  const goneFill = (f: Fill | null): boolean => {
+    const id = citedItem(f);
+    return id !== undefined && gone.has(id);
+  };
+  if (!shape.edges.some((e) => goneFill(e.left) || goneFill(e.right))) return shape;
   const fills = new Map<Fill, Fill>();
   const red = (f: Fill | null): Fill | null => {
-    if (!f?.bitmap || !gone.has(f.bitmap.mediaId)) return f;
+    if (!f || !goneFill(f)) return f;
     let n = fills.get(f);
     if (!n) fills.set(f, (n = { color: MISSING_BITMAP_FILL_COLOR }));
     return n;
   };
-  return { edges: shape.edges.map((e) => (e.left?.bitmap || e.right?.bitmap ? { ...e, left: red(e.left), right: red(e.right) } : e)) };
+  return { edges: shape.edges.map((e) => (goneFill(e.left) || goneFill(e.right) ? { ...e, left: red(e.left), right: red(e.right) } : e)) };
 }
 
 /**
- * Os preenchimentos de bitmap cujo item está em `gone` viram sólido MISSING_BITMAP_FILL_COLOR (o que o original faz na hora ao apagar o
- * item): o desenho solto e cada grupo ou Drawing Object, em cenas, telas e símbolos, sem descer no conteúdo resolvido de uma
- * instância. O mesmo documento se nada muda; a geometria e os traços não mudam.
+ * Os preenchimentos de bitmap e de hachura cujo item (o bitmap ou o símbolo da hachura) está em `gone` viram sólido MISSING_BITMAP_FILL_COLOR (o que
+ * o original faz na hora ao apagar o bitmap): o desenho solto e cada grupo ou Drawing Object, em cenas, telas e símbolos, sem descer no conteúdo
+ * resolvido de uma instância. O mesmo documento se nada muda; a geometria e os traços não mudam.
  */
-export function solidifyMissingBitmapFills(doc: Doc, gone: ReadonlySet<string>): Doc {
+export function solidifyMissingFills(doc: Doc, gone: ReadonlySet<string>): Doc {
   if (gone.size === 0) return doc;
   const mapList = (list: readonly FrameElement[]): readonly FrameElement[] => {
     let changed = false;
@@ -426,9 +436,9 @@ export function deleteLibraryItems(doc: Doc, ids: readonly string[]): { doc: Doc
   // O bitmap apagado leva as instâncias dele (resolveInstances tira o elemento de mídia que não existe).
   const media = mediaItemsOf(doc).filter((m) => !goneIds.has(m.id));
   const next: Doc = { ...rest, ...(library.length ? { library } : {}), ...(folders.length ? { libraryFolders: folders } : {}), ...(media.length ? { media } : {}) };
-  // O preenchimento que usava um bitmap apagado vira sólido vermelho na hora, no mesmo passo.
-  const goneBitmaps = new Set(mediaItemsOf(doc).filter((m) => m.kind === 'bitmap' && goneIds.has(m.id)).map((m) => m.id));
-  return { doc: resolveInstances(solidifyMissingBitmapFills(next, goneBitmaps)), symbols };
+  // O preenchimento que usava um bitmap ou um símbolo de hachura apagado vira sólido vermelho na hora, no mesmo passo.
+  const goneFills = new Set([...mediaItemsOf(doc).filter((m) => m.kind === 'bitmap' && goneIds.has(m.id)).map((m) => m.id), ...symbols]);
+  return { doc: resolveInstances(solidifyMissingFills(next, goneFills)), symbols };
 }
 
 /** As pastas para a árvore da janela Move to: todas, cada nível por nome crescente, com a profundidade. */
@@ -488,8 +498,8 @@ export function libraryUseCounts(doc: Doc): ReadonlyMap<string, number> {
       }
     }
   };
-  // O preenchimento de bitmap conta como uso do item (uma vez por forma; o Use Count do original com preenchimento não foi conferido).
-  const fills = (shape: Shape): void => bitmapFillIds(shape).forEach((id) => counts.set(id, (counts.get(id) ?? 0) + 1));
+  // O preenchimento de bitmap e o de hachura contam como uso do item (uma vez por forma; o Use Count do original com preenchimento não foi conferido).
+  const fills = (shape: Shape): void => [...bitmapFillIds(shape), ...hatchFillIds(shape)].forEach((id) => counts.set(id, (counts.get(id) ?? 0) + 1));
   const walkTimeline = (t: Timeline) => {
     for (const l of t.layers) {
       for (const k of l.keyframes) {
@@ -511,6 +521,8 @@ export interface LibraryRow {
   /** Recuo: 0 na raiz; sempre 0 na busca. */
   readonly depth: number;
   readonly symbolType?: SymbolType;
+  /** Símbolo Hatch (do Flush): o Kind é "Hatch" e o ícone, o próprio. Ausente = não. */
+  readonly hatch?: true;
   /** Pasta: aberta (a busca não mostra triângulo). */
   readonly expanded?: boolean;
   /** Pasta com filhos: tem triângulo (só fora da busca). */
@@ -519,7 +531,7 @@ export interface LibraryRow {
   readonly useCount?: number;
   /** Símbolo com data: segundos (pasta e símbolo sem data: ausente, em branco). */
   readonly modified?: number;
-  /** 'Graphic' | 'Movie Clip' | 'Button' | 'Folder' | 'Bitmap' | 'Sound'. */
+  /** 'Graphic' | 'Movie Clip' | 'Button' | 'Hatch' | 'Folder' | 'Bitmap' | 'Sound'. */
   readonly typeLabel: string;
 }
 
@@ -534,7 +546,7 @@ const cmpNum = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
  */
 export function libraryRows(doc: Doc, sort: LibrarySort, search: string): LibraryRow[] {
   const uses = libraryUseCounts(doc);
-  const label = (e: LibraryEntry): string => (e.kind === 'folder' ? 'Folder' : e.kind === 'media' ? (e.item.kind === 'bitmap' ? 'Bitmap' : e.item.kind === 'font' ? 'Font' : 'Sound') : SYMBOL_TYPE_LABELS[e.item.symbolType]);
+  const label = (e: LibraryEntry): string => (e.kind === 'folder' ? 'Folder' : e.kind === 'media' ? (e.item.kind === 'bitmap' ? 'Bitmap' : e.item.kind === 'font' ? 'Font' : 'Sound') : SYMBOL_KIND_LABELS[symbolKindOf(e.item)]);
   const useOf = (e: LibraryEntry): number => (e.kind === 'folder' || (e.kind === 'media' && e.item.kind === 'sound') ? 0 : (uses.get(e.item.id) ?? 0));
   const compare = (a: LibraryEntry, b: LibraryEntry): number => {
     let primary = 0;
@@ -562,6 +574,7 @@ export function libraryRows(doc: Doc, sort: LibrarySort, search: string): Librar
       name: i.name,
       depth,
       symbolType: i.symbolType,
+      ...(i.hatch ? { hatch: true as const } : {}),
       typeLabel: label(e),
       useCount: uses.get(i.id) ?? 0,
       ...(i.modified !== undefined ? { modified: i.modified } : {}),
@@ -627,6 +640,27 @@ export function clickLibraryRow(
   return { selected: [id], anchor: id };
 }
 
+export type LibraryDragSource = 'row' | 'preview';
+
+/**
+ * Os itens que um arraste da Library leva, na ordem: pelo preview só `grabbed` (o item que ele mostra); pela linha, `selected` inteiro (a ordem em que
+ * entraram na seleção) se `grabbed` está nele, senão só `grabbed` (o painel o seleciona sozinho no começo do arraste). Não confere existência.
+ */
+export function libraryDragIds(selected: readonly string[], grabbed: string, from: LibraryDragSource): string[] {
+  return from === 'row' && selected.includes(grabbed) ? [...selected] : [grabbed];
+}
+
+/**
+ * Soltar `ids` na área vazia da lista da própria Library sem nada a mover: true quando há ids, todos existem e todos já moram na raiz. O original não
+ * muda nada mas grava uma linha Move Library Item por item.
+ */
+export function libraryDropStaysAtRoot(doc: Doc, ids: readonly string[]): boolean {
+  return ids.length > 0 && ids.every((id) => {
+    const e = findLibraryEntry(doc, id);
+    return !!e && entryFolder(e) === undefined;
+  });
+}
+
 /** A seleção depois de fechar pastas: sem os itens que deixaram de estar em `rowIds`. */
 export function visibleSelection(rowIds: readonly string[], selected: readonly string[]): string[] {
   const shown = new Set(rowIds);
@@ -679,7 +713,7 @@ function canToggleFolder(doc: Doc, id: string, open: boolean): boolean {
 
 // ---- dependências, itens sem uso ----
 
-/** Os símbolos e bitmaps que a timeline `t` usa diretamente (instâncias e elementos de bitmap, em qualquer grupo, camada e keyframe). */
+/** Os símbolos e bitmaps que a timeline `t` usa diretamente (instâncias, elementos de bitmap e preenchimentos de bitmap e de hachura, em qualquer grupo, camada e keyframe). */
 function directUses(t: Timeline): { symbols: Set<string>; media: Set<string>; fonts: Set<string> } {
   const symbols = new Set<string>();
   const media = new Set<string>();
@@ -692,6 +726,7 @@ function directUses(t: Timeline): { symbols: Set<string>; media: Set<string>; fo
       else if (e.instance) symbols.add(e.instance.symbolId);
       else {
         bitmapFillIds(e.shape).forEach((id) => media.add(id));
+        hatchFillIds(e.shape).forEach((id) => symbols.add(id));
         walk(e.elements);
       }
     }
@@ -699,6 +734,7 @@ function directUses(t: Timeline): { symbols: Set<string>; media: Set<string>; fo
   for (const l of t.layers) {
     for (const k of l.keyframes) {
       bitmapFillIds(k.shape).forEach((id) => media.add(id));
+      hatchFillIds(k.shape).forEach((id) => symbols.add(id));
       walk(k.elements);
     }
   }

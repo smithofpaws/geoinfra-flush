@@ -1,6 +1,8 @@
 // Geometria das arestas. Como no original, toda aresta é uma Bézier quadrática (a, c, b); numa reta
 // o controle fica no ponto médio. Coordenadas em pixels, arredondadas para twips (1/20 px).
 
+import { spendWork } from './workBudget';
+
 export type Point = readonly [number, number];
 
 export interface Segment {
@@ -506,6 +508,9 @@ export function subSegment(s: Segment, t0: number, t1: number): Segment {
  * Uma ponta arredondada nunca fica sobre a aresta de origem; sem esta folga, a fusão de uma forma sobre o próprio resultado cortava de novo, num cruzamento novo a um
  * twip do vértice, o que já estava cortado no vértice.
  */
+/** Quantas unidades de trabalho (uma é o par de retas) custa o par em que há curva: a resolução de duas quadráticas faz centenas de operações. */
+export const CURVE_PAIR_WORK = 16;
+
 export const SNAP = 0.036;
 
 const nearBox = (p: Point, b: Box, margin: number): boolean => p[0] >= b.minX - margin && p[0] <= b.maxX + margin && p[1] >= b.minY - margin && p[1] <= b.maxY + margin;
@@ -572,6 +577,8 @@ function hugs(s: Segment, ta: number, tb: number, other: Segment, snap: number):
  */
 export function snappedIntersect(s1: Segment, s2: Segment, snap: number = SNAP): Hit[] {
   if (!boxesOverlap(hullBox(s1), hullBox(s2), snap)) return [];
+  // Só o par de caixas que se tocam paga: a resolução de uma curva custa muito mais que a de uma reta.
+  spendWork(s1.line && s2.line ? 1 : CURVE_PAIR_WORK);
   const hits = intersect(s1, s2);
   const added: Hit[] = [];
   // Os encontros nas pontas de `s1` (o parâmetro de cada um em `s1`: 0 ou 1).

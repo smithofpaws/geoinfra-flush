@@ -9,7 +9,9 @@ import type { OvalOptions } from '../ovalOptions';
 import { penSegmentShape } from '../pen';
 import { ovalShape, rectangleShape, roundedRectangleShape, type Shape } from '../shape';
 import { fakeEnvironment } from '../text/fixtures';
-import { TEXT_TOOL_FACTORY, addTextElement, newTextFieldWithText } from '../text/textTool';
+import type { FontFaceInfo } from '../text/sfnt';
+import { applyToRun } from '../text/textProps';
+import { TEXT_TOOL_FACTORY, addTextElement, newTextFieldWithText, newTextRun } from '../text/textTool';
 import { editorOf, openDoc, worldOf } from './mcpFixtures';
 import { runEditTool, type McpEdit, type McpEditEnv } from './edit';
 import { runReadTool } from './read';
@@ -339,12 +341,69 @@ describe('draw: texto', () => {
 
   it('add_text: fonte que não existe e texto vazio são erro; o tamanho é cortado por clampFontSize', () => {
     const doc = docWith();
-    expect(err(run('add_text', { x: 0, y: 0, text: 'A', font: 'Nope' }))).toBe('Font "Nope" is not installed.');
+    expect(err(run('add_text', { x: 0, y: 0, text: 'A', font: 'Nope' }))).toBe('Font "Nope" is not installed. Call list_fonts to see the fonts, or load_font to load a font file.');
     expect(err(run('add_text', { x: 0, y: 0, text: '' }))).toBe('Invalid arguments: text must not be empty.');
     const big = ok(run('add_text', { x: 0, y: 0, text: 'A', size: 3000 }, doc));
     expect(big.view.timelines[0]!.layers[0]!.keyframes[0]!.elements[0]!.text!.runs[0]!.size).toBe(2500);
     const odd = ok(run('add_text', { x: 0, y: 0, text: 'A', size: 12.37 }, doc));
     expect(odd.view.timelines[0]!.layers[0]!.keyframes[0]!.elements[0]!.text!.runs[0]!.size).toBe(12.35);
+  });
+});
+
+describe('draw: texto com o estilo da família', () => {
+  const info = (style: string, postScript: string, over: Partial<FontFaceInfo> = {}): FontFaceInfo => ({
+    file: `C:\\fonts\\${postScript}.ttf`, index: 0, family: 'Archivo', style, postScript, fullName: `Archivo ${style}`, bold: false, italic: false, outlines: 'truetype', ...over,
+  });
+  // Archivo: Regular, Bold e o peso Black que a família tipográfica junta (o ID 2 dele é Regular, o ID 17 é Black).
+  const FAMILY = [
+    info('Regular', 'Archivo-Regular'),
+    info('Bold', 'Archivo-Bold', { bold: true }),
+    info('Regular', 'Archivo-Black', { family: 'Archivo Black', typographicFamily: 'Archivo', typographicStyle: 'Black' }),
+  ];
+  const env = (over: Partial<McpEditEnv> = {}) => envOf({ fonts: { ...fonts, catalog: [...fonts.catalog, ...FAMILY] }, ...over });
+  const runOf = (edit: McpEdit) => edit.view.timelines[0]!.layers[0]!.keyframes[0]!.elements[0]!.text!.runs[0]!;
+  const text = (args: Record<string, unknown>, e = env()) => run('add_text', { x: 0, y: 0, text: 'A', ...args }, docWith(), e);
+
+  it('add_text com style escolhe a face da família pelo nome do estilo', () => {
+    // O nome do estilo é o da lista Style (ID 17, senão o ID 2), sem diferenciar caixa: a face dá o PostScript e os flags dela.
+    expect(runOf(ok(text({ font: 'Archivo', style: 'Black' })))).toMatchObject({ face: 'Archivo', postScript: 'Archivo-Black', bold: false, italic: false });
+    expect(runOf(ok(text({ font: 'Archivo', style: 'bold' })))).toMatchObject({ face: 'Archivo', postScript: 'Archivo-Bold', bold: true, italic: false });
+    expect(runOf(ok(text({ font: 'Archivo', style: 'Regular' })))).toMatchObject({ postScript: 'Archivo-Regular', bold: false, italic: false });
+    // Sem a face na família, os quatro nomes padrão viram negrito e itálico (o desenho sintetiza o que falta).
+    expect(runOf(ok(text({ font: 'Archivo', style: 'Bold Italic' })))).toMatchObject({ postScript: 'Archivo-Regular', bold: true, italic: true });
+    expect(runOf(ok(text({ font: 'Archivo', style: 'Italic' })))).toMatchObject({ bold: false, italic: true });
+    // Sem font, o estilo vale para a família da Text.
+    expect(runOf(ok(text({ style: 'Bold' })))).toMatchObject({ face: 'Fake', bold: true, italic: false });
+    // Fonte de dispositivo: só os quatro nomes padrão.
+    expect(runOf(ok(text({ font: '_serif', style: 'Bold Italic' })))).toMatchObject({ face: '_serif', postScript: '_serif', bold: true, italic: true });
+    // A mesma regra do Style do Properties (applyToRun): o trecho sai com a mesma face e os mesmos flags.
+    const catalog = env().fonts.catalog;
+    const start = newTextRun({ ...TEXT_TOOL_FACTORY, face: 'Fake', size: 10 }, '#000000', catalog); // doc-color: cor qualquer, só a face é comparada
+    const faceOf = (r: { face: string; postScript: string; bold: boolean; italic: boolean }) => [r.face, r.postScript, r.bold, r.italic];
+    for (const style of ['Black', 'Bold', 'Regular', 'Bold Italic', 'Italic']) {
+      const viaPanel = applyToRun(start, { kind: 'fontStyle', style, via: 'panel', face: 'Archivo' }, catalog);
+      expect(faceOf(runOf(ok(text({ font: 'Archivo', style })))), style).toEqual(faceOf(viaPanel));
+    }
+  });
+
+  it('add_text recusa style com bold ou italic e estilo que a família não tem', () => {
+    expect(err(text({ font: 'Archivo', style: 'Bold', bold: true }))).toBe('Invalid arguments: give style or bold and italic, not both.');
+    expect(err(text({ style: 'Bold', italic: false }))).toBe('Invalid arguments: give style or bold and italic, not both.');
+    expect(err(text({ font: 'Archivo', style: 'Heavy' }))).toBe('Font "Archivo" has no style "Heavy".');
+    expect(err(text({ font: 'Archivo', style: '' }))).toBe('Font "Archivo" has no style "".');
+    expect(err(text({ font: '_sans', style: 'Black' }))).toBe('Font "_sans" has no style "Black".');
+    expect(err(text({ style: 'Black' }))).toBe('Font "Fake" has no style "Black".');
+    expect(err(text({ font: 'Nope', style: 'Bold' }))).toBe('Font "Nope" is not installed. Call list_fonts to see the fonts, or load_font to load a font file.');
+    expect(err(text({ style: 3 as unknown as string }))).toBe('Invalid arguments: style must be a string.');
+  });
+
+  it('add_text com outra fonte ou outro estilo não leva o PostScript que a Text guardava de outra face', () => {
+    // A Text com um estilo escolhido no Properties guarda o PostScript dele; a ferramenta pede outra família ou outro peso e a face tem de vir da família pedida.
+    const stale = { ...TEXT_TOOL_FACTORY, face: 'Fake', size: 10, postScript: 'Fake-Stale' };
+    expect(runOf(ok(text({ font: 'Archivo' }, env({ textAttrs: stale }))))).toMatchObject({ face: 'Archivo', postScript: 'Archivo-Regular' });
+    expect(runOf(ok(text({ bold: true }, env({ textAttrs: stale }))))).toMatchObject({ face: 'Fake', bold: true, postScript: 'Fake' });
+    // Sem nada que mude a face, o PostScript da Text continua valendo.
+    expect(runOf(ok(text({ size: 12 }, env({ textAttrs: stale }))))).toMatchObject({ face: 'Fake', postScript: 'Fake-Stale' });
   });
 });
 

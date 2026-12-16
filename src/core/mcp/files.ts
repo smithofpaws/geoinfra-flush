@@ -36,6 +36,7 @@ import type { HtmlExportOptions } from '../htmlCanvas/exportHtml';
 import { samePath } from '../launchFiles';
 import { planOpen, saveAsBlocked } from '../openDocuments';
 import { sceneLengths } from '../scenePlay';
+import { htmlCanvasExportable, slideShowFrames, slideShowPlan } from '../slideshow';
 import { documentPathOf, ensureSaveExtension, fileNameOf, saveFormatOf, type DocumentFile, type SaveFormat } from '../session';
 import { videoMovieOf, type VideoFormat, type VideoSize } from '../videoExport';
 import { MCP_BUSY_TEXT, type McpBusy } from './edit';
@@ -65,6 +66,8 @@ export interface McpFileEnv {
   readonly exportPrefs: ExportPrefs;
   /** await videoFormatsAvailable(). */
   readonly videoFormats: readonly VideoFormat[];
+  /** "Enable Flush specific options" efetivo (preferencesRef.extras.enabled): numa apresentação o export_html põe o número do slide no canto da página. */
+  readonly slideNumber: boolean;
 }
 
 export const MCP_FILE_BUSY_TEXT = `${APP_NAME} is busy with a file command (Open, Save or a file dialog). Try again when it ends.`;
@@ -110,7 +113,7 @@ export type McpFilePlan =
       readonly frames: number;
       readonly options: Readonly<Record<string, unknown>>;
     }
-  /** Export HTML Canvas: o documento como o Save o grava, o título e o Fit to window já decididos, o tamanho do palco e os quadros do filme. */
+  /** Export HTML Canvas: o documento como o Save o grava, o título, o Fit to window e o número do slide já decididos, o tamanho do palco e os quadros do filme (numa apresentação, os das telas e `slides` = as paradas). */
   | {
       readonly kind: 'html';
       readonly document: number;
@@ -121,6 +124,7 @@ export type McpFilePlan =
       readonly width: number;
       readonly height: number;
       readonly frames: number;
+      readonly slides?: number;
     };
 
 const bad = (text: string) => failOutcome(`Invalid arguments: ${text}.`);
@@ -332,6 +336,12 @@ const VIDEO_NAMES: Readonly<Record<VideoFormat, string>> = { mp4: 'MP4', webm: '
 /** "WebM, GIF or SWF". */
 const orList = (names: readonly string[]): string => (names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`);
 
+/** O erro do vídeo que este computador não codifica, com o que ele codifica ("Use WebM, GIF or SWF."); também da exportação pela linha de comando. */
+export function videoUnavailableText(format: VideoFormat, available: readonly VideoFormat[]): string {
+  const others = [...(['mp4', 'webm'] as const).filter((f) => f !== format && available.includes(f)).map((f) => VIDEO_NAMES[f]), 'GIF', 'SWF'];
+  return `This computer cannot encode ${VIDEO_NAMES[format]} video. Use ${orList(others)}.`;
+}
+
 function gifColorsOf(v: unknown): GifColors | null {
   const found = GIF_COLORS_LIST.find((c) => c.value === v);
   return found ? found.value : null;
@@ -350,10 +360,7 @@ function exportMovie(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<M
   const done = (request: McpMovieRequest, width: number, height: number, frames: number, options: Record<string, unknown>): McpOutcome<McpFilePlan> =>
     okOutcome({ kind: 'movie', document: entry.id, path: path.value, overwrite, doc, request, width, height, frames, options });
   if (format === 'mp4' || format === 'webm') {
-    if (!env.videoFormats.includes(format)) {
-      const others = [...(['mp4', 'webm'] as const).filter((f) => f !== format && env.videoFormats.includes(f)).map((f) => VIDEO_NAMES[f]), 'GIF', 'SWF'];
-      return failOutcome(`This computer cannot encode ${VIDEO_NAMES[format]} video. Use ${orList(others)}.`);
-    }
+    if (!env.videoFormats.includes(format)) return failOutcome(videoUnavailableText(format, env.videoFormats));
   }
   if (format === 'swf') {
     if (MOVIE_OPTIONS.some((n) => args[n] !== undefined)) return bad("swf has no options (it uses the document's Publish Settings)");
@@ -418,12 +425,15 @@ function exportHtml(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<Mc
   if (!found.ok) return found;
   const entry = found.value;
   const doc = savedDoc(entry.editor);
-  if (doc.screens) return failOutcome(screensExportText(entry.id));
+  if (!htmlCanvasExportable(doc)) return failOutcome(screensExportText(entry.id));
   const options: HtmlExportOptions = {
     title: typeof args.title === 'string' ? args.title : htmlTitleOf(path.value),
     fitToWindow: typeof args.fitToWindow === 'boolean' ? args.fitToWindow : env.exportPrefs.html.fitToWindow,
+    slideNumber: env.slideNumber,
   };
-  return okOutcome({ kind: 'html', document: entry.id, path: path.value, overwrite: args.overwrite === true, doc, options, width: doc.width, height: doc.height, frames: sceneLengths(doc).reduce((a, b) => a + b, 0) });
+  const show = slideShowPlan(doc);
+  const frames = show ? slideShowFrames(doc, show) : sceneLengths(doc).reduce((a, b) => a + b, 0);
+  return okOutcome({ kind: 'html', document: entry.id, path: path.value, overwrite: args.overwrite === true, doc, options, width: doc.width, height: doc.height, frames, ...(show ? { slides: show.stops.length } : {}) });
 }
 
 /**
@@ -534,7 +544,7 @@ export interface McpFileDone {
  *  close → { document, name, discarded, front, noDocument } (front: null sem documento)
  *  image → { document, path, format, width, height, options, bytes }
  *  movie → { document, path, format, width, height, frames, options, bytes }
- *  html  → { document, path, format: 'html', width, height, frames, storedFrames, title, fitToWindow, bytes, output }
+ *  html  → { document, path, format: 'html', width, height, frames, storedFrames, title, fitToWindow, bytes, output } e, numa apresentação, slides (as paradas)
  * O texto é o JSON do structuredContent.
  */
 export function fileDoneResult(plan: McpFilePlan, done: McpOutcome<McpFileDone>, after: McpWorld): McpToolResult {
@@ -603,6 +613,7 @@ export function fileDoneResult(plan: McpFilePlan, done: McpOutcome<McpFileDone>,
         storedFrames: d.storedFrames ?? 0,
         title: plan.options.title,
         fitToWindow: plan.options.fitToWindow,
+        ...(plan.slides !== undefined ? { slides: plan.slides } : {}),
         bytes: d.bytes ?? 0,
         output: d.output ?? [],
       };
