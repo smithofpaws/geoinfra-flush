@@ -21,6 +21,17 @@ export const NEW_FEATURES_TITLE = 'New Features';
 /** Da mais nova para a mais velha; a do package.json é obrigatória (teste): subir a versão sem escrever a entrada quebra o npm test. */
 export const RELEASE_NOTES: readonly ReleaseNotes[] = [
   {
+    version: '0.16.0',
+    notes: [
+      {
+        text: 'Sounds on keyframes: Properties > Sound picks the sound, the Sync (Event, Start, Stop, Stream) and Repeat or Loop, and dragging a sound from the Library onto the stage puts it on the current keyframe. The Timeline draws the waveform, and FLA and NFL files and MCP keep the sound of each keyframe. Sounds are not played yet.',
+      },
+      {
+        text: 'Hold the middle mouse button over the stage or the pasteboard and drag to move the view with any tool, like holding the Space bar.',
+      },
+    ],
+  },
+  {
     version: '0.15.0',
     notes: [
       {
@@ -234,6 +245,11 @@ export const FLUSH_ONLY_FEATURES: readonly FlushOnlyFeature[] = [
     id: 'command-line',
     title: 'Command line export',
     text: 'flush drawing.nfl --set name=value --export drawing.png exports without a window, replacing text by parameter.',
+  },
+  {
+    id: 'middle-button-hand',
+    title: 'Hand with the middle mouse button',
+    text: 'Hold the middle mouse button over the stage and drag to move the view with any tool, like holding the Space bar.',
   },
 ];
 

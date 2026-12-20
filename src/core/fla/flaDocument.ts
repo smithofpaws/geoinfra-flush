@@ -1,7 +1,7 @@
 // A árvore do .fla no modelo do Flush: cenas, camadas, pastas e keyframes, mais a vista de abertura. Saiu de import.ts sem mudar regra: o
 // leitor do XFL monta a mesma FlaTree e passa por aqui, e o import.ts do .fla despacha para o do XFL sem import circular.
 import type { Doc, Keyframe, Layer, LayerType, Timeline } from '../document';
-import { timelineFrameCount, withTweenPart } from '../document';
+import { timelineFrameCount, withFrameSound, withTweenPart } from '../document';
 import { FACTORY_SNAP_ALIGN_SETTINGS, sameSnapAlignSettings } from '../editSnapping';
 import { FACTORY_GRID_SETTINGS, sameGridSettings } from '../grid';
 import { FACTORY_GUIDE_SETTINGS, sameGuideSettings } from '../guides';
@@ -9,7 +9,7 @@ import { layerCounters } from '../layers';
 import { FACTORY_PUBLISH, setPublishSettings } from '../publish';
 import { derivedNextSceneNumber } from '../scenes';
 import { resolveInstances } from '../symbol';
-import { type FlaRefs, keyframeTweenFromFla, libraryFromFla } from './libraryItems';
+import { type FlaRefs, frameSoundFromFla, keyframeTweenFromFla, libraryFromFla } from './libraryItems';
 import type { FlaKeyframe, FlaLayer, FlaPage } from './page';
 import { frameContentFromFla } from './shapes';
 import { screensFromFlaTree } from './screens';
@@ -31,7 +31,7 @@ function keyframeOf(k: FlaKeyframe, refs: FlaRefs): Keyframe {
   const { shape, elements } = frameContentFromFla(k.elements, refs);
   const { hints, ...part } = keyframeTweenFromFla(k);
   const base: Keyframe = { start: k.start, duration: k.duration, tween: 'none', shape, elements: [...elements], ...(k.label ? { label: k.label } : {}) };
-  const tweened = withTweenPart(base, part);
+  const tweened = withFrameSound(withTweenPart(base, part), frameSoundFromFla(k.soundRecord, refs));
   return hints ? { ...tweened, hints } : tweened;
 }
 

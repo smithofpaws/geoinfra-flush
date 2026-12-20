@@ -9,6 +9,8 @@ import {
   frameContentAt,
   keyframeAt,
   setFrameContent,
+  soundWithoutMedia,
+  withFrameSound,
   type Doc,
   type FrameContent,
   type FrameElement,
@@ -352,6 +354,7 @@ const sameContent = (e: FrameElement, c: FrameContent): boolean => e.shape === c
 export function resolveInstances(doc: Doc): Doc {
   const byId = new Map((doc.library ?? []).map((i) => [i.id, i]));
   const bitmaps = new Map((doc.media ?? []).flatMap((m) => (m.kind === 'bitmap' ? [[m.id, m] as const] : [])));
+  const sounds = new Set((doc.media ?? []).flatMap((m) => (m.kind === 'sound' ? [m.id] : [])));
   const resolved = new Map<string, SymbolItem>();
   const visiting = new Set<string>();
 
@@ -406,7 +409,10 @@ export function resolveInstances(doc: Doc): Doc {
     let changed = false;
     const layers = t.layers.map((l) => {
       let kChanged = false;
-      const keyframes = l.keyframes.map((k) => {
+      const keyframes = l.keyframes.map((key) => {
+        // Som cujo item saiu da Library (apagado, ou colado sem o item): o keyframe guarda Sync e Repeat e perde o resto.
+        const k = key.sound?.mediaId !== undefined && !sounds.has(key.sound.mediaId) ? withFrameSound(key, soundWithoutMedia(key.sound)) : key;
+        if (k !== key) kChanged = true;
         const elements = resolveList(k.elements);
         if (elements === k.elements) return k;
         kChanged = true;

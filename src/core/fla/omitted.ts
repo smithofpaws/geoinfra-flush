@@ -108,6 +108,7 @@ export function omittedCounts(tree: FlaTree): OmittedCounts {
   const add = (kind: OmittedKind, n = 1) => {
     if (n > 0) counts[kind] = (counts[kind] ?? 0) + n;
   };
+  const sounds = new Set(tree.media.filter((m) => !m.bitmap).map((m) => m.entry.n));
   const known: Known = {
     symbols: new Set(tree.symbols.map((s) => s.entry.n)),
     bitmaps: new Set(tree.media.filter((m) => m.bitmap).map((m) => m.entry.n)),
@@ -121,7 +122,9 @@ export function omittedCounts(tree: FlaTree): OmittedCounts {
         if (k.elements === null) add('unreadable');
         else countElements(k.elements, known, add);
         if (k.script !== '') add('script');
-        if (k.sound) add('sound');
+        // O som decodificado (registro lido) entra no documento e não conta; só o não lido (keyframe ressincronizado) fica no aviso.
+        if (k.sound && !k.soundRecord) add('sound');
+        else if (k.soundRecord && k.soundRecord.media !== 0 && !sounds.has(k.soundRecord.media) && !known.orphanMedia.has(k.soundRecord.media)) add('missingItem');
         if (k.tween === 'other') add('otherTween');
       }
     }

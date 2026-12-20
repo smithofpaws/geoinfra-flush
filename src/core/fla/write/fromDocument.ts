@@ -33,6 +33,9 @@ import { NO_COLOR_EFFECT } from './elements';
 import { type FlaSaveOmissions, unsavedSettings } from './omissions';
 import { FLA_WRITES_CUSTOM_EASE } from './page';
 import { flaMediaWritable } from './media';
+import { isFactorySoundRecord, type FlaFrameSound } from '../page';
+import { frameSoundOf, soundWithoutMedia } from '../../document';
+import { soundEffectCode, soundSyncCode } from '../../frameSound';
 import { type FlaBitmapRefs, flaGeometryOf } from './shapeData';
 import { flaTextOf } from './text';
 
@@ -87,6 +90,8 @@ interface Context {
   readonly symbolN: ReadonlyMap<string, number>;
   /** Os bitmaps da Library que o arquivo leva, por id: o `n` e o Allow smoothing. */
   readonly bitmaps: FlaBitmapRefs;
+  /** Os sons da Library que o arquivo leva, por id: o `n` da stream (o mesmo contador dos bitmaps). */
+  readonly sounds: ReadonlyMap<string, number>;
   readonly counts: Partial<Record<OmittedKind, number>>;
 }
 
@@ -177,6 +182,24 @@ function tweenFieldsOf(k: Keyframe, ctx: Context): FlaTweenFields | null {
   return { ease: k.ease ?? 0, orient: o.orient === true, scale: o.scale, rotate: o.rotate, times: o.times, sync: o.sync, snap: o.snap, customEase, blend: 'distributive' };
 }
 
+/** O registro do som do keyframe como o arquivo o guarda; undefined quando é o de fábrica. Som cujo item o arquivo não leva guarda só Sync e Repeat. */
+function soundRecordOf(k: Keyframe, ctx: Context): FlaFrameSound | undefined {
+  const own = frameSoundOf(k);
+  const n = own.mediaId === undefined ? undefined : ctx.sounds.get(own.mediaId);
+  const s = n === undefined ? soundWithoutMedia(own) : own;
+  const record: FlaFrameSound = {
+    media: n ?? 0,
+    points: s.envelope.map((p) => [p.at, p.left, p.right] as const),
+    repeat: s.repeat,
+    sync: soundSyncCode(s.sync),
+    in: s.in,
+    out: s.out,
+    tail: s.tail,
+    effect: soundEffectCode(s.effect),
+  };
+  return isFactorySoundRecord(record) ? undefined : record;
+}
+
 function keyframeOf(k: Keyframe, ctx: Context): FlaKeyframe {
   countBitmapFills(ctx, k.shape);
   const elements: FlaElement[] = [];
@@ -185,7 +208,8 @@ function keyframeOf(k: Keyframe, ctx: Context): FlaKeyframe {
     const el = elementOf(g, IDENTITY, ctx);
     if (el) elements.push(el);
   }
-  return { start: k.start, duration: k.duration, label: k.label ?? null, tween: k.tween, script: '', sound: false, elements, tweenFields: tweenFieldsOf(k, ctx), hints: [] };
+  const sound = soundRecordOf(k, ctx);
+  return { start: k.start, duration: k.duration, label: k.label ?? null, tween: k.tween, script: '', sound: (sound?.media ?? 0) !== 0, ...(sound ? { soundRecord: sound } : {}), elements, tweenFields: tweenFieldsOf(k, ctx), hints: [] };
 }
 
 const TYPE_CODE: Readonly<Record<LayerType, number>> = { normal: 0, masked: 0, guided: 0, guide: 1, folder: 3, mask: 4 };
@@ -255,7 +279,8 @@ export function flaTreeFromDocument(source: Doc, view?: FlaOpenView): { readonly
   // Bitmaps e sons que têm o que gravar, na ordem de doc.media; o `n` sai do mesmo contador dos símbolos (depois deles).
   const written = (doc.media ?? []).filter(flaMediaWritable);
   const bitmaps = new Map(written.flatMap((m, i) => (m.kind === 'bitmap' ? [[m.id, { n: library.length + i + 1, smoothing: m.smoothing === true, ...(m.natural ? { natural: m.natural } : {}) }] as const] : [])));
-  const ctx: Context = { symbolN: new Map(library.map((s, i) => [s.id, i + 1])), bitmaps, counts };
+  const sounds = new Map(written.flatMap((m, i) => (m.kind === 'sound' ? [[m.id, library.length + i + 1] as const] : [])));
+  const ctx: Context = { symbolN: new Map(library.map((s, i) => [s.id, i + 1])), bitmaps, sounds, counts };
   const sceneViews = doc.timelines.map((_, i) => view?.sceneViews[i] ?? { layer: 0, frame: 0 });
   const folderIds = new Map(folders.map((f, i) => [f.id, itemId(ITEM_TIME, library.length + i + 1)]));
   const scenes: FlaScene[] = doc.timelines.map((t, i) => ({ ...pageOf(t, sceneViews[i]!, ctx), name: t.name, stream: `P ${i + 1} ${i + 1}` }));

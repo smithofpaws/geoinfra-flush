@@ -139,6 +139,8 @@ export const MCP_VALID_ARGS: Readonly<Record<McpToolName, Readonly<Record<string
   remove_frames: { layer: 0, frame: 15, endFrame: 16 },
   clear_keyframe: { layer: 'Bottom', frame: 10 },
   set_frame_label: { layer: 0, frame: 1, name: 'start' },
+  // O começo não tem som: Sync e Repeat valem sem item.
+  set_frame_sound: { layer: 0, frame: 1, sync: 'stream', repeat: 3 },
   create_tween: { type: 'classic', layer: 'Top', frame: 1 },
   set_tween: { layer: 'Bottom', frame: 1, ease: 50 },
   remove_tween: { layer: 'Bottom', frame: 1 },
@@ -302,6 +304,7 @@ const WEIGHTS: Readonly<Record<McpToolName, number>> = {
   remove_frames: 3,
   clear_keyframe: 3,
   set_frame_label: 2,
+  set_frame_sound: 2,
   create_tween: 4,
   set_tween: 2,
   remove_tween: 2,
@@ -482,6 +485,14 @@ const GENERATORS: Readonly<Record<McpToolName, Generator>> = {
   insert_keyframe: (d, f) => ({ ...rangeArgs(d, f), ...(d.chance(0.3) ? { blank: d.chance(0.5) } : {}) }),
   remove_frames: rangeArgs,
   clear_keyframe: rangeArgs,
+  set_frame_sound: (d, f) => ({
+    ...(d.chance(0.7) ? { layer: layerRef(d, f) } : {}),
+    frame: frame(d),
+    ...(d.chance(0.5) ? { name: d.pick(['', 'nada.wav', 'media-1', 'media-2']) } : {}),
+    ...(d.chance(0.5) ? { sync: d.pick(['event', 'start', 'stop', 'stream']) } : {}),
+    ...(d.chance(0.3) ? { loop: d.chance(0.5) } : {}),
+    ...(d.chance(0.4) ? { repeat: d.pick([0, 1, 3, 32767, 65535]) } : {}),
+  }),
   set_frame_label: (d, f) => ({ ...(d.chance(0.7) ? { layer: layerRef(d, f) } : {}), frame: frame(d), name: d.pick(['start', '', '//note', 'end']), ...(d.chance(0.3) ? { type: d.pick(['name', 'comment', 'anchor']) } : {}) }),
   create_tween: (d, f) => ({
     type: d.pick(['shape', 'classic']),

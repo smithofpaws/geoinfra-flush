@@ -6,10 +6,10 @@ import { MCP_FRAME_LIMIT, MCP_TIMELINE_TOOLS, isTimelineTool } from './timelineT
 const def = (name: string) => MCP_TIMELINE_TOOLS.find((t) => t.name === name)!;
 
 describe('catálogo da Timeline', () => {
-  it('as 16 da Timeline, fechadas, com annotations; MCP_TOOLS = leitura + edição + Timeline', () => {
+  it('as 17 da Timeline, fechadas, com annotations; MCP_TOOLS = leitura + edição + Timeline', () => {
     expect(MCP_TIMELINE_TOOLS.map((t) => t.name)).toEqual([
       'insert_layer', 'delete_layer', 'set_layer', 'move_layer',
-      'insert_frames', 'insert_keyframe', 'remove_frames', 'clear_keyframe', 'set_frame_label',
+      'insert_frames', 'insert_keyframe', 'remove_frames', 'clear_keyframe', 'set_frame_label', 'set_frame_sound',
       'create_tween', 'set_tween', 'remove_tween',
       'go_to_frame', 'play', 'stop',
       'set_document_properties',
@@ -30,8 +30,8 @@ describe('catálogo da Timeline', () => {
     expect(def('play').inputSchema.properties).toEqual({});
     expect(def('stop').inputSchema.properties).toEqual({});
     for (const t of MCP_TIMELINE_TOOLS.filter((x) => x.name !== 'play' && x.name !== 'stop')) expect(t.inputSchema.properties.document).toBeDefined();
-    expect(MCP_TOOLS.slice(0, 44)).toEqual([...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS]);
-    expect(MCP_TOOLS).toHaveLength(53);
+    expect(MCP_TOOLS.slice(0, 45)).toEqual([...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS]);
+    expect(MCP_TOOLS).toHaveLength(54);
     expect(isTimelineTool('create_tween')).toBe(true);
     expect(isTimelineTool('draw_path')).toBe(false);
     expect(MCP_INSTRUCTIONS).toContain('Timeline tools');

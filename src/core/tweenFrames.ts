@@ -70,14 +70,14 @@ export type TweenField =
 const inside = (spans: readonly FrameSpan[], len: number): FrameSpan[] => spans.flatMap((s) => (s.start < len ? [{ start: s.start, end: Math.min(s.end, len) }] : []));
 
 /** Um trecho tocado pelas células: a camada (índice em `timeline.layers`) e o keyframe (índice em `keyframes`). */
-interface Run {
+export interface Run {
   readonly layer: number;
   readonly index: number;
   readonly key: Keyframe;
 }
 
 /** Os trechos (camada, keyframe) que as células de dentro das camadas comuns tocam, da linha de cima para a de baixo e do quadro mais à esquerda. */
-function touchedRuns(t: Timeline, cells: CellSelection | null): Run[] {
+export function touchedRuns(t: Timeline, cells: CellSelection | null): Run[] {
   const out: Run[] = [];
   for (const [i, spans] of [...ordinary(t, entriesOf(t, cells))].sort((a, b) => a[0] - b[0])) {
     const l = t.layers[i]!;
@@ -120,7 +120,7 @@ export function tweenField(t: Timeline, cells: CellSelection | null): TweenField
 }
 
 /** Troca os keyframes tocados por `f(k)`; a mesma lista de camadas se nada mudou. */
-function mapRuns(t: Timeline, runs: readonly Run[], f: (k: Keyframe) => Keyframe): Timeline {
+export function mapRuns(t: Timeline, runs: readonly Run[], f: (k: Keyframe) => Keyframe): Timeline {
   const byLayer = new Map<number, Map<number, Keyframe>>();
   for (const r of runs) {
     const m = byLayer.get(r.layer) ?? new Map<number, Keyframe>();

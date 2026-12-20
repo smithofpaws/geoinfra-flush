@@ -11,6 +11,8 @@ import { formatPropertiesFps, formatRulerValue, formatSizeLine, parseRulerValue 
 import type { PropertiesSection } from '../../core/documentPrefs';
 import { FrameRateHotText } from './FrameRateHotText';
 import type { LabelEdit, LabelField } from '../../core/frameClipboard';
+import type { SoundEdit, SoundField } from '../../core/frameSound';
+import { SoundSection } from './SoundSection';
 import type { TweenEdit, TweenField } from '../../core/tweenFrames';
 import { TweenSection } from './TweenSection';
 import type { ScreenPropertiesView } from '../../core/screens';
@@ -1011,6 +1013,11 @@ interface PropertiesProps {
   onFrameTween?: (edit: TweenEdit) => void;
   onFrameTweenLive?: (edit: TweenEdit) => void;
   onFrameTweenDrag?: (phase: 'begin' | 'end') => void;
+  /** A seção SOUND do quadro (Name, Effect, Sync, Repeat/Loop); um passo "Frame Property" por troca, o arraste do número grava ao soltar. */
+  frameSound?: SoundField | null;
+  onFrameSound?: (edit: SoundEdit) => void;
+  onFrameSoundLive?: (edit: SoundEdit) => void;
+  onFrameSoundDrag?: (phase: 'begin' | 'end') => void;
   /** O corpo do painel Library principal (LibraryPanelHost; o App o monta, o PanelBody dele se põe sozinho pela caixa). */
   library?: ReactNode;
   /** A seção COLOR EFFECT de uma ou mais instâncias: cada gesto (o App grava o passo) e o começo e o fim de um arraste (o passo vai ao soltar). */
@@ -1830,7 +1837,7 @@ function ScreenProperties({ view, onRename }: { view: ScreenPropertiesView; onRe
   );
 }
 
-function FrameProperties({ label, labelKey, onLabel, tween, onTween, onTweenLive, onTweenDrag }: { label?: LabelField | null; labelKey?: string; onLabel?: (edit: LabelEdit) => void; tween?: TweenField | null; onTween?: (edit: TweenEdit) => void; onTweenLive?: (edit: TweenEdit) => void; onTweenDrag?: (phase: 'begin' | 'end') => void }) {
+function FrameProperties({ label, labelKey, onLabel, tween, onTween, onTweenLive, onTweenDrag, sound, onSound, onSoundLive, onSoundDrag }: { label?: LabelField | null; labelKey?: string; onLabel?: (edit: LabelEdit) => void; tween?: TweenField | null; onTween?: (edit: TweenEdit) => void; onTweenLive?: (edit: TweenEdit) => void; onTweenDrag?: (phase: 'begin' | 'end') => void; sound?: SoundField | null; onSound?: (edit: SoundEdit) => void; onSoundLive?: (edit: SoundEdit) => void; onSoundDrag?: (phase: 'begin' | 'end') => void }) {
   const [draft, setDraft] = useState<string | null>(null);
   // O Name só grava no keyframe para o qual foi digitado: se o aperto noutra célula já mudou a seleção, perder o foco descarta.
   const focusKey = useRef<string | undefined>(undefined);
@@ -1884,14 +1891,7 @@ function FrameProperties({ label, labelKey, onLabel, tween, onTween, onTweenLive
         </div>
       </details>
       {tween && <TweenSection field={tween} onChange={onTween} onLive={onTweenLive} onDrag={onTweenDrag} />}
-      <details open className="prop-section">
-        <summary>SOUND</summary>
-        <div className="prop-row"><span className="prop-label">Name:</span><select aria-label="Sound"><option>None</option></select></div>
-        <div className="prop-row"><span className="prop-label">Effect:</span><select disabled aria-label="Sound effect"><option>None</option></select></div>
-        <div className="prop-row"><span className="prop-label">Sync:</span><select aria-label="Sound sync"><option>Event</option></select></div>
-        <div className="prop-row"><span className="prop-label" /><select aria-label="Sound repeat"><option>Repeat</option></select><span>x</span><span className="prop-value link">1</span></div>
-        <div className="prop-row prop-note">No sound selected</div>
-      </details>
+      {sound && <SoundSection field={sound} onChange={onSound} onLive={onSoundLive} onDrag={onSoundDrag} />}
     </>
   );
 }
@@ -2102,7 +2102,7 @@ export function PropertiesPanel(props: PropertiesProps) {
       case 'screen':
         return <ScreenProperties view={props.screen!} onRename={props.onScreenRename} />;
       case 'frame':
-        return <FrameProperties label={props.frameLabel} labelKey={props.frameLabelKey} onLabel={props.onFrameLabel} tween={props.frameTween} onTween={props.onFrameTween} onTweenLive={props.onFrameTweenLive} onTweenDrag={props.onFrameTweenDrag} />;
+        return <FrameProperties label={props.frameLabel} labelKey={props.frameLabelKey} onLabel={props.onFrameLabel} tween={props.frameTween} onTween={props.onFrameTween} onTweenLive={props.onFrameTweenLive} onTweenDrag={props.onFrameTweenDrag} sound={props.frameSound} onSound={props.onFrameSound} onSoundLive={props.onFrameSoundLive} onSoundDrag={props.onFrameSoundDrag} />;
       case 'shape':
         return <ShapeProperties target={target as Extract<PropertiesTarget, { kind: 'shape' }>} toolbar={props.toolbar} onOpenStrokeDialog={props.onOpenStrokeDialog} onSetPosition={props.onSetPosition} onPaint={props.onPaint} onPaintGesture={props.onPaintGesture} onMiterField={props.onMiterField} {...size} />;
       case 'drawingObject':

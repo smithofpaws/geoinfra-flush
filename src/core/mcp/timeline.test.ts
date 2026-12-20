@@ -2,7 +2,7 @@
 // células (pressCell/dragSelectCells + applyCellPick + planFramesCommand/planTweenCommand/planTweenEdit/planFrameLabel + applyFrames).
 import { describe, expect, it } from 'vitest';
 import { MAX_NESTING_DEPTH, nestsTooDeep } from '../checkDocument';
-import { blankKeyframe, createDocument, createLayer, keyframeAt, layerFrameCount, type Doc, type GroupElement, type Keyframe, type Layer } from '../document';
+import { blankKeyframe, createDocument, createLayer, keyframeAt, layerFrameCount, type Doc, type GroupElement, type Keyframe, type Layer, type SoundItem } from '../document';
 import { applyDocumentProperties } from '../documentProperties';
 import { applyCellPick, applyFrames, dragSelectCells, planFramesCommand, pressCell, type FramesStageState } from '../frames';
 import { planFrameLabel } from '../frameClipboard';
@@ -353,6 +353,45 @@ describe('quadros e keyframes', () => {
     expect(k.err('clear_keyframe', { layer: 0, frame: 3, endFrame: 5 })).toBe('There is no keyframe to clear in that range.');
   });
 
+  it('set_frame_sound: põe, troca e tira o som; Sync, Repeat e Loop num passo Frame Property', () => {
+    const wav = (id: string, name: string, folder?: string): SoundItem => ({ kind: 'sound', id, name, ...(folder ? { folder } : {}), rate: 2, bits: 16, stereo: false, sampleCount: 4, samples: new Uint8Array(8) });
+    const doc = { ...plain(), media: [wav('media-1', 'alfa.wav'), wav('media-2', 'zeta.wav')] };
+    const s = session(doc);
+    const soundOf = (st: FramesStageState, i = 0) => layersOf(st)[0]!.keyframes[i]!.sound;
+    // Sync e Repeat valem sem som; um passo só.
+    const first = s.stateOk('set_frame_sound', { layer: 0, frame: 1, sync: 'stream', repeat: 3 });
+    expect(first.action).toBe('frames.sound');
+    expect(soundOf(first.after)).toMatchObject({ sync: 'stream', repeat: 3 });
+    expect(soundOf(first.after)!.mediaId).toBeUndefined();
+    // O nome pelo nome do item: o som novo entra com Event e guarda o Repeat.
+    const named = s.stateOk('set_frame_sound', { layer: 0, frame: 4, name: 'ALFA.wav' });
+    expect(soundOf(named.after)).toMatchObject({ mediaId: 'media-1', sync: 'event', repeat: 3 });
+    // Pelo id, Loop e troca de Sync juntos.
+    const loop = s.stateOk('set_frame_sound', { layer: 0, frame: 1, name: 'media-2', loop: true, sync: 'start' });
+    expect(soundOf(loop.after)).toMatchObject({ mediaId: 'media-2', sync: 'start', repeat: 32767 });
+    // None tira o item e guarda Sync e Loop.
+    const none = s.stateOk('set_frame_sound', { layer: 0, frame: 1, name: '' });
+    expect(soundOf(none.after)).toMatchObject({ sync: 'start', repeat: 32767 });
+    expect(soundOf(none.after)!.mediaId).toBeUndefined();
+    const back = s.stateOk('set_frame_sound', { layer: 0, frame: 1, loop: false, sync: 'event' });
+    expect(soundOf(back.after)).toBeUndefined();
+    expect(s.err('set_frame_sound', { layer: 0, frame: 1, sync: 'event' })).toBe('Nothing changed.');
+  });
+
+  it('set_frame_sound: nome que não é som, loop com repeat e nenhum campo são erro e nada muda', () => {
+    const doc = { ...plain(), media: [{ kind: 'sound' as const, id: 'media-1', name: 'alfa.wav', folder: 'fld-2', rate: 2 as const, bits: 16 as const, stereo: false, sampleCount: 4, samples: new Uint8Array(8) }, { kind: 'sound' as const, id: 'media-2', name: 'alfa.wav', folder: 'fld-1', rate: 2 as const, bits: 16 as const, stereo: false, sampleCount: 4, samples: new Uint8Array(8) }], libraryFolders: [{ id: 'fld-1', name: 'Pasta' }, { id: 'fld-2', name: 'Outra' }] };
+    const s = session(doc);
+    const before = s.now();
+    expect(s.err('set_frame_sound', { layer: 0, frame: 1, name: 'nada.wav' })).toBe('Sound "nada.wav" is not in the library of Untitled-1.');
+    expect(s.err('set_frame_sound', { layer: 0, frame: 1, loop: true, repeat: 2 })).toMatch(/loop: true cannot be used with repeat/);
+    expect(s.err('set_frame_sound', { layer: 0, frame: 1 })).toMatch(/at least one of name, sync, loop and repeat/);
+    expect(s.err('set_frame_sound', { layer: 0, frame: 1, name: 'alfa.wav' })).toBe('2 library items are named "alfa.wav"; use the id.');
+    expect(s.err('set_frame_sound', { layer: 0, frame: 30, sync: 'start' })).toBe('Layer "Top" has no frames in that range.');
+    expect(s.now()).toEqual(before);
+    // O caminho com a pasta resolve o nome repetido.
+    expect(layersOf(s.stateOk('set_frame_sound', { layer: 0, frame: 1, name: 'Pasta/alfa.wav' }).after)[0]!.keyframes[0]!.sound!.mediaId).toBe('media-2');
+  });
+
   it('set_frame_label: nome, comentário, âncora e tirar; quadro além do fim é erro', () => {
     const s = session(plain());
     const s0 = s.now();
@@ -621,6 +660,7 @@ describe('passo de Desfazer e recusas', () => {
     ['remove_frames', { layer: 0, frame: 3 }, 'frames.remove', plain],
     ['clear_keyframe', { layer: 0, frame: 11 }, 'frames.clearKeyframe', shapes],
     ['set_frame_label', { layer: 0, frame: 1, name: 'a' }, 'frames.label', plain],
+    ['set_frame_sound', { layer: 0, frame: 1, sync: 'start' }, 'frames.sound', plain],
     ['create_tween', { type: 'shape', layer: 0, frame: 1 }, 'tween.create', shapes],
     ['create_tween', { type: 'classic', layer: 0, frame: 1 }, 'ctween.create', shapes],
     ['remove_tween', { layer: 0, frame: 1 }, 'tween.remove', () => session(shapes()).stateOk('create_tween', { type: 'shape', layer: 0, frame: 1 }).after.doc],
@@ -634,7 +674,7 @@ describe('passo de Desfazer e recusas', () => {
   ];
 
   it('cada ferramenta devolve a StepAction do comando da Timeline e go_to_frame, play e stop nenhuma', () => {
-    // As 16 ferramentas estão na tabela.
+    // As 17 ferramentas estão na tabela.
     expect(new Set(TABLE.map((r) => r[0]))).toEqual(new Set(MCP_TIMELINE_TOOLS.map((t) => t.name)));
     for (const [name, args, action, build] of TABLE) {
       const s = session(build());

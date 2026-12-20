@@ -1,7 +1,7 @@
 // Copiar, colar, cortar e limpar quadros, Select All Frames, Reverse Frames, rótulos, habilitação dos menus e os planos. As regras vêm de
 //;
 import { describe, expect, it } from 'vitest';
-import { FACTORY_CLASSIC, blankKeyframe, createDocument, createLayer, layerFrameCount, withTweenPart, type Doc, type FrameElement, type InstanceRef, type Keyframe, type Layer, type SymbolItem, type Timeline } from './document';
+import { FACTORY_CLASSIC, FACTORY_FRAME_SOUND, blankKeyframe, createDocument, createLayer, layerFrameCount, withFrameSound, withTweenPart, type Doc, type FrameElement, type FrameSound, type InstanceRef, type Keyframe, type Layer, type SymbolItem, type Timeline } from './document';
 import {
   FRAME_CONTEXT_MENU,
   INERT_FRAME_MENU_ITEMS,
@@ -671,5 +671,50 @@ describe('Ocultar o que o Flush não tem no menu da célula', () => {
     const t = bc();
     expect(frameMenu0214(t, null)).toBe(FRAME_MENU_0214);
     expect(frameMenu0214(t, null, new Set())).toBe(FRAME_MENU_0214);
+  });
+});
+
+describe('o som do keyframe em Copy, Cut, Paste, Clear e Reverse', () => {
+  const S: FrameSound = { ...FACTORY_FRAME_SOUND, mediaId: 'media-1', sync: 'start', repeat: 3 };
+  const Z: FrameSound = { ...FACTORY_FRAME_SOUND, mediaId: 'media-2', sync: 'stream', repeat: 32767 };
+  const withSounds = (l: Layer, ...sounds: (FrameSound | null)[]): Layer => ({ ...l, keyframes: l.keyframes.map((k, i) => withFrameSound(k, sounds[i] ?? null)) });
+  const soundsOf = (l: Layer): (string | undefined)[] => l.keyframes.map((k) => k.sound?.mediaId);
+  const pair = () => tl(withSounds(layer('Src', [[4, R], [6, O]]), S, Z), layer('Dst', [[12, null]]));
+
+  it('Copy e Cut levam o som do keyframe e do quadro do meio; Paste o põe no destino e troca o de um keyframe que já existe', () => {
+    const t = pair();
+    const dst = (clip: FramesClipboard | null, at: number) => pasted(t, rects(t, 1, at, at + 1), clip, at, singleLayer(1)).result.timeline.layers[1]!;
+    const key = dst(must(copyFrames(t, rects(t, 0, 0, 1))), 2);
+    expect(key.keyframes.map((k) => [k.start, k.sound?.mediaId])).toEqual([[0, undefined], [2, 'media-1']]);
+    // Um quadro do meio do trecho do segundo keyframe: o primeiro da linha é o trecho dele, com o som.
+    expect(soundsOf(dst(must(copyFrames(t, rects(t, 0, 7, 8))), 2))).toEqual([undefined, 'media-2']);
+    // Cut: o som sai com o keyframe e o 1º quadro fica sem som no resto do trecho; o colado leva o som.
+    const cut = must(cutFrames(t, rects(t, 0, 0, 1), 0));
+    expect(soundsOf(cut.result.timeline.layers[0]!)).toEqual([undefined, 'media-1', 'media-2']);
+    expect(soundsOf(dst(cut.clipboard, 2))).toEqual([undefined, 'media-1']);
+    // Colar sobre um keyframe com som troca o som dele.
+    const over = tl(withSounds(layer('Src', [[4, R]]), S), withSounds(layer('Dst', [[1, null], [9, O]]), null, Z));
+    const replaced = pasted(over, rects(over, 1, 0, 1), must(copyFrames(over, rects(over, 0, 0, 1))), 0, singleLayer(1)).result.timeline.layers[1]!;
+    expect(soundsOf(replaced)).toEqual(['media-1', 'media-2']);
+  });
+
+  it('Clear Frames no meio deixa o keyframe seguinte sem som e no primeiro quadro deixa o som no resto', () => {
+    const t = tl(withSounds(layer('L', [[5, R], [5, O]]), S, Z));
+    const middle = must(clearFrames(t, rects(t, 0, 2, 3), 2)).timeline.layers[0]!;
+    expect(soundsOf(middle)).toEqual(['media-1', undefined, undefined, 'media-2']);
+    const second = must(clearFrames(t, rects(t, 0, 6, 7), 6)).timeline.layers[0]!;
+    expect(soundsOf(second)).toEqual(['media-1', 'media-2', undefined, undefined]);
+    const first = must(clearFrames(t, rects(t, 0, 0, 1), 0)).timeline.layers[0]!;
+    expect(first.keyframes.map((k) => [k.start, k.sound?.mediaId])).toEqual([[0, undefined], [1, 'media-1'], [5, 'media-2']]);
+  });
+
+  it('Reverse Frames leva o som de cada keyframe, também o do trecho parado que sobra de um Shape Tween', () => {
+    const t = tl(withSounds(layer('L', [[4, R], [6, O]]), S, Z));
+    const rev = must(reverseFrames(t, rects(t, 0, 0, 10), 0)).timeline.layers[0]!;
+    expect(rev.keyframes.map((k) => [k.start, k.sound?.mediaId])).toEqual([[0, 'media-2'], [6, 'media-1']]);
+    // Shape Tween de K para K': depois de inverter, o trecho parado de K' (d' - 1 quadros) leva o rótulo e o som; o começo do tween, não.
+    const shape = tl(withSounds({ ...layer('L', [[4, R], [6, O]]), keyframes: [withTweenPart({ ...blankKeyframe(0, 4), shape: R }, { tween: 'shape' }), { ...blankKeyframe(4, 6), shape: O }] }, S, Z));
+    const back = must(reverseFrames(shape, rects(shape, 0, 0, 10), 0)).timeline.layers[0]!;
+    expect(back.keyframes.map((k) => [k.start, k.tween, k.sound?.mediaId])).toEqual([[0, 'none', 'media-2'], [5, 'shape', undefined], [9, 'none', 'media-1']]);
   });
 });

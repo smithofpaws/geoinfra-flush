@@ -20,6 +20,20 @@ export interface FlaTweenFields {
   readonly blend: 'distributive' | 'angular';
 }
 
+/** O registro do som do keyframe como o arquivo guarda (códigos crus). */
+export interface FlaFrameSound {
+  /** 0 = sem som; n = stream `M n`/`Media n`. */
+  readonly media: number;
+  readonly points: readonly (readonly [at: number, left: number, right: number])[];
+  readonly repeat: number; // u16
+  readonly sync: number; // u8
+  readonly in: number; // u32
+  readonly out: number; // u32
+  readonly tail: number; // u16
+  /** O u32 dos bytes 4..7 do último bloco do keyframe. */
+  readonly effect: number;
+}
+
 export interface FlaKeyframe {
   readonly start: number; // a partir de 0
   readonly duration: number; // >= 1
@@ -27,6 +41,8 @@ export interface FlaKeyframe {
   readonly tween: FlaTween;
   readonly script: string; // '' = sem script
   readonly sound: boolean;
+  /** O registro do som lido; ausente = o de fábrica, ou não lido (keyframe ressincronizado, XFL). */
+  readonly soundRecord?: FlaFrameSound;
   /** De baixo para cima, a forma solta primeiro (só com arestas), como a lista do original; null = conteúdo não lido (ressincronizado). */
   readonly elements: readonly FlaElement[] | null;
   /** null = sem tween (ou tween de outro tipo). */
@@ -70,6 +86,7 @@ const TWEEN_CODES: Readonly<Record<number, FlaTween>> = { 0: 'none', 1: 'classic
 const MORPH_CLASSES = new Set(['CPicMorphShape', 'CMorphSegment', 'CMorphCurve', 'CMorphHintItem', 'CObList']);
 
 interface FrameTail {
+  soundRecord?: FlaFrameSound;
   duration: number;
   tween: FlaTween;
   label: FrameLabel | null;
@@ -244,6 +261,8 @@ interface TailRest {
   customEase: CustomEase | null;
   hints: FlaKeyframe['hints'];
   blend: 'distributive' | 'angular';
+  /** O Effect do som: o u32 dos bytes 4..7 do último bloco. */
+  effect: number;
 }
 
 /** Do 1º bloco (de 16 ou 20 bytes, FRAME_RECORD; logo depois do rótulo) até o fim do keyframe: script, marcas de Comment e Anchor, Rotate, o Shape Tween e o Custom Ease (o bloco final de 12 bytes não o traz). */
@@ -258,10 +277,11 @@ function readTailRest(r: ArchiveReader, code: number, { firstBlock, lastBlock }:
   r.cstring();
   const block = r.bytes(lastBlock);
   const anchor = block[8] === 1;
+  const effect = (block[4]! | (block[5]! << 8) | (block[6]! << 16) | (block[7]! << 24)) >>> 0;
   // Bytes 12 a 15: "Use one setting for all properties"; 16 a 19: o Custom Ease está ligado e as curvas vêm depois.
   const customEase = lastBlock >= 20 && block[16] === 1 && code === 1 ? readCustomEase(r, block[12] === 1) : null;
   skipExtra(r);
-  return { script, comment, anchor, direction, times, customEase, hints, blend };
+  return { script, comment, anchor, direction, times, customEase, hints, blend, effect };
 }
 
 /**
@@ -316,18 +336,56 @@ function skipSoundInfo(r: ArchiveReader): void {
   throw new FlaReadError('Rótulo do keyframe com som não achado', r.pos);
 }
 
+/** O registro de um keyframe sem nada mudado (mídia 0, sem pontos, Repeat 1, Event, In 0, Out até o fim, 0xFFFF, Effect None). */
+export const isFactorySoundRecord = (s: FlaFrameSound): boolean =>
+  s.media === 0 && s.points.length === 0 && s.repeat === 1 && s.sync === 0 && s.in === 0 && s.out === 0x3fffffff && s.tail === 0xffff && s.effect === 0;
+
+/**
+ * O registro do som, depois dos 6 bytes de cabeça: pontos (u16 + 8 bytes cada), repetições u16, Sync u8, In u32, Out u32 e o u16 final.
+ * Só vale se ali começa a CString do rótulo e depois dela a assinatura do resto do keyframe; senão null e a posição não muda.
+ */
+function readSoundRecord(r: ArchiveReader, media: number): Omit<FlaFrameSound, 'effect'> | null {
+  const d = r.data;
+  const from = r.pos;
+  if (from + 2 > d.length) return null;
+  const count = d[from]! | (d[from + 1]! << 8);
+  const end = from + 2 + count * 8 + 13;
+  if (end + 4 > d.length) return null;
+  const q = end;
+  if (d[q] !== 0xff || d[q + 1] !== 0xfe || d[q + 2] !== 0xff || d[q + 3] === 0xff || !matchesSignature(d, q + 4 + d[q + 3]! * 2)) return null;
+  const saved = r.snapshot();
+  const n = r.u16();
+  const points = Array.from({ length: n }, () => [r.u32(), r.u16(), r.u16()] as const);
+  const repeat = r.u16();
+  const sync = r.u8();
+  const inAt = r.u32();
+  const outAt = r.u32();
+  const tail = r.u16();
+  if (r.pos !== end) {
+    r.restore(saved);
+    return null;
+  }
+  return { media, points, repeat, sync, in: inAt, out: outAt, tail };
+}
+
 /** Os campos que vêm depois de tudo no keyframe: 1d, duração, 21 bytes, rótulo e o resto (readTailRest). */
 function readFrameTail(r: ArchiveReader): FrameTail {
   const record = FRAME_RECORD[r.version('CPicFrame', Object.keys(FRAME_RECORD).map(Number))]!;
   const duration = r.u16();
   const head = r.bytes(6);
   const code = head[0]!;
-  // Som: o id da mídia vem no 5º byte e traz 8 bytes a mais antes do resto dos 21.
-  const sound = (head[4]! | (head[5]! << 8)) !== 0;
-  if (sound) skipSoundInfo(r);
-  else r.skip(15);
+  // Som: o id da mídia vem no 5º byte; o registro (pontos, repetições, Sync...) vem logo depois e termina no rótulo.
+  const media = head[4]! | (head[5]! << 8);
+  const sound = media !== 0;
+  const parsed = readSoundRecord(r, media);
+  if (!parsed) {
+    // O registro não fechou: a procura de antes (o rótulo é a primeira CString seguida da assinatura) e o som conta como não lido.
+    if (sound) skipSoundInfo(r);
+    else r.skip(15);
+  }
   const labelText = r.cstring();
   const rest = readTailRest(r, code, record);
+  const soundRec = parsed ? { ...parsed, effect: rest.effect } : null;
   const rawEase = (head[2]! | (head[3]! << 8)) << 16 >> 16;
   return {
     duration,
@@ -335,6 +393,7 @@ function readFrameTail(r: ArchiveReader): FrameTail {
     label: makeLabel(labelText, rest.comment, rest.anchor),
     script: rest.script,
     sound,
+    ...(soundRec && !isFactorySoundRecord(soundRec) ? { soundRecord: soundRec } : {}),
     tweenFields: tweenFieldsOf(code, head[1]!, rawEase, rest),
     hints: code === 2 ? rest.hints : [],
   };
@@ -444,7 +503,7 @@ function readFrame(r: ArchiveReader, start: number, state: PageState): FlaKeyfra
     const identity = matrix.length === 6 && matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1 && matrix[4] === 0 && matrix[5] === 0;
     if (data.edgeCount > 0) elements.push(identity ? { kind: 'shape', data } : { kind: 'shape', data, matrix });
     elements.push(...base.children);
-    return { start, duration: tail.duration, label: tail.label, tween: tail.tween, script: tail.script, sound: tail.sound, elements, tweenFields: tail.tweenFields, hints: tail.hints };
+    return { start, duration: tail.duration, label: tail.label, tween: tail.tween, script: tail.script, sound: tail.sound, ...(tail.soundRecord ? { soundRecord: tail.soundRecord } : {}), elements, tweenFields: tail.tweenFields, hints: tail.hints };
   } catch (e) {
     if (!(e instanceof FlaReadError)) throw e;
     r.restore(saved);

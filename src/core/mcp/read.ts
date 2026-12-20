@@ -1,7 +1,7 @@
 // As ferramentas de leitura do MCP: funções puras sobre o McpWorld. Coordenadas em px do palco na grade de twips, como o Info; as
 // caixas são as de groupBounds/shapeBounds (sem o traço). Nada aqui muda o documento. Puro (sem DOM, Electron nem Node).
 import type { Matrix } from '../affine';
-import { keyframeAt, timelineFrameCount, type Doc, type FrameContent, type GroupElement, type Keyframe, type Timeline } from '../document';
+import { keyframeAt, SOUND_LOOP, timelineFrameCount, type Doc, type FrameContent, type FrameSound, type GroupElement, type Keyframe, type Timeline } from '../document';
 import { alphaPercent, parseColor } from '../color';
 import { segmentBounds, type Box, type Point } from '../geometry';
 import { floatingAtOffset, stageParts, stagePartFrame } from '../selection';
@@ -200,6 +200,12 @@ export function listScenes(world: McpWorld, args: Args): McpOutcome {
 
 const tweenName = (k: Keyframe): string => k.tween;
 
+/** O som do keyframe: o item da Library (null = None), Sync, Loop, Repeat e Effect. */
+function soundOut(s: FrameSound, doc: Doc): Json {
+  const item = mediaItemsOf(doc).find((m) => m.kind === 'sound' && m.id === s.mediaId);
+  return { item: item ? { id: item.id, name: item.name } : null, sync: s.sync, loop: s.repeat === SOUND_LOOP, repeat: s.repeat === SOUND_LOOP ? 1 : s.repeat, effect: s.effect };
+}
+
 export function getTimeline(world: McpWorld, args: Args): McpOutcome {
   const t = resolveTarget(world, args, { frame: false });
   if (!t.ok) return t;
@@ -223,6 +229,7 @@ export function getTimeline(world: McpWorld, args: Args): McpOutcome {
             tween: tweenName(k),
             ...(k.ease !== undefined ? { ease: k.ease } : {}),
             ...(k.label ? { label: { name: k.label.name, type: k.label.type } } : {}),
+            ...(k.sound ? { sound: soundOut(k.sound, t.value.doc) } : {}),
             empty: k.shape.edges.length === 0 && k.elements.length === 0,
           })),
     };

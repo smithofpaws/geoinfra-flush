@@ -69,7 +69,7 @@ export const MCP_INSTRUCTIONS =
   `given), like the ${APP_NAME} tools do; each call that changes the document is one Undo step with the History line of the matching tool. ` +
   'Coordinates are the same as the reading tools use. ' +
   'The Timeline tools (insert_layer, delete_layer, set_layer, move_layer, insert_frames, insert_keyframe, remove_frames, clear_keyframe, ' +
-  'set_frame_label, create_tween, set_tween, remove_tween, go_to_frame, play, stop, set_document_properties) act on the front document, in the ' +
+  'set_frame_label, set_frame_sound, create_tween, set_tween, remove_tween, go_to_frame, play, stop, set_document_properties) act on the front document, in the ' +
   'scene or symbol being edited. A cell range is layer/toLayer by frame/endFrame (frames start at 1), like selecting the cells and using the ' +
   'command. Each call that changes the document is one Undo step; go_to_frame, play and stop are not. ' +
   'import_svg imports an SVG file or text like File > Import (Import to Stage or Import to Library): each drawn element becomes a drawing object inside one group, ' +

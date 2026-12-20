@@ -301,9 +301,9 @@ export function settle(slots: Slot[]): Slot[] {
 }
 
 /**
- * A camada refeita a partir dos quadros: um keyframe por trecho (cabeça ou troca de conteúdo). Mesma camada se nada mudou. O rótulo do
- * keyframe K fica nos trechos que começam num `head` de K sem `split`; se nenhum começa assim (o keyframe original saiu), no primeiro
- * trecho de K; nos outros trechos de K o rótulo cai. Um keyframe antigo só é reaproveitado (===) num trecho sem corte e com o mesmo rótulo.
+ * A camada refeita a partir dos quadros: um keyframe por trecho (cabeça ou troca de conteúdo). Mesma camada se nada mudou. O rótulo e o som do
+ * keyframe K ficam nos trechos que começam num `head` de K sem `split`; se nenhum começa assim (o keyframe original saiu), no primeiro
+ * trecho de K; nos outros trechos de K o rótulo e o som caem. Um keyframe antigo só é reaproveitado (===) num trecho sem corte e sem rótulo ou som que se perderiam.
  */
 export function rebuild(l: Layer, slots: readonly Slot[]): Layer {
   const runs: { src: Keyframe; from: number; to: number; own: boolean }[] = [];
@@ -319,11 +319,11 @@ export function rebuild(l: Layer, slots: readonly Slot[]): Layer {
   const keys = runs.map((r) => {
     const first = !seen.has(r.src);
     seen.add(r.src);
-    const { label, ...bare } = r.src;
-    const keepLabel = !!label && (r.own || (first && !original.has(r.src)));
+    const { label, sound, ...bare } = r.src;
+    const keep = r.own || (first && !original.has(r.src));
     const old = l.keyframes.find((k) => k === r.src && k.start === r.from && k.duration === r.to - r.from);
-    if (old && (!label || (keepLabel && r.own))) return old;
-    return { ...bare, ...(keepLabel ? { label } : {}), start: r.from, duration: r.to - r.from } as Keyframe;
+    if (old && ((!label && !sound) || (keep && r.own))) return old;
+    return { ...bare, ...(keep && label ? { label } : {}), ...(keep && sound ? { sound } : {}), start: r.from, duration: r.to - r.from } as Keyframe;
   });
   const same = keys.length === l.keyframes.length && keys.every((k, i) => k === l.keyframes[i]);
   return same ? l : { ...l, keyframes: keys };
@@ -340,11 +340,11 @@ export const withLayers = (t: Timeline, changed: Map<number, Layer>): Timeline =
 };
 
 /** O keyframe novo no quadro `at`: cópia do conteúdo de `from` (mesmos objetos, `elements` num array novo) ou vazio. */
-// O rótulo não vai junto (não como o original: o keyframe novo nasce sem).
+// O rótulo e o som não vão junto (como o original: o keyframe novo nasce sem).
 // O Graphic de dentro continua o Looping (continueLooping): o keyframe novo grava o First que segue a sequência.
 const freshKeyframe = (from: Keyframe | undefined, at: number, blank: boolean, library: readonly SymbolItem[]): Keyframe => {
   if (blank || !from) return blankKeyframe(at);
-  const { label: _label, ease: _ease, blend: _blend, classic: _classic, hints: _hints, ...rest } = from;
+  const { label: _label, sound: _sound, ease: _ease, blend: _blend, classic: _classic, hints: _hints, ...rest } = from;
   return { ...rest, start: at, duration: 1, tween: 'none', elements: from.elements.map((e) => continueLooping(e, at - from.start, library)) };
 };
 

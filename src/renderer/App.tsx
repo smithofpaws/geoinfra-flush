@@ -309,6 +309,7 @@ import { FileInfoDialog } from './components/FileInfoDialog';
 import { exportSource } from '../core/exportImage';
 import { useTimelineActions } from './timelineActions';
 import { CLIPBOARD_MENU_COMMANDS, FRAME_MENU_COMMANDS, TWEEN_MENU_COMMANDS, useFrameActions, type FrameAction } from './frameActions';
+import { soundField } from '../core/frameSound';
 import { insertTweenMenu, tweenField } from '../core/tweenFrames';
 import { STAGE_CLIPBOARD_MENU, useStageClipboard } from './stageClipboardActions';
 import { useHistoryActions } from './historyActions';
@@ -4819,6 +4820,10 @@ export function App() {
             onFrameTween={frames.editTween}
             onFrameTweenLive={frames.liveTween}
             onFrameTweenDrag={frames.dragTween}
+            frameSound={soundField(doc.media ?? [], doc.timelines[0]!, playback.playing ? null : cells)}
+            onFrameSound={frames.editSound}
+            onFrameSoundLive={frames.liveSound}
+            onFrameSoundDrag={frames.dragSound}
             onSetPosition={setSelectionPosition}
             onSetSize={setSelectionSize}
             constrain={tpanel.constrain}

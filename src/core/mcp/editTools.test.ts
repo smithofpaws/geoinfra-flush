@@ -24,8 +24,8 @@ describe('catálogo de edição', () => {
     for (const name of ['draw_rectangle', 'draw_oval', 'draw_line', 'draw_path', 'add_text', 'move_selection', 'transform_selection', 'group_selection', 'ungroup_selection', 'convert_to_symbol', 'import_svg', 'import_dxf'])
       expect(def(name).annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
     for (const name of ['set_fill', 'set_stroke', 'delete_selection', 'break_apart']) expect(def(name).annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
-    expect(MCP_TOOLS.slice(0, 44)).toEqual([...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS]);
-    expect(new Set(MCP_TOOLS.map((t) => t.name)).size).toBe(53);
+    expect(MCP_TOOLS.slice(0, 45)).toEqual([...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS]);
+    expect(new Set(MCP_TOOLS.map((t) => t.name)).size).toBe(54);
     expect(isEditTool('draw_path')).toBe(true);
     expect(isEditTool('get_selection')).toBe(false);
     expect(MCP_INSTRUCTIONS).toContain('one Undo step');

@@ -1,7 +1,7 @@
 // Quadros e keyframes: seleção de células, F5, F6, F7, Shift+F5, Shift+F6, arrastar, o que a grade desenha, o painel Frame e a
 // orquestração do App. As cenas B1 e B2 são as do original;
 import { describe, expect, it } from 'vitest';
-import { blankKeyframe, createDocument, createLayer, frameContentAt, layerFrameCount, type Doc, type GroupElement, type Keyframe, type Layer, type Timeline } from './document';
+import { FACTORY_FRAME_SOUND, blankKeyframe, createDocument, createLayer, frameContentAt, layerFrameCount, withFrameSound, type Doc, type FrameSound, type GroupElement, type Keyframe, type Layer, type Timeline } from './document';
 import { loopingSceneOf } from './loopingScenario';
 import { enterScope } from './editInPlace';
 import {
@@ -1004,5 +1004,50 @@ describe('Span based selection (Preferences > General)', () => {
     // Pasta: como hoje.
     const withFolder = tl(folder('Folder 1'), layer('Layer 3', [[4, RECT]], { parentId: 'Folder 1' }));
     expect(pressCell(withFolder, null, none, { layer: 0, frame: 2 }, 'none', span)).toEqual(pressCell(withFolder, null, none, { layer: 0, frame: 2 }, 'none'));
+  });
+});
+
+describe('o som do keyframe nas operações de quadro', () => {
+  const S: FrameSound = { ...FACTORY_FRAME_SOUND, mediaId: 'media-1', sync: 'start', repeat: 3 };
+  const Z: FrameSound = { ...FACTORY_FRAME_SOUND, mediaId: 'media-2', sync: 'stream', repeat: 32767 };
+  const withSounds = (l: Layer, ...sounds: (FrameSound | null)[]): Layer => ({ ...l, keyframes: l.keyframes.map((k, i) => withFrameSound(k, sounds[i] ?? null)) });
+  const soundsOf = (l: Layer): (string | undefined)[] => l.keyframes.map((k) => k.sound?.mediaId);
+
+  it('F6, F7 e Convert to Keyframes criam keyframes sem som', () => {
+    const t = tl(withSounds(layer('L', [[10, RECT]]), S));
+    for (const blank of [false, true]) {
+      const r = must(convertToKeyframes(t, rects(t, 0, 0, 3), 0, 0, blank));
+      expect(soundsOf(r.timeline.layers[0]!)).toEqual(['media-1', undefined, undefined]);
+    }
+    const f6 = must(insertKeyframeAt(t, rects(t, 0, 4, 5), 4, 0, false));
+    expect(soundsOf(f6.timeline.layers[0]!)).toEqual(['media-1', undefined]);
+    const f7 = must(insertKeyframeAt(t, rects(t, 0, 4, 5), 4, 0, true));
+    expect(soundsOf(f7.timeline.layers[0]!)).toEqual(['media-1', undefined]);
+  });
+
+  it('F5 e Remove Frames mantêm o som e Clear Keyframe junta o trecho ao anterior, que fica com o som dele', () => {
+    const t = tl(withSounds(layer('L', [[5, RECT], [5, OVAL]]), S, Z));
+    expect(soundsOf(must(insertFrames(t, rects(t, 0, 2, 3), 2)).timeline.layers[0]!)).toEqual(['media-1', 'media-2']);
+    expect(soundsOf(must(removeFrames(t, rects(t, 0, 7, 8), 7)).timeline.layers[0]!)).toEqual(['media-1', 'media-2']);
+    expect(soundsOf(must(clearKeyframes(t, rects(t, 0, 5, 6), 5)).timeline.layers[0]!)).toEqual(['media-1']);
+    // No primeiro quadro o trecho seguinte volta ao quadro 1 com o som dele.
+    const first = must(clearKeyframes(t, rects(t, 0, 0, 1), 0)).timeline.layers[0]!;
+    expect(first.keyframes.map((k) => [k.start, k.sound?.mediaId])).toEqual([[0, 'media-2']]);
+  });
+
+  it('arrastar o keyframe leva o som dele e Alt+arrastar copia; o quadro comum que chega como keyframe também leva o som', () => {
+    const t = tl(withSounds(layer('L', [[5, RECT], [10, OVAL]]), S, Z));
+    const none = singleLayer(0);
+    const moved = moveFrames(t, rects(t, 0, 5, 6), none, { layer: 0, frame: 5 }, { layer: 0, frame: 7 }, false);
+    if (moved.kind !== 'moved') throw new Error('devia mover');
+    expect(moved.result.timeline.layers[0]!.keyframes.map((k) => [k.start, k.sound?.mediaId])).toEqual([[0, 'media-1'], [7, 'media-2']]);
+    const copied = moveFrames(t, rects(t, 0, 0, 1), none, { layer: 0, frame: 0 }, { layer: 0, frame: 8 }, true);
+    if (copied.kind !== 'moved') throw new Error('devia copiar');
+    expect(soundsOf(copied.result.timeline.layers[0]!)).toEqual(['media-1', 'media-2', 'media-1']);
+    // Um quadro do meio de um trecho com som, arrastado para outra camada, chega como keyframe com o som do trecho.
+    const two = tl(withSounds(layer('A', [[10, RECT]]), S), layer('B', [[10, null]]));
+    const across = moveFrames(two, rects(two, 0, 4, 5), singleLayer(0), { layer: 0, frame: 4 }, { layer: 1, frame: 2 }, true);
+    if (across.kind !== 'moved') throw new Error('devia copiar');
+    expect(across.result.timeline.layers[1]!.keyframes.map((k) => [k.start, k.sound?.mediaId])).toEqual([[0, undefined], [2, 'media-1']]);
   });
 });

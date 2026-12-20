@@ -2028,14 +2028,16 @@ type Action =
   // O player da página do Test Movie: failed (#panic presente ou não), menuVisible (#context-menu-overlay sem .hidden e com visibility visível), contains/lacks como em playerTexts.
   | { expectTestMoviePlayer: { failed?: boolean; menuVisible?: boolean; contains?: string[]; lacks?: string[] } }
   // `right` aperta, anda e solta com o botão direito (o menu de contexto do palco abre ao soltar).
-  | { drag: [StagePoint, StagePoint]; pressed?: boolean; right?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; window?: 'test' }
+  // `middle`: o botão do meio (movimentos sempre com o botão do meio apertado); não vale com `right`.
+  | { drag: [StagePoint, StagePoint]; pressed?: boolean; right?: boolean; middle?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; window?: 'test' }
   // Arraste passando pelos pontos dados (lápis, pincel e Free Transform), com o botão apertado o tempo todo.
   // `hold`: não solta o botão no fim (para capturar a tela no meio do arraste); `{ up: true }` solta no último ponto.
   // `altFrom`: índice do ponto do caminho a partir do qual os movimentos levam o Alt (o botão desceu sem Alt: o Alt da Pen
   // no meio do arraste); sem ele, o `alt` vale desde o aperto. `altUntil`: o aperto e os movimentos até o ponto de índice menor que
   // ele levam o Alt, os seguintes e o soltar não (o Alt solto antes de soltar o botão).
-  | { path: StagePoint[]; pressed?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; hold?: boolean; altFrom?: number; altUntil?: number }
-  | { up: true }
+  // `middle`: o botão do meio em vez do esquerdo; com `hold` fica apertado ao lado do esquerdo e `{ up: true, middle: true }` o solta.
+  | { path: StagePoint[]; pressed?: boolean; middle?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; hold?: boolean; altFrom?: number; altUntil?: number }
+  | { up: true; middle?: boolean }
   // Espera `wait` ms sem mandar evento (a reprodução anda sozinha).
   | { wait: number }
   // Move o mouse sem apertar botão (o elástico do Polygon Mode do Lasso).
@@ -2068,7 +2070,8 @@ type Action =
   // `cursorIncludes` confere só um pedaço do cursor calculado (o final `x y, default` dos cursores desenhados pelo programa, que são url("data:…")).
   | { expectCursor: string; at?: [number, number]; cursor?: string; cursorIncludes?: string }
   // `right`: o botão direito, que abre o menu de contexto do palco; com um arraste preso (`path` com `hold`) é o botão direito no meio do arraste.
-  | { click: StagePoint; double?: boolean; right?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; window?: 'test' }
+  // `middle`: o botão do meio; com `hold` aperta e fica (o `up` com `middle` solta).
+  | { click: StagePoint; double?: boolean; right?: boolean; middle?: boolean; hold?: boolean; shift?: boolean; ctrl?: boolean; alt?: boolean; window?: 'test' }
   // O endereço que o clique num link do filme entregaria ao navegador (http, https, mailto); null = nenhum endereço novo em `timeout` ms (padrão 1500).
   | { expectBrowserOpen: string | null; timeout?: number }
   // Resposta do próximo diálogo de arquivo.
@@ -3533,7 +3536,7 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
     const y = Math.max(0, snap(box.top - pad));
     return { x, y, width: Math.min(box.width, snap(box.right + pad)) - x, height: Math.min(box.height, snap(box.bottom + pad)) - y };
   };
-  type Modifier = 'control' | 'shift' | 'alt' | 'isautorepeat';
+  type Modifier = 'control' | 'shift' | 'alt' | 'isautorepeat' | 'leftbuttondown' | 'middlebuttondown';
   const modifiersOf = (a: { ctrl?: boolean; shift?: boolean; alt?: boolean }): Modifier[] => [
     ...(a.ctrl ? ['control' as const] : []),
     ...(a.shift ? ['shift' as const] : []),
@@ -3541,6 +3544,10 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
   ];
   /** O arraste com o botão preso (`hold`): onde está o mouse e com quais modificadores. */
   let held: { at: { x: number; y: number }; modifiers: Modifier[] } | null = null;
+  /** O botão do meio preso ao lado do esquerdo (ou sozinho): `path` e `click` com `middle` e `hold`; `{ up: true, middle: true }` o solta. */
+  let heldMiddle: { at: { x: number; y: number }; modifiers: Modifier[] } | null = null;
+  /** Os botões presos que o Chromium precisa saber nos movimentos e nos soltares de um acorde; vazio sem o meio envolvido, para não mudar os roteiros de hoje. */
+  const chordButtons = (): ('leftbuttondown' | 'middlebuttondown')[] => (heldMiddle ? [...(held ? ['leftbuttondown' as const] : []), 'middlebuttondown' as const] : []);
   /** As teclas que um `key` com `hold` deixou apertadas e o `keyUp` ainda não soltou, cada uma com o modificador que vale (Control, Shift e Alt) ou null. */
   const heldKeys = new Map<string, Modifier | null>();
   const modifierOfKey = (key: string): Modifier | null => new Map<string, Modifier>([['control', 'control'], ['shift', 'shift'], ['alt', 'alt']]).get(key.toLowerCase()) ?? null;
@@ -3676,21 +3683,23 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
         if (!(diff <= maxMs)) e2eFail(`expectPerfMedian: ${phases} passa ${diff.toFixed(2)} ms de ${than} (máximo ${maxMs} ms)`);
       }
     } else if ('moveHeld' in action) {
-      if (!held) throw new Error('moveHeld: nenhum arraste com o botão preso (hold)');
+      const base = held ?? heldMiddle;
+      if (!base) throw new Error('moveHeld: nenhum arraste com o botão preso (hold)');
       const toClient = await stageToClient();
-      let at: { x: number; y: number } = held.at;
+      let at: { x: number; y: number } = base.at;
       for (const b of action.moveHeld.map(toClient)) {
         const a = at;
         for (let k = 1; k <= 4; k++) {
           await tick();
-          sendView(wc, { type: 'mouseMove', x: Math.round(a.x + ((b.x - a.x) * k) / 4), y: Math.round(a.y + ((b.y - a.y) * k) / 4), button: 'left', modifiers: [...held.modifiers, 'leftbuttondown'] });
+          sendView(wc, { type: 'mouseMove', x: Math.round(a.x + ((b.x - a.x) * k) / 4), y: Math.round(a.y + ((b.y - a.y) * k) / 4), button: heldMiddle && !held ? 'middle' : 'left', modifiers: [...base.modifiers, ...(heldMiddle ? chordButtons() : ['leftbuttondown' as const])] });
         }
         at = { x: Math.round(b.x), y: Math.round(b.y) };
       }
-      held = { at, modifiers: held.modifiers };
+      if (held) held = { at, modifiers: held.modifiers };
+      if (heldMiddle) heldMiddle = { at, modifiers: heldMiddle.modifiers };
     } else if ('wheel' in action) {
       const p = (await stageToClient())(action.wheel);
-      sendView(wc, { type: 'mouseWheel', x: Math.round(p.x), y: Math.round(p.y), deltaX: action.deltaX ?? 0, deltaY: action.deltaY, modifiers: held ? [...held.modifiers, 'leftbuttondown'] : [] });
+      sendView(wc, { type: 'mouseWheel', x: Math.round(p.x), y: Math.round(p.y), deltaX: action.deltaX ?? 0, deltaY: action.deltaY, modifiers: held ? [...held.modifiers, 'leftbuttondown', ...chordButtons().filter((b) => b !== 'leftbuttondown')] : [] });
       await wc.executeJavaScript(TWO_FRAMES);
     } else if ('deviceScale' in action) {
       if (action.deviceScale === null) wc.disableDeviceEmulation();
@@ -4397,10 +4406,17 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
     } else if ('click' in action) {
       const p = (await stageToClient())(action.click);
       const modifiers = modifiersOf(action);
-      const button = action.right ? 'right' : 'left';
+      if (action.middle && action.right) throw new Error('click: middle não vale com right');
+      const button = action.middle ? 'middle' : action.right ? 'right' : 'left';
+      // Com o esquerdo preso, o Chromium só trata o meio como acorde se os eventos dizem que o esquerdo segue apertado.
+      const withLeft: Modifier[] = action.middle && held ? [...modifiers, 'leftbuttondown'] : modifiers;
       for (let n = 1; n <= (action.double ? 2 : 1); n++) {
-        sendView(wc, { type: 'mouseDown', ...p, button, clickCount: n, modifiers });
-        sendView(wc, { type: 'mouseUp', ...p, button, clickCount: n, modifiers });
+        sendView(wc, { type: 'mouseDown', ...p, button, clickCount: n, modifiers: withLeft });
+        if (action.middle && action.hold) {
+          heldMiddle = { at: { x: Math.round(p.x), y: Math.round(p.y) }, modifiers };
+          break;
+        }
+        sendView(wc, { type: 'mouseUp', ...p, button, clickCount: n, modifiers: withLeft });
         await tick();
       }
     } else if ('hoverOn' in action) {
@@ -4508,9 +4524,13 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       }
       if ('by' in action && action.hold) held = { at: to, modifiers: [] };
       else sendView(wc, { type: 'mouseUp', ...to, button: 'left', clickCount: 1 });
+    } else if ('up' in action && action.middle) {
+      if (!heldMiddle) throw new Error('up: nenhum botão do meio preso (hold)');
+      sendView(wc, { type: 'mouseUp', ...heldMiddle.at, button: 'middle', clickCount: 1, modifiers: [...heldMiddle.modifiers, ...(held ? ['leftbuttondown' as const] : [])] });
+      heldMiddle = null;
     } else if ('up' in action) {
       if (!held) throw new Error('up: nenhum arraste com o botão preso (hold)');
-      sendView(wc, { type: 'mouseUp', ...held.at, button: 'left', clickCount: 1, modifiers: held.modifiers });
+      sendView(wc, { type: 'mouseUp', ...held.at, button: 'left', clickCount: 1, modifiers: [...held.modifiers, ...(heldMiddle ? ['middlebuttondown' as const] : [])] });
       held = null;
     } else if ('move' in action) {
       const p = (await stageToClient())(action.move);
@@ -4522,29 +4542,37 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       const altAt = (i: number) => (action.altFrom === undefined ? !!action.alt : i >= action.altFrom) && (action.altUntil === undefined || i < action.altUntil);
       // `pressed` (como no drag) leva o botão apertado nos movimentos: sem ele o Chromium solta a captura do ponteiro e o soltar de um traço todo no cinza não chega ao canvas.
       const modifiersAt = (i: number) => modifiersOf({ ...action, alt: altAt(i) });
-      sendView(wc, { type: 'mouseDown', ...pts[0]!, button: 'left', clickCount: 1, modifiers: modifiersAt(0) });
+      // Com `middle` o botão é o do meio e os movimentos sempre dizem que ele segue apertado (e o esquerdo, se há um preso).
+      const pathButton = action.middle ? 'middle' : 'left';
+      const downMods = (i: number): Modifier[] => (action.middle ? [...modifiersAt(i), ...(held ? ['leftbuttondown' as const] : [])] : modifiersAt(i));
+      const moveMods = (i: number): Modifier[] =>
+        action.middle ? [...modifiersAt(i), ...(held ? ['leftbuttondown' as const] : []), 'middlebuttondown'] : action.pressed ? [...modifiersAt(i), 'leftbuttondown'] : modifiersAt(i);
+      sendView(wc, { type: 'mouseDown', ...pts[0]!, button: pathButton, clickCount: 1, modifiers: downMods(0) });
       for (let i = 1; i < pts.length; i++) {
         const [a, b] = [pts[i - 1]!, pts[i]!];
         for (let k = 1; k <= 4; k++) {
           await tick();
-          sendView(wc, { type: 'mouseMove', x: Math.round(a.x + ((b.x - a.x) * k) / 4), y: Math.round(a.y + ((b.y - a.y) * k) / 4), button: 'left', modifiers: action.pressed ? [...modifiersAt(i), 'leftbuttondown'] : modifiersAt(i) });
+          sendView(wc, { type: 'mouseMove', x: Math.round(a.x + ((b.x - a.x) * k) / 4), y: Math.round(a.y + ((b.y - a.y) * k) / 4), button: pathButton, modifiers: moveMods(i) });
         }
       }
       const modifiers = modifiersAt(pts.length - 1);
-      if (action.hold) held = { at: pts.at(-1)!, modifiers };
+      if (action.middle && action.hold) heldMiddle = { at: pts.at(-1)!, modifiers };
+      else if (action.middle) sendView(wc, { type: 'mouseUp', ...pts.at(-1)!, button: 'middle', clickCount: 1, modifiers: downMods(pts.length - 1) });
+      else if (action.hold) held = { at: pts.at(-1)!, modifiers };
       else sendView(wc, { type: 'mouseUp', ...pts.at(-1)!, button: 'left', clickCount: 1, modifiers });
     } else {
       const toClient = await stageToClient();
       const modifiers = modifiersOf(action);
       const [from, to] = action.drag.map(toClient) as [{ x: number; y: number }, { x: number; y: number }];
       // Com `right` o botão apertado o tempo todo é o direito (os movimentos o dizem ao Chromium, como o `leftbuttondown`).
-      const button = action.right ? 'right' : 'left';
+      if (action.middle && action.right) throw new Error('drag: middle não vale com right');
+      const button = action.middle ? 'middle' : action.right ? 'right' : 'left';
       sendView(wc, { type: 'mouseDown', ...from, button, clickCount: 1, modifiers });
       for (let i = 1; i <= 5; i++) {
         await tick();
         const p = { x: Math.round(from.x + ((to.x - from.x) * i) / 5), y: Math.round(from.y + ((to.y - from.y) * i) / 5) };
         // `pressed`: o Chromium sabe que o botão segue apertado (ver dragOn); sem isso a captura do ponteiro morre no 1º passo e um arraste que sai do elemento não solta nele.
-        sendView(wc, { type: 'mouseMove', ...p, button, modifiers: action.right ? [...modifiers, 'rightbuttondown'] : action.pressed ? [...modifiers, 'leftbuttondown'] : modifiers });
+        sendView(wc, { type: 'mouseMove', ...p, button, modifiers: action.middle ? [...modifiers, 'middlebuttondown'] : action.right ? [...modifiers, 'rightbuttondown'] : action.pressed ? [...modifiers, 'leftbuttondown'] : modifiers });
       }
       sendView(wc, { type: 'mouseUp', ...to, button, clickCount: 1, modifiers });
     }
@@ -4558,6 +4586,12 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       sendView(wc, { type: 'keyUp', keyCode: key, modifiers: heldModifiers() });
     }
     e2eFail(`o roteiro terminou com tecla segurada (falta o keyUp): ${left.join(', ')}`);
+  }
+  // Botão do meio preso que o roteiro não soltou: solta e reprova, como as teclas seguradas.
+  if (heldMiddle) {
+    sendView(wc, { type: 'mouseUp', ...heldMiddle.at, button: 'middle', clickCount: 1, modifiers: heldMiddle.modifiers });
+    heldMiddle = null;
+    e2eFail('o roteiro terminou com o botão do meio preso (falta o up com middle)');
   }
   if (exitExpectation) {
     // O gesto de fechar já foi feito: dá até 3 s para a janela principal fechar (finishExpectedExit sai do programa).

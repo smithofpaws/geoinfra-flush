@@ -5,6 +5,8 @@ import type { BlendMode } from '../blend';
 import { type AdvancedFields, type ColorEffect } from '../colorEffect';
 import {
   FACTORY_CLASSIC,
+  soundWithoutMedia,
+  type FrameSound,
   type BitmapItem,
   type FontItem,
   type GroupElement,
@@ -26,7 +28,8 @@ import { emptyShape } from '../shape';
 import type { FlaItemId } from './contents';
 import type { FlaColorEffect, FlaElement, FlaTextRun } from './elements';
 import { type FlaFontEntry, fontStyleFromFlags } from './fontRecord';
-import type { FlaKeyframe, FlaPage } from './page';
+import type { FlaFrameSound, FlaKeyframe, FlaPage } from './page';
+import { soundEffectFromCode, soundSyncFromCode } from '../frameSound';
 import { flaMatrix, pivotFromFla, relativeMatrix } from './matrices';
 import type { FlaBitmapStream } from './media';
 import type { FlaTree } from './tree';
@@ -37,11 +40,31 @@ export interface FlaRefs {
   /** Só os bitmaps (som não vira instância). */
   readonly media: ReadonlyMap<number, string>;
   /** Onde a imagem fica no espaço da matriz (FlaBitmapStream.natural) dos bitmaps que não têm a caixa de sempre (o colado de outro programa no CS3), por `n`. */
+  /** n da stream `M n` → id do SoundItem (só os sons lidos). */
+  readonly sound?: ReadonlyMap<number, string>;
   readonly mediaNatural?: ReadonlyMap<number, NonNullable<FlaBitmapStream['natural']>>;
   readonly missing: { count: number };
 }
 
 const px = (twips: number): number => twips / 20;
+
+/** O som do modelo a partir do registro: mídia que não está em refs.sound → soundWithoutMedia (e refs.missing.count++ quando n ≠ 0). */
+export function frameSoundFromFla(r: FlaFrameSound | undefined, refs: FlaRefs): FrameSound | null {
+  if (!r) return null;
+  const mediaId = r.media === 0 ? undefined : refs.sound?.get(r.media);
+  if (r.media !== 0 && mediaId === undefined) refs.missing.count++;
+  const s: FrameSound = {
+    ...(mediaId !== undefined ? { mediaId } : {}),
+    sync: soundSyncFromCode(r.sync),
+    repeat: r.repeat,
+    effect: soundEffectFromCode(r.effect),
+    envelope: r.points.map(([at, left, right]) => ({ at, left, right })),
+    in: r.in,
+    out: r.out,
+    tail: r.tail,
+  };
+  return mediaId === undefined ? soundWithoutMedia(s) : s;
+}
 
 // ---- Color Effect ----
 
@@ -364,6 +387,7 @@ export function libraryFromFla(
   const refs: FlaRefs = {
     symbol: new Map(tree.symbols.map((s, i) => [s.entry.n, symbolId[i]!])),
     media: new Map(tree.media.flatMap((m, i) => (mediaItems[i]?.kind === 'bitmap' ? [[m.entry.n, mediaId[i]!] as const] : []))),
+    sound: new Map(tree.media.flatMap((m, i) => (mediaItems[i]?.kind === 'sound' ? [[m.entry.n, mediaId[i]!] as const] : []))),
     mediaNatural: new Map(tree.media.flatMap((m, i) => (mediaItems[i]?.kind === 'bitmap' && m.bitmap?.natural ? [[m.entry.n, m.bitmap.natural] as const] : []))),
     missing: { count: 0 },
   };

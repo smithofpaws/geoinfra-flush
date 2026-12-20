@@ -31,6 +31,13 @@ import {
   type FrameElement,
   type FrameLabel,
   type FrameLabelType,
+  type FrameSound,
+  type SoundSync,
+  type SoundEffect,
+  type SoundEnvelopePoint,
+  FACTORY_FRAME_SOUND,
+  SOUND_REPEAT_MAX,
+  withFrameSound,
   type Keyframe,
   type Layer,
   type ShapeHint,
@@ -83,8 +90,9 @@ export const NFL_FORMAT = 'flush-document';
  * danificado" no `media` de `kind: 'font'`; o resto continua `version: 1` e abre nas versões velhas.
  * 3 desde o  (telas): só o documento de telas grava `version: 3`; um Flush de versão 2 recusa o arquivo com "newer version" em vez de abrir sem as telas.
  * 4 desde a hachura (preenchimento ou símbolo Hatch): só o documento com hachura grava `version: 4`; um Flush de versão 3 recusa em vez de abrir sem ela e regravar sem ela.
+ * 5 desde o som no keyframe: só o documento com som grava `version: 5`; um Flush de versão 4 recusa em vez de abrir sem ele e regravar sem ele.
  */
-export const NFL_VERSION = 4;
+export const NFL_VERSION = 5;
 export const NFL_EXTENSION = '.nfl';
 
 export type NflErrorCode = 'invalid-json' | 'not-document' | 'newer-version' | 'invalid-content';
@@ -304,6 +312,19 @@ function classicToJson(o: ClassicTweenOptions): object {
   };
 }
 
+function soundToJson(s: FrameSound): object {
+  return {
+    ...(s.mediaId !== undefined ? { media: s.mediaId } : {}),
+    sync: s.sync,
+    repeat: s.repeat,
+    effect: s.effect,
+    envelope: s.envelope.map((p) => [p.at, p.left, p.right]),
+    in: s.in,
+    out: s.out,
+    tail: s.tail,
+  };
+}
+
 function keyframeToJson(k: Keyframe): object {
   const runs = runTable(k.shape);
   return {
@@ -315,6 +336,7 @@ function keyframeToJson(k: Keyframe): object {
     ...(k.tween === 'shape' && k.hints?.length ? { hints: k.hints.map((h) => ({ start: point(h.start), end: point(h.end) })) } : {}),
     ...(k.tween === 'classic' && k.classic ? { classic: classicToJson(classicOptionsOf(k)) } : {}),
     ...(k.label ? { label: { name: k.label.name, type: k.label.type } } : {}),
+    ...(k.sound ? { sound: soundToJson(k.sound) } : {}),
     elements: k.elements.map(groupToJson),
     ...runsToJson(runs),
     edges: k.shape.edges.map((e) => edgeToJson(e, runs)),
@@ -408,6 +430,12 @@ const timelineHasHatch = (t: Timeline): boolean => t.layers.some((l) => l.keyfra
 /** O documento tem hachura: um preenchimento (cenas, telas, símbolos e grupos) ou um símbolo Hatch. */
 const documentHasHatch = (doc: Doc): boolean => !!doc.library?.some((i) => i.hatch === true || timelineHasHatch(i.timeline)) || [...doc.timelines, ...screenTimelines(doc)].some(timelineHasHatch);
 
+/** O documento tem som em algum keyframe (cenas, telas e símbolos). */
+const documentHasFrameSound = (doc: Doc): boolean => {
+  const has = (t: Timeline): boolean => t.layers.some((l) => l.keyframes.some((k) => k.sound !== undefined));
+  return !!doc.library?.some((i) => has(i.timeline)) || [...doc.timelines, ...screenTimelines(doc)].some(has);
+};
+
 /** Texto JSON do arquivo .nfl (2 espaços de indentação, terminado em "\n"). Não grava `doc.name`. */
 export function serializeDocument(doc: Doc, fonts: readonly EmbeddedFont[] = doc.embeddedFonts ?? []): string {
   // As fontes só vão com Embed fonts ligado e com pelo menos uma; o item de fonte também pede a versão 2.
@@ -415,7 +443,7 @@ export function serializeDocument(doc: Doc, fonts: readonly EmbeddedFont[] = doc
   const needsV2 = embedded.length > 0 || !!doc.media?.some((m) => m.kind === 'font');
   const file = {
     format: NFL_FORMAT,
-    version: documentHasHatch(doc) ? 4 : doc.screens ? 3 : needsV2 ? 2 : 1,
+    version: documentHasFrameSound(doc) ? 5 : documentHasHatch(doc) ? 4 : doc.screens ? 3 : needsV2 ? 2 : 1,
     width: doc.width,
     height: doc.height,
     frameRate: doc.frameRate,
@@ -920,6 +948,41 @@ function readGroup(v: unknown, where: string): GroupElement {
   };
 }
 
+const SOUND_SYNC_NAMES: readonly SoundSync[] = ['event', 'start', 'stop', 'stream'];
+const SOUND_EFFECT_NAMES: readonly SoundEffect[] = ['none', 'left', 'right', 'fadeRight', 'fadeLeft', 'fadeIn', 'fadeOut', 'custom'];
+const asUint = (v: unknown, where: string, max: number): number => (isNum(v) && Number.isInteger(v) && v >= 0 && v <= max ? v : bad(where, `must be a whole number from 0 to ${max}`));
+
+/** O som do keyframe: ausente ou null = sem som; campo ausente = o da fábrica. A referência do item é conferida pelo checkDocument. */
+function readSound(o: Obj, where: string): FrameSound | undefined {
+  if (o.sound === undefined || o.sound === null) return undefined;
+  const w = `${where}.sound`;
+  const s = asObj(o.sound, w);
+  const media = field<string | undefined>(s, 'media', w, (x, p) => (typeof x === 'string' && x !== '' ? x : bad(p, 'must name a library item')), () => undefined);
+  const envelope = field<SoundEnvelopePoint[]>(
+    s,
+    'envelope',
+    w,
+    (x, p) =>
+      asArray(x, p).map((pt, i) => {
+        const q = `${p}[${i}]`;
+        if (!Array.isArray(pt) || pt.length !== 3) return bad(q, 'must be three numbers');
+        return { at: asUint(pt[0], q, 0xffffffff), left: asUint(pt[1], q, 65535), right: asUint(pt[2], q, 65535) };
+      }),
+    () => [],
+  );
+  const known = <T,>(names: readonly T[], what: string) => (x: unknown, p: string): T => (names.includes(x as T) ? (x as T) : bad(p, what));
+  return {
+    ...(media !== undefined ? { mediaId: media } : {}),
+    sync: field(s, 'sync', w, known(SOUND_SYNC_NAMES, 'must be event, start, stop or stream'), () => FACTORY_FRAME_SOUND.sync),
+    repeat: field(s, 'repeat', w, (x, p) => asUint(x, p, SOUND_REPEAT_MAX), () => FACTORY_FRAME_SOUND.repeat),
+    effect: field(s, 'effect', w, known(SOUND_EFFECT_NAMES, 'must be a sound effect'), () => FACTORY_FRAME_SOUND.effect),
+    envelope,
+    in: field(s, 'in', w, (x, p) => asUint(x, p, 0xffffffff), () => FACTORY_FRAME_SOUND.in),
+    out: field(s, 'out', w, (x, p) => asUint(x, p, 0xffffffff), () => FACTORY_FRAME_SOUND.out),
+    tail: field(s, 'tail', w, (x, p) => asUint(x, p, 65535), () => FACTORY_FRAME_SOUND.tail),
+  };
+}
+
 const TWEENS: readonly TweenKind[] = ['none', 'classic', 'shape'];
 
 /** O rótulo do keyframe: ausente = sem rótulo; `name` texto não vazio e `type` da lista. */
@@ -988,6 +1051,7 @@ function readKeyframes(v: unknown, where: string): Keyframe[] {
     expectedStart = start + duration;
     const runs = readRunTable(o, w);
     const label = readLabel(o, w);
+    const sound = readSound(o, w);
     const tween = field(o, 'tween', w, (x, p) => (TWEENS.includes(x as TweenKind) ? (x as TweenKind) : bad(p, 'must be none, classic or shape')), () => 'none' as TweenKind);
     // Ease e Blend só valem com tween (e o Blend só no Shape Tween); sem tween são descartados.
     const ease = field(o, 'ease', w, (x, p) => (typeof x === 'number' && Number.isInteger(x) && x >= -100 && x <= 100 ? x : bad(p, 'must be an integer from -100 to 100')), () => 0);
@@ -1004,7 +1068,7 @@ function readKeyframes(v: unknown, where: string): Keyframe[] {
       shape: { edges: field(o, 'edges', w, (x, p) => asArray(x, p).map((e, j) => readEdge(e, `${p}[${j}]`, runs)), () => []) },
       elements: field(o, 'elements', w, (x, p) => asArray(x, p).map((g, j) => readGroup(g, `${p}[${j}]`)), () => []),
     };
-    const made = withTweenPart(base, tween === 'none' ? null : { tween, ease, ...(blend === 'angular' ? { blend: 'angular' as const } : {}), ...(classic ? { classic } : {}) });
+    const made = withFrameSound(withTweenPart(base, tween === 'none' ? null : { tween, ease, ...(blend === 'angular' ? { blend: 'angular' as const } : {}), ...(classic ? { classic } : {}) }), sound ?? null);
     return tween === 'shape' && hints.length > 0 ? { ...made, hints } : made;
   });
 }

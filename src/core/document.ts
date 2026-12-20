@@ -300,6 +300,68 @@ export interface FrameLabel {
   readonly type: FrameLabelType;
 }
 
+/** Sync do som do keyframe (Properties > Sound > Sync). Código no arquivo: 0 Event, 1 Start, 2 Stop, 3 Stream. */
+export type SoundSync = 'event' | 'start' | 'stop' | 'stream';
+/** Effect do som (lista do Properties); código no arquivo 0..7 nesta ordem. Dado cru até a edição do envelope. */
+export type SoundEffect = 'none' | 'left' | 'right' | 'fadeRight' | 'fadeLeft' | 'fadeIn' | 'fadeOut' | 'custom';
+/** Ponto do envelope como o arquivo guarda: posição em amostras de 44,1 kHz contada do In; níveis 0..65535 (32768 = 100%). */
+export interface SoundEnvelopePoint {
+  readonly at: number;
+  readonly left: number;
+  readonly right: number;
+}
+/** O registro do som de um keyframe. */
+export interface FrameSound {
+  /** Id do SoundItem da Library. Ausente = None (o keyframe guarda Sync e Repeat/Loop sem som, como o original); nunca `undefined` explícito. */
+  readonly mediaId?: string;
+  readonly sync: SoundSync;
+  /** Repetições 0..65535; SOUND_LOOP (32767) = Loop. */
+  readonly repeat: number;
+  readonly effect: SoundEffect;
+  /** [] sem som. */
+  readonly envelope: readonly SoundEnvelopePoint[];
+  /** Amostras de 44,1 kHz; 0 = começo. */
+  readonly in: number;
+  /** SOUND_OUT_END = até o fim. */
+  readonly out: number;
+  /** O u16 depois do Out (0xFFFF; 2 depois da edição do envelope), guardado cru. */
+  readonly tail: number;
+}
+export const SOUND_LOOP = 32767;
+export const SOUND_REPEAT_MAX = 65535;
+export const SOUND_OUT_END = 0x3fffffff;
+export const SOUND_LEVEL_FULL = 32768;
+/** O registro de um keyframe sem nada mudado: None, Event, Repeat 1, Effect None, sem pontos, In 0, Out até o fim, 0xFFFF. */
+export const FACTORY_FRAME_SOUND: FrameSound = {
+  sync: 'event',
+  repeat: 1,
+  effect: 'none',
+  envelope: [],
+  in: 0,
+  out: SOUND_OUT_END,
+  tail: 0xffff,
+};
+
+/** Mesmo registro, campo a campo (o envelope ponto a ponto). */
+export function sameFrameSound(a: FrameSound, b: FrameSound): boolean {
+  return (
+    a.mediaId === b.mediaId &&
+    a.sync === b.sync &&
+    a.repeat === b.repeat &&
+    a.effect === b.effect &&
+    a.in === b.in &&
+    a.out === b.out &&
+    a.tail === b.tail &&
+    a.envelope.length === b.envelope.length &&
+    a.envelope.every((p, i) => p.at === b.envelope[i]!.at && p.left === b.envelope[i]!.left && p.right === b.envelope[i]!.right)
+  );
+}
+
+/** O som sem o item: Sync e Repeat ficam, o resto volta à fábrica (None e som apagado). */
+export function soundWithoutMedia(s: FrameSound): FrameSound {
+  return { ...FACTORY_FRAME_SOUND, sync: s.sync, repeat: s.repeat };
+}
+
 /** Um keyframe e os quadros comuns que vêm depois dele, até o próximo keyframe. */
 /** Um shape hint, na ordem das letras: o ponto no keyframe de partida e o no de chegada, em px na grade de twips. */
 export interface ShapeHint {
@@ -327,6 +389,19 @@ export interface Keyframe {
   elements: FrameElement[];
   /** O rótulo do keyframe (vale para o trecho todo). Ausente = sem rótulo; nunca `undefined` explícito. */
   label?: FrameLabel;
+  /** O som do keyframe. Ausente = FACTORY_FRAME_SOUND; nunca igual a ele nem `undefined` explícito (withFrameSound normaliza). */
+  sound?: FrameSound;
+}
+
+/** O som do keyframe (FACTORY_FRAME_SOUND quando ausente). */
+export const frameSoundOf = (k: Keyframe): FrameSound => k.sound ?? FACTORY_FRAME_SOUND;
+
+/** `k` com o som dado; null ou igual à fábrica tiram a chave. Devolve `k` se nada muda. Não muta. */
+export function withFrameSound(k: Keyframe, sound: FrameSound | null): Keyframe {
+  const next = sound && !sameFrameSound(sound, FACTORY_FRAME_SOUND) ? sound : null;
+  if (next === null ? k.sound === undefined : k.sound !== undefined && sameFrameSound(next, k.sound)) return k;
+  const { sound: _old, ...bare } = k;
+  return next ? { ...bare, sound: next } : bare;
 }
 
 export const classicOptionsOf = (k: Keyframe): ClassicTweenOptions => k.classic ?? FACTORY_CLASSIC;

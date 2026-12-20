@@ -1,7 +1,7 @@
 // O conferidor do documento. Puro e iterativo (pilha própria: 5.000 níveis encaixados não estouram), linear no tamanho do documento.
 // Quem lê um arquivo (.nfl, .fla, cópia de recuperação) passa o documento por aqui antes de abri-lo: o que não passa nunca vira aba.
 // As regras são as propriedades que o motor e o desenho assumem; regra nova do modelo entra na tabela RULES.
-import type { Doc, GroupElement, Layer, Timeline } from './document';
+import { SOUND_REPEAT_MAX, type Doc, type GroupElement, type Keyframe, type Layer, type Timeline } from './document';
 import { FRAME_RATE_RANGE, STAGE_SIZE_RANGE, isOnTwip } from './documentProperties';
 import type { Point } from './geometry';
 import { HATCH_PRESETS } from './hatch';
@@ -10,8 +10,8 @@ import { paintKey, type Fill, type Shape } from './shape';
 import { FONT_SIZE_RANGE } from './text/textProps';
 
 /** As regras, na ordem em que são conferidas (estrutura antes de geometria). */
-export type DocumentRule = 'frames' | 'screens' | 'ids' | 'reference' | 'cycle' | 'depth' | 'range' | 'font' | 'bitmapFill' | 'hatchFill' | 'finite' | 'twips' | 'loops';
-export const DOCUMENT_RULES: readonly DocumentRule[] = ['frames', 'screens', 'ids', 'reference', 'cycle', 'depth', 'range', 'font', 'bitmapFill', 'hatchFill', 'finite', 'twips', 'loops'];
+export type DocumentRule = 'frames' | 'screens' | 'ids' | 'reference' | 'sound' | 'cycle' | 'depth' | 'range' | 'font' | 'bitmapFill' | 'hatchFill' | 'finite' | 'twips' | 'loops';
+export const DOCUMENT_RULES: readonly DocumentRule[] = ['frames', 'screens', 'ids', 'reference', 'sound', 'cycle', 'depth', 'range', 'font', 'bitmapFill', 'hatchFill', 'finite', 'twips', 'loops'];
 /**
  * O que o `.nfl` e a cópia de recuperação (o que o próprio programa grava) têm de cumprir ao abrir: tudo menos `loops`. O Envelope sobre uma face escolhida
  * ainda deixa preenchimento aberto, e recusar na volta o arquivo que o Flush gravou o tornaria irrecuperável; o `.fla`
@@ -92,6 +92,8 @@ function rootsOf(doc: Doc): Root[] {
 // ---------- Percurso ----------
 
 interface Handlers {
+  /** Cada keyframe das camadas comuns. */
+  keyframe?(k: Keyframe, where: Where): void;
   /** O desenho solto do keyframe e o de cada grupo (instância, bitmap e texto não têm desenho próprio). */
   shape?(shape: Shape, where: Where): void;
   /** Cada elemento, no nível `level` (1 = direto no keyframe). `false` = não entra nos filhos. */
@@ -117,6 +119,7 @@ function walkRoot(root: Root, h: Handlers, c: Collector): void {
     for (let ki = 0; ki < layer.keyframes.length && !c.full; ki++) {
       const k = layer.keyframes[ki]!;
       const kw = at(lw, `.keyframes[${ki}]`);
+      h.keyframe?.(k, kw);
       h.shape?.(k.shape, at(kw, '.shape'));
       const stack: ElementNode[] = [];
       for (let ei = k.elements.length - 1; ei >= 0; ei--) stack.push({ e: k.elements[ei]!, where: at(kw, `.elements[${ei}]`), level: 1 });
@@ -283,6 +286,45 @@ function referenceRule({ doc, c, roots }: Context): void {
         element(e, where) {
           if (e.instance && !symbols.has(e.instance.symbolId)) c.add('reference', at(where, '.instance.symbolId'), 'must name a library symbol');
           if (e.bitmap && !bitmaps.has(e.bitmap.mediaId)) c.add('reference', at(where, '.bitmap.mediaId'), 'must name a library bitmap');
+        },
+      },
+      c,
+    );
+    if (c.full) return;
+  }
+}
+
+const isUint = (n: unknown, max: number): boolean => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= max;
+const SYNCS: readonly unknown[] = ['event', 'start', 'stop', 'stream'];
+const EFFECTS: readonly unknown[] = ['none', 'left', 'right', 'fadeRight', 'fadeLeft', 'fadeIn', 'fadeOut', 'custom'];
+
+/** O som de cada keyframe: o item é um som da Library e cada campo cabe no que o arquivo guarda. */
+function soundRule({ doc, c, roots }: Context): void {
+  const sounds = new Set((doc.media ?? []).flatMap((m) => (m.kind === 'sound' ? [m.id] : [])));
+  const WHOLE = 'must be a whole number from 0 to ';
+  for (const root of roots) {
+    walkRoot(
+      root,
+      {
+        keyframe(k, where) {
+          const s = k.sound;
+          if (!s) return;
+          const w = at(where, '.sound');
+          if (s.mediaId !== undefined && (typeof s.mediaId !== 'string' || !sounds.has(s.mediaId))) c.add('sound', at(w, '.mediaId'), 'must be a sound of the library');
+          if (!SYNCS.includes(s.sync)) c.add('sound', at(w, '.sync'), 'must be event, start, stop or stream');
+          if (!EFFECTS.includes(s.effect)) c.add('sound', at(w, '.effect'), 'must be a sound effect');
+          if (!isUint(s.repeat, SOUND_REPEAT_MAX)) c.add('sound', at(w, '.repeat'), `${WHOLE}65535`);
+          if (!Array.isArray(s.envelope)) c.add('sound', at(w, '.envelope'), 'must be a list');
+          else
+            s.envelope.forEach((p, i) => {
+              const pw = at(at(w, '.envelope'), `[${i}]`);
+              if (!isUint(p?.at, 0xffffffff)) c.add('sound', at(pw, '.at'), `${WHOLE}4294967295`);
+              if (!isUint(p?.left, 65535)) c.add('sound', at(pw, '.left'), `${WHOLE}65535`);
+              if (!isUint(p?.right, 65535)) c.add('sound', at(pw, '.right'), `${WHOLE}65535`);
+            });
+          if (!isUint(s.in, 0xffffffff)) c.add('sound', at(w, '.in'), `${WHOLE}4294967295`);
+          if (!isUint(s.out, 0xffffffff)) c.add('sound', at(w, '.out'), `${WHOLE}4294967295`);
+          if (!isUint(s.tail, 65535)) c.add('sound', at(w, '.tail'), `${WHOLE}65535`);
         },
       },
       c,
@@ -759,6 +801,7 @@ const RULES: Record<DocumentRule, (ctx: Context) => void> = {
   screens: screensRule,
   ids: idsRule,
   reference: referenceRule,
+  sound: soundRule,
   cycle: cycleRule,
   depth: depthRule,
   range: rangeRule,

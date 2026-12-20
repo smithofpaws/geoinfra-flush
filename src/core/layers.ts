@@ -9,6 +9,7 @@ import {
   blankKeyframe,
   frameContentAt,
   isBlankKeyframe,
+  keyframeAt,
   isInterpolatedFrame,
   setLayerShape,
   timelineFrameCount,
@@ -729,6 +730,11 @@ export const BLOCKED_CURSORS: Readonly<Partial<Record<ToolId, 'pencil' | 'brush'
 /** A camada bloqueia o desenho (lápis riscado, aviso, cursor): travada ou escondida. Pasta e undefined: false. */
 export function layerBlocksDrawing(layer: Layer | undefined): boolean {
   return !!layer && !isFolder(layer) && (layer.locked || !layer.visible);
+}
+
+/** Soltar um item da Library (bitmap, símbolo ou som) em `frame` é recusado: sem camada, pasta, travada, escondida, sem keyframe ali ou no meio de um tween. */
+export function dropTargetBlocked(layer: Layer | undefined, frame: number): boolean {
+  return !layer || isFolder(layer) || layerBlocksDrawing(layer) || !keyframeAt(layer, frame) || isInterpolatedFrame(layer, frame);
 }
 
 /**

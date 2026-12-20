@@ -121,7 +121,7 @@ export type StepAction =
   | 'layer.visibility' | 'layer.lock' | 'layer.outline' | 'layer.showAll' | 'layer.properties' | 'layer.alertYes' | 'layer.mask' | 'layer.showMasking' | 'layer.guide' | 'layer.motionGuide'
   | 'frames.insert' | 'frames.convertKeyframes' | 'frames.convertBlankKeyframes' | 'frames.insertKeyframe'
   | 'frames.insertBlankKeyframe' | 'frames.remove' | 'frames.clearKeyframe' | 'frames.move' | 'frames.resizeSpan'
-  | 'frames.copy' | 'frames.paste' | 'frames.cut' | 'frames.clear' | 'frames.reverse' | 'frames.label' | 'frames.synchronize'
+  | 'frames.copy' | 'frames.paste' | 'frames.cut' | 'frames.clear' | 'frames.reverse' | 'frames.label' | 'frames.sound' | 'frames.synchronize'
   | 'layer.distribute'
   | 'tween.create' | 'tween.remove' | 'tween.ease' | 'tween.blend'
   | 'hint.move' | 'hint.remove' | 'hint.removeAll'
@@ -320,6 +320,7 @@ export const STEP_ACTIONS: Readonly<Record<StepAction, StepName>> = {
   'spelling.change': 'Undefined',
   'layer.distribute': 'Distribute to Layers',
   'frames.label': 'Frame Property',
+  'frames.sound': 'Frame Property',
   'tween.create': 'Create Shape Tween',
   'tween.remove': 'Remove Tween',
   'tween.ease': 'Frame Property',

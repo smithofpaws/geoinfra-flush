@@ -4,7 +4,7 @@ import type { JsonSchemaProperty, McpToolAnnotations, McpToolDefinition } from '
 
 export type McpTimelineToolName =
   | 'insert_layer' | 'delete_layer' | 'set_layer' | 'move_layer'
-  | 'insert_frames' | 'insert_keyframe' | 'remove_frames' | 'clear_keyframe' | 'set_frame_label'
+  | 'insert_frames' | 'insert_keyframe' | 'remove_frames' | 'clear_keyframe' | 'set_frame_label' | 'set_frame_sound'
   | 'create_tween' | 'set_tween' | 'remove_tween'
   | 'go_to_frame' | 'play' | 'stop'
   | 'set_document_properties';
@@ -152,6 +152,21 @@ export const MCP_TIMELINE_TOOLS: readonly McpToolDefinition[] = [
       type: { type: 'string', enum: ['name', 'comment', 'anchor'], description: 'Default: the type of the label now (name when there is none).' },
     },
     ['name'],
+  ),
+  tool(
+    'set_frame_sound',
+    'Set a frame sound',
+    'Sets the sound of the keyframe that holds the frame, like the Sound section of the Properties panel. name puts a sound of the Library (id, path or name; an empty string is None); sync, loop and repeat change the keyframe also without a sound. A new sound starts with sync event and keeps repeat, loop and effect. Give at least one field. One Undo step (Frame Property).',
+    CHANGES,
+    {
+      document: DOCUMENT,
+      layer: LAYER_REF('Layer (Timeline index, 0 = top, or name). Default: the current layer.'),
+      frame: frameNumber('Frame number, starting at 1. Default: the current frame.'),
+      name: { type: 'string', description: 'A sound of the Library: id, path ("Folder/name") or name. An empty string is None.' },
+      sync: { type: 'string', enum: ['event', 'start', 'stop', 'stream'], description: 'The Sync list.' },
+      loop: { type: 'boolean', description: 'true = Loop, false = Repeat (1 time when it was Loop). Not with repeat when true.' },
+      repeat: { type: 'integer', minimum: 0, maximum: 65535, description: 'How many times the sound repeats (32767 is Loop).' },
+    },
   ),
   tool(
     'create_tween',

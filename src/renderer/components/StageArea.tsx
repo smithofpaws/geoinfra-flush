@@ -186,6 +186,7 @@ import { guideLayerOf } from '../../core/guidePath';
 import { isTweenFrame, shownFrameAt } from '../../core/shapeTween';
 import { interpolatedElementAt } from '../../core/classicTween';
 import { simpleButtonAt, type ButtonTarget } from '../../core/button';
+import { stagePressStep, type StagePressInput, type StagePressState } from '../../core/stagePress';
 import { stageShownDoc, type ButtonPress } from '../../core/looping';
 import { HINT_HIT_RADIUS, hintAt, hintDropPoint, hintMarkers, type HintMarker, type HintSite, type HintVisibilityEvent } from '../../core/shapeHints';
 import { stageContextMode, stageContextPick, stageMenuTarget, textEditMenuTarget, type StageMenuTarget } from '../../core/stageContextMenu';
@@ -560,6 +561,12 @@ interface MoveSetup {
   box: Box | null;
 }
 
+/** Onde o mouse e a rolagem estavam no aperto da Hand (a da ferramenta e a do botão do meio): `panView` rola a partir disso. */
+interface ViewPan {
+  client: Point;
+  scroll: Point;
+}
+
 type Drag =
   // Gradient Transform: uma alça apertada. Tudo recalculado a partir do conteúdo, da seleção e do alvo do aperto; `recorded`: o passo "Fill Transform" já foi gravado.
   | { mode: 'gradient'; layer: number; handle: GradientHandle | BitmapHandle; start: Point; target: GradientTarget; content: FrameContent; sel: FrameSelection | null; recorded: boolean }
@@ -599,7 +606,7 @@ type Drag =
   | { mode: 'zoom'; start: Point; end: Point; alt: boolean }
   // O aperto da Text (o plano já calculado). `anchor` = o limite de letra do aperto num 'caret' (o arraste escolhe o trecho a partir dele).
   | { mode: 'text'; plan: TextPress; start: Point; end: Point; anchor: number }
-  | { mode: 'hand'; client: Point; scroll: Point }
+  | ({ mode: 'hand' } & ViewPan)
   // Pressionado sobre uma borda ou vértice: vira remodelagem se o mouse andar, seleção se não andar. Como no original o desenho só muda ao soltar
   // (`finishReshape`): durante o arraste ele guarda o mouse (`at`) e a camada invertida mostra só o contorno novo (`reshapePreview`).
   // `snap`: os alvos sem as arestas que andam (reshapeSnapShape), com o ímã ligado; o canto ou o ponto agarrado da borda gruda neles (snapReshape).
@@ -954,6 +961,10 @@ export function StageArea(props: Props) {
       window.removeEventListener('keyup', noteKey, options);
     };
   }, []);
+  /** Quem fica com o gesto do mouse (a ferramenta ou a rolagem do botão do meio) e o gesto da vista em curso; fora da ferramenta ativa, que a barra de espaço troca. */
+  const pressRef = useRef<StagePressState>('idle');
+  const panRef = useRef<(ViewPan & { pointerId: number }) | null>(null);
+  const [panning, setPanning] = useState(false);
   const lassoOverlayRef = useRef<HTMLCanvasElement>(null);
   const lassoInvertedRef = useRef<HTMLCanvasElement>(null);
   /** Os menus da barra de edição: Edit Scene (a cena) e Edit Symbols (os símbolos, com a marca no editado). */
@@ -2112,6 +2123,21 @@ export function StageArea(props: Props) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => refreshCursor(), [activeTool, props.freeTransformMode]);
 
+  // O cursor volta ao da ferramenta quando a rolagem do botão do meio acaba, sem o mouse andar.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => (panning ? undefined : refreshCursor()), [panning]);
+  // A janela perdeu o foco no meio da rolagem: o soltar não chega, então termina aqui.
+  useEffect(() => {
+    if (!panning) return;
+    const onBlur = () => {
+      if (pressStep({ kind: 'cancel' }).act !== 'panEnd') return;
+      if (pointerRef.current) pointerRef.current = { ...pointerRef.current, buttons: 0 };
+      endPan();
+    };
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panning]);
   // Trocar de ferramenta no meio de um arraste da Subselection ou da Convert o descarta.
   useEffect(() => {
     if (activeTool === 'subselection') return;
@@ -2319,6 +2345,52 @@ export function StageArea(props: Props) {
     const r = pb.getBoundingClientRect();
     return e.clientX >= r.left && e.clientY >= r.top && e.clientX - r.left < pb.clientWidth && e.clientY - r.top < pb.clientHeight;
   };
+  /** Rola a vista pelo quanto o mouse andou desde o aperto; no Fit in Window não há barras e não rola. */
+  const panView = (el: HTMLElement, from: ViewPan, at: { clientX: number; clientY: number }): void => {
+    if (props.fitInWindow) return;
+    el.scrollLeft = from.scroll[0] - (at.clientX - from.client[0]);
+    el.scrollTop = from.scroll[1] - (at.clientY - from.client[1]);
+  };
+  /** Uma ferramenta tem um gesto em curso com o botão apertado: o botão do meio não o interrompe. */
+  const pressBusy = (): boolean =>
+    !!drag || !!hintDragRef.current || !!lassoMoveRef.current || !!lassoRef.current?.button || !!guideDrag || !!penRef.current?.path.press || !!esbPressed.current;
+  const endPan = (): void => {
+    const pan = panRef.current;
+    panRef.current = null;
+    const el = pasteboardRef.current;
+    if (pan && el?.hasPointerCapture(pan.pointerId)) el.releasePointerCapture(pan.pointerId);
+    setPanning(false);
+  };
+  /** O botão da ferramenta soltou com outro ainda apertado (o navegador não manda pointerup): termina o gesto dela como um soltar de verdade neste ponto. */
+  const endToolPress = (e: PointerEvent<HTMLElement>): void => {
+    const n = e.nativeEvent;
+    e.target.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        pointerId: n.pointerId,
+        pointerType: n.pointerType,
+        isPrimary: n.isPrimary,
+        clientX: n.clientX,
+        clientY: n.clientY,
+        screenX: n.screenX,
+        screenY: n.screenY,
+        button: 0,
+        buttons: 0,
+        shiftKey: n.shiftKey,
+        ctrlKey: n.ctrlKey,
+        altKey: n.altKey,
+        metaKey: n.metaKey,
+      }),
+    );
+  };
+  /** Aplica uma entrada à regra de quem fica com o gesto e guarda o estado novo. */
+  const pressStep = (input: StagePressInput) => {
+    const r = stagePressStep(pressRef.current, input);
+    pressRef.current = r.state;
+    return r;
+  };
   /**
    * O botão direito foi apertado na vista. O menu abre ao SOLTAR, pelo que está sob o ponto de soltar (apertar no preenchimento e soltar no vazio abre o do
    * vazio); com o esquerdo apertado num arraste, ou outro gesto em curso, o direito não faz nada (middrag). A barra de rolagem não conta. Os ouvintes ficam na janela: o
@@ -2329,10 +2401,9 @@ export function StageArea(props: Props) {
     if (e.clientX - r.left >= e.currentTarget.clientWidth || e.clientY - r.top >= e.currentTarget.clientHeight) return;
     if ((e.buttons & 1) !== 0 || drag || hintDragRef.current || lassoRef.current || lassoMoveRef.current || guideDrag) return;
     const done = (ev: globalThis.PointerEvent) => {
-      if (ev.button !== 2) return;
       window.removeEventListener('pointerup', done, true);
       window.removeEventListener('pointercancel', cancel, true);
-      stageMenuRelease.current(ev);
+      if (ev.button === 2) stageMenuRelease.current(ev);
     };
     const cancel = () => {
       window.removeEventListener('pointerup', done, true);
@@ -3889,7 +3960,7 @@ export function StageArea(props: Props) {
         />
       )}
       <div
-        className={`pasteboard${editing?.isolated ? ' isolated' : ''}${DRAWING_TOOLS.has(activeTool) && grayReceivesMouse(pasteboardInput) ? ' crosshair' : ''}`}
+        className={`pasteboard${panning ? ' panning' : ''}${editing?.isolated ? ' isolated' : ''}${DRAWING_TOOLS.has(activeTool) && grayReceivesMouse(pasteboardInput) ? ' crosshair' : ''}`}
         ref={pasteboardRef}
         data-layout={rulersOn ? 'stageview.view' : 'stageview'}
         data-layout-client="stageview.pasteboard"
@@ -3900,9 +3971,46 @@ export function StageArea(props: Props) {
         // Na captura, antes do tratador da ferramenta e do canvas; a barra de rolagem não conta.
         // O Info acompanha o mouse em toda a vista; antes dos tratadores das ferramentas e sem tirar nada deles.
         onPointerMoveCapture={(e) => {
+          const pan = panRef.current;
+          if (pan && e.pointerId !== pan.pointerId) return e.stopPropagation();
+          const step = pressStep({ kind: 'move', buttons: e.buttons, busy: pressBusy() });
+          if (step.act === 'panMove') {
+            panView(e.currentTarget, pan!, e);
+            return e.stopPropagation();
+          }
+          if (step.act === 'panEnd') {
+            endPan();
+            return e.stopPropagation();
+          }
+          if (step.act === 'ignore') return e.stopPropagation();
+          if (step.act === 'toolEnd') {
+            // O pointerup sintético precisa do estado 'idle' para ser tratado; 'spent' vale depois dele.
+            pressRef.current = 'idle';
+            endToolPress(e);
+            pressRef.current = 'spent';
+            return e.stopPropagation();
+          }
           if (e.buttons === 0 && infoPointerWatched() && inView(e)) setInfoPointer(infoTextsAt(e));
         }}
         onPointerDownCapture={(e) => {
+          const was = pressRef.current;
+          const bounds = e.currentTarget.getBoundingClientRect();
+          const inBars = e.clientX - bounds.left >= e.currentTarget.clientWidth || e.clientY - bounds.top >= e.currentTarget.clientHeight;
+          const step = pressStep({ kind: 'down', button: e.button, inView: !inBars, busy: pressBusy() });
+          if (step.act === 'panStart') {
+            panRef.current = { client: [e.clientX, e.clientY], scroll: [e.currentTarget.scrollLeft, e.currentTarget.scrollTop], pointerId: e.pointerId };
+            setPanning(true);
+            // Por último: se a captura falhar, o gesto já está guardado e termina normalmente.
+            e.currentTarget.setPointerCapture(e.pointerId);
+            return;
+          }
+          if (step.act === 'ignore') {
+            if (was === 'pan') {
+              e.stopPropagation();
+              e.preventDefault();
+            }
+            return;
+          }
           if (e.button === 2) return beginStageMenuPress(e);
           if (e.button !== 0) return;
           const r = e.currentTarget.getBoundingClientRect();
@@ -3966,11 +4074,31 @@ export function StageArea(props: Props) {
         // Pasteboard desligado com uma edição de texto aberta: o aperto no cinza não faz nada, e o campo segue recebendo o que se digita (como o original).
         // Sem isto o aperto tira o foco da caixa escondida e, como nada muda de estado (não há renderização que o devolva), o que vem depois se perde.
         onMouseDown={(e) => {
+          // O meio nunca liga a rolagem automática do navegador (nem cola a seleção no Linux); com o gesto na vista, o foco também fica onde estava (a caixa escondida do texto).
+          if (e.button === 1 || pressRef.current !== 'idle') e.preventDefault();
           if (textSession && e.button === 0 && e.target === e.currentTarget && !grayReceivesMouse(pasteboardInput) && inView(e)) e.preventDefault();
+        }}
+        onMouseUp={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+        onPointerUpCapture={(e) => {
+          const step = pressStep({ kind: 'up', button: e.button });
+          if (step.act === 'panEnd') endPan();
+          if (step.act === 'panEnd' || step.act === 'ignore') e.stopPropagation();
+        }}
+        onPointerCancelCapture={(e) => {
+          const step = pressStep({ kind: 'cancel' });
+          if (step.act === 'panEnd') endPan();
+          if (step.act === 'panEnd') e.stopPropagation();
         }}
         // O menu abre ao soltar o botão direito (stageMenuRelease); o do sistema nunca abre sobre a vista.
         onContextMenu={(e) => e.preventDefault()}
         onDoubleClickCapture={(e) => {
+          // O duplo clique do esquerdo com o meio apertado não faz nada.
+          if (pressRef.current !== 'idle') e.stopPropagation();
           // Tocando, o duplo clique também não faz nada (não entra em grupo).
           if (props.playing && playbackStagePress(activeTool) !== 'allow') e.stopPropagation();
         }}
@@ -4011,10 +4139,8 @@ export function StageArea(props: Props) {
           }
           if (activeTool === 'lasso') return lassoMoved(e, toStage(e));
           if (activeTool === 'pen') return penMoved(e, toStage(e));
-          // No Fit in Window não há barras e a Hand não rola.
-          if (drag?.mode !== 'hand' || props.fitInWindow) return;
-          e.currentTarget.scrollLeft = drag.scroll[0] - (e.clientX - drag.client[0]);
-          e.currentTarget.scrollTop = drag.scroll[1] - (e.clientY - drag.client[1]);
+          // No Fit in Window não há barras e a Hand não rola (panView).
+          if (drag?.mode === 'hand') panView(e.currentTarget, drag, e);
         }}
         onPointerUp={(e) => {
           if (hintDragRef.current) return hintReleased(e);

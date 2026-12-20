@@ -1,7 +1,7 @@
 // As ferramentas MCP da Timeline: despacho, recusas, camadas, quadros, rótulo, tweens, navegação, reprodução e Document Properties do
 // documento da frente. Cada uma roda o mesmo plano do core que o gesto da interface (planLayerCommand, planFramesCommand, planTweenCommand, planTweenEdit,
 // planFrameLabel, goToFrame) e devolve o que o App aplica (McpTimelineEdit). Nada aqui muda o documento recebido nem o editor. Puro.
-import { keyframeAt, layerFrameCount, timelineFrameCount, type Timeline } from '../document';
+import { keyframeAt, layerFrameCount, timelineFrameCount, type Doc, type SoundSync, type Timeline } from '../document';
 import { checkFrameRate, checkStageSize, type DocumentPropertiesChange } from '../documentProperties';
 import {
   applyCellPick,
@@ -13,6 +13,8 @@ import {
   type FramesStageState,
 } from '../frames';
 import { planFrameLabel } from '../frameClipboard';
+import { planSoundEdit, type SoundEdit } from '../frameSound';
+import { libraryPath, mediaItemsOf } from '../library';
 import { STEP_ACTIONS, type StepAction } from '../historyPanel';
 import { planLayerCommand } from '../layerCommands';
 import type { DocumentEditorState } from '../openDocuments';
@@ -266,6 +268,51 @@ function setFrameLabel(state: FramesStageState, args: Args): McpOutcome<McpTimel
   return changed ? stateEdit('frames.label', r.picked, now) : failOutcome(NOTHING_CHANGED);
 }
 
+/** O som da Library pelo id, pelo caminho "Pasta/Nome" ou pelo nome (nessa ordem); nome repetido pede o id. */
+function findLibrarySound(doc: Doc, text: string, docName: string): McpOutcome<string> {
+  const sounds = mediaItemsOf(doc).filter((m) => m.kind === 'sound');
+  const byId = sounds.find((s) => s.id === text);
+  if (byId) return okOutcome(byId.id);
+  const lower = text.toLowerCase();
+  const byPath = sounds.filter((s) => libraryPath(doc, s.id).toLowerCase() === lower);
+  const found = byPath.length > 0 ? byPath : sounds.filter((s) => s.name.toLowerCase() === lower);
+  if (found.length === 1) return okOutcome(found[0]!.id);
+  if (found.length > 1) return failOutcome(`${found.length} library items are named "${text}"; use the id.`);
+  return failOutcome(`Sound "${text}" is not in the library of ${docName}.`);
+}
+
+/** Name, Sync, Repeat/Loop e o número do keyframe que vale no quadro, cada um por planSoundEdit (name, sync, loop, repeat), num passo só. */
+function setFrameSound(state: FramesStageState, args: Args, docName: string): McpOutcome<McpTimelineEdit> {
+  const edits: SoundEdit[] = [];
+  if (args.name !== undefined) {
+    const name = args.name as string;
+    if (name === '') edits.push({ kind: 'name', mediaId: null });
+    else {
+      const sound = findLibrarySound(state.doc, name, docName);
+      if (!sound.ok) return sound;
+      edits.push({ kind: 'name', mediaId: sound.value });
+    }
+  }
+  if (args.sync !== undefined) edits.push({ kind: 'sync', sync: args.sync as SoundSync });
+  if (args.loop !== undefined) edits.push({ kind: 'loop', loop: args.loop as boolean });
+  if (args.repeat !== undefined) edits.push({ kind: 'repeat', value: args.repeat as number });
+  if (edits.length === 0) return bad('give at least one of name, sync, loop and repeat');
+  if (args.loop === true && args.repeat !== undefined) return bad('loop: true cannot be used with repeat');
+  const range = pickRange(state, { layer: args.layer, frame: args.frame });
+  if (!range.ok) return range;
+  const r = range.value;
+  if (hasNoFrames(r)) return failOutcome(noFramesText(r));
+  let now = r.picked;
+  let changed = false;
+  for (const edit of edits) {
+    const plan = planSoundEdit(now, edit);
+    if (!plan) continue;
+    now = applyFrames(plan.released, plan.result);
+    changed = true;
+  }
+  return changed ? stateEdit('frames.sound', r.picked, now) : failOutcome(NOTHING_CHANGED);
+}
+
 // ---- Tweens ----
 
 const CLASSIC_ONLY = ['rotate', 'times', 'scale', 'sync', 'snap', 'orient'] as const;
@@ -429,6 +476,8 @@ export function runTimelineTool(world: McpWorld, env: McpTimelineEnv, name: stri
       return frameCommand(state, args, () => 'clearKeyframe', () => 'There is no keyframe to clear in that range.');
     case 'set_frame_label':
       return setFrameLabel(state, args);
+    case 'set_frame_sound':
+      return setFrameSound(state, args, found.value.file.name);
     case 'create_tween':
       return createTween(found.value.editor, state, env, args);
     case 'set_tween':

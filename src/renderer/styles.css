@@ -61,6 +61,9 @@
   --frame-sel-dot: #0b2a4d;
   --frame-sel-beyond: #1f66b8;
   --frame-sel-line: #2d5f98;
+  /* A onda do som no trecho do keyframe e a mesma sobre as células selecionadas. */
+  --timeline-sound-wave: #c4c4ff;
+  --timeline-sound-wave-selected: #12284a;
   --frame-drop: #ffffff;
   /* Rótulos de quadro: o ícone de cada tipo (bandeira, "//", âncora) e o texto, no canto de cima à esquerda do keyframe. */
   --frame-label-name: #e0262b;
@@ -337,6 +340,8 @@
   --frame-sel-dot: #004881;
   --frame-sel-beyond: #0078d7;
   --frame-sel-line: #d6d6d6;
+  --timeline-sound-wave: #9c9cff;
+  --timeline-sound-wave-selected: #3e86e7;
   --frame-drop: #000000;
   --frame-label-name: #ff0000;
   --frame-label-comment: #008000;
@@ -708,6 +713,7 @@ svg { display: block; flex: none; }
 /* Flex com margem automática: centraliza o palco e, quando ele é maior que a área (zoom), deixa rolar até as bordas. */
 /* O palco é posto por stageOffset (core/view.ts) e as barras de rolagem de 16 px (+ 1 px de linha) ficam sempre visíveis, como no original. */
 .pasteboard { flex: 1; min-height: 0; overflow: scroll; display: flex; align-items: flex-start; padding: 0; background: var(--pasteboard); }
+.pasteboard.panning, .pasteboard.panning * { cursor: grabbing !important; }
 .pasteboard::-webkit-scrollbar { width: 17px; height: 17px; background: var(--scroll-track); }
 .pasteboard::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border: 1px solid var(--scroll-track); }
 .pasteboard::-webkit-scrollbar-corner { background: var(--scroll-track); }
@@ -819,6 +825,10 @@ svg { display: block; flex: none; }
     repeating-linear-gradient(90deg, transparent 0 calc(var(--frame-w) - 1px), var(--frame-sel-line) calc(var(--frame-w) - 1px) var(--frame-w)),
     var(--frame-sel-beyond);
 }
+/* A onda do som: uma coluna de 1 px por vez, simétrica no meio da linha; não pega o mouse. */
+.sound-wave { position: absolute; top: 0; overflow: hidden; pointer-events: none; shape-rendering: crispEdges; }
+.sound-wave .wave-fill { fill: var(--timeline-sound-wave); }
+.sound-wave .wave-fill-selected { fill: var(--timeline-sound-wave-selected); }
 .frame-line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--frame-edge); }
 .frame-floor { position: absolute; left: 0; bottom: 0; height: 1px; background: var(--frame-edge); }
 .frame-end { position: absolute; top: calc(var(--row-h) - 12px); width: 5px; height: 7px; margin-left: 0; background: var(--frame-end-fill); border: 1px solid var(--frame-edge); }
@@ -1110,6 +1120,8 @@ button.info-box.registration.off { color: var(--text-disabled); }
 .prop-target-icon { width: 30px; height: 30px; display: block; line-height: 0; }
 .prop-target-kind { font-weight: 600; }
 .prop-note { justify-content: center; color: var(--text-dim); }
+/* A linha de informação do som é cortada com reticências na largura do painel. */
+.prop-note-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prop-target-name { color: var(--text-dim); }
 .prop-section { margin-top: 6px; }
 .prop-section summary { padding: 4px 0; font-size: 10px; font-weight: 700; letter-spacing: .4px; color: var(--text-dim); }

@@ -5,7 +5,8 @@ import { FrameRateHotText } from './FrameRateHotText';
 import { HotText } from './HotText';
 import { TimelineThumbnail } from './TimelineThumbnail';
 import { formatTimelineFps, formatElapsed } from '../../core/documentProperties';
-import { timelineFrameCount, type Doc, type Layer } from '../../core/document';
+import { timelineFrameCount, type Doc, type Layer, type MediaItem, type SoundItem } from '../../core/document';
+import { SOUND_STOP_MARK, layerSoundWaves, soundWavePeaks, waveColumnHeight, type SoundWaveRun } from '../../core/frameSound';
 import { frameContextMenu, frameMenuEnabled, type FrameMenuItem } from '../../core/frameClipboard';
 import { cellSelected, rowMarks, type Cell, type CellSelection, type FramesDrop, type RowMarks } from '../../core/frames';
 import {
@@ -145,11 +146,75 @@ function frameFromMouse(e: MouseEvent<HTMLElement>, fw: number, grid: number): n
   return Math.max(0, Math.min(grid - 1, Math.floor(x / fw)));
 }
 
+const NO_MEDIA: readonly MediaItem[] = [];
+
+/** Os picos de cada onda, por item (imutável), passada e colunas: o redesenho da Timeline não refaz a conta. */
+const wavePeaks = new WeakMap<SoundItem, Map<string, Float32Array>>();
+function peaksOf(item: SoundItem, passPx: number, columns: number): Float32Array {
+  let byKey = wavePeaks.get(item);
+  if (!byKey) wavePeaks.set(item, (byKey = new Map()));
+  const key = `${passPx}|${columns}`;
+  let peaks = byKey.get(key);
+  if (!peaks) {
+    if (byKey.size > 24) byKey.clear();
+    byKey.set(key, (peaks = soundWavePeaks(item, passPx, columns)));
+  }
+  return peaks;
+}
+
+/**
+ * A onda de um trecho (layerSoundWaves, core) como colunas de 1 px de um svg: da borda esquerda da célula do keyframe, com a altura de cada coluna de
+ * waveColumnHeight, centrada na altura da linha. As células selecionadas redesenham a onda numa cor mais escura (recorte por faixa). Stop é só um quadrado.
+ */
+function SoundWave({ run, layer, media, marks, height, fw }: { run: SoundWaveRun; layer: Layer; media: readonly MediaItem[]; marks: RowMarks; height: number; fw: number }) {
+  const left = run.frame * fw;
+  if (run.stop) {
+    const m = SOUND_STOP_MARK;
+    return (
+      <svg className="sound-wave" data-sound-wave="stop" style={{ left: left + m.left, width: m.width, height }} width={m.width} height={height}>
+        <rect className="wave-fill" x={0} y={Math.floor((height - m.height) / 2)} width={m.width} height={m.height} />
+      </svg>
+    );
+  }
+  const item = media.find((x): x is SoundItem => x.kind === 'sound' && x.id === run.mediaId);
+  if (!item) return null;
+  const width = run.frames * fw;
+  const columns = Math.ceil(width);
+  const peaks = peaksOf(item, run.passFrames * fw, columns);
+  let d = '';
+  for (let c = 0; c < columns; c++) {
+    const h = waveColumnHeight(peaks[c]!, height - 1);
+    d += `M${c} ${Math.floor((height - h) / 2)}v${h}h1v-${h}z`;
+  }
+  const clips = marks.selected.flatMap((s) => {
+    const from = Math.max(s.start, run.frame) * fw - left;
+    const to = Math.min(s.end, run.frame + run.frames) * fw - left;
+    return to > from ? [{ from, to }] : [];
+  });
+  const clipId = `wave-clip-${layer.id}-${run.frame}`;
+  return (
+    <svg className="sound-wave" data-sound-wave="" style={{ left, width, height }} width={width} height={height}>
+      <path className="wave-fill" d={d} />
+      {clips.length > 0 && (
+        <>
+          <clipPath id={clipId}>
+            {clips.map((c) => (
+              <rect key={c.from} x={c.from} y={0} width={c.to - c.from} height={height} />
+            ))}
+          </clipPath>
+          <path className="wave-fill-selected" d={d} clipPath={`url(#${clipId})`} />
+        </>
+      )}
+    </svg>
+  );
+}
+
 /**
  * O que a grade desenha numa linha (rowMarks, core): cada trecho numa faixa sem divisões (cinza com conteúdo, clara no vazio), o azul das células
  * selecionadas, as linhas pretas que fecham os trechos e correm embaixo, o retângulo do último quadro de um trecho de 2+ e a bolinha do keyframe.
  */
-function FrameMarks({ layer, marks, height, fw, thumbnails }: { layer: Layer; marks: RowMarks; height: number; fw: number; thumbnails: ReactNode }) {
+function FrameMarks({ layer, marks, height, fw, thumbnails, media, fps }: { layer: Layer; marks: RowMarks; height: number; fw: number; thumbnails: ReactNode; media: readonly MediaItem[]; fps: number }) {
+  const waves = useMemo(() => layerSoundWaves(layer, media, fps), [layer, media, fps]);
   return (
     <>
       {marks.spans.map((sp, i) => (
@@ -171,6 +236,9 @@ function FrameMarks({ layer, marks, height, fw, thumbnails }: { layer: Layer; ma
         <div key={`sel${sel.start}${sel.beyond}`} className={`frame-sel${sel.beyond ? ' beyond' : ''}`} style={{ left: sel.start * fw, width: (sel.end - sel.start) * fw }} />
       ))}
       {thumbnails}
+      {waves.map((w) => (
+        <SoundWave key={`wave${w.frame}`} run={w} layer={layer} media={media} marks={marks} height={height} fw={fw} />
+      ))}
       {marks.spans.map((sp) => (
         <div key={`line${sp.start}`} className="frame-line" style={{ left: sp.end * fw - 1 }} />
       ))}
@@ -739,6 +807,8 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
                       marks={rowMarks(timeline, i, playing ? null : cells)}
                       height={rowPx(layer)}
                       fw={fw}
+                      media={doc.media ?? NO_MEDIA}
+                      fps={doc.frameRate}
                       thumbnails={
                         previewSize
                           ? previewKeyframes(timeline, i).map((frame) => (

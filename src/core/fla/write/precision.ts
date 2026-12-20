@@ -11,7 +11,7 @@ import type { TextField } from '../../text/field';
 import { ArchiveWriter } from './archiveWriter';
 import { IDENTITY_FLA_MATRIX } from './elements';
 import { documentDifference } from '../../documentDiff';
-import { type BitmapItem, type Doc, type GroupElement, type Keyframe, type Layer, type MediaItem, type SoundItem, type SymbolItem, type Timeline, timelineFrameCount } from '../../document';
+import { type BitmapItem, type Doc, type GroupElement, type Keyframe, type Layer, type MediaItem, type SoundItem, type SymbolItem, type Timeline, soundWithoutMedia, timelineFrameCount, withFrameSound } from '../../document';
 import { layerCounters } from '../../layers';
 import { FACTORY_PUBLISH } from '../../publish';
 import type { BitmapFill, Edge, Fill, Shape, Stroke } from '../../shape';
@@ -136,9 +136,12 @@ function elementOf(g: GroupElement, ids: Ids, parent: Matrix): GroupElement | nu
 }
 
 function keyframeOf(k: Keyframe, ids: Ids): Keyframe {
-  const { classic, hints: _h, ...rest } = k;
+  const { classic, hints: _h, sound, ...rest } = k;
   const kept = classic && !FLA_WRITES_CUSTOM_EASE ? (({ customEase: _c, ...o }) => o)(classic) : classic;
-  return { ...rest, ...(kept ? { classic: kept } : {}), shape: shapeOf(k.shape, ids), elements: k.elements.flatMap((g) => elementOf(g, ids, IDENTITY) ?? []) };
+  // O som volta com o id do item como o arquivo o numera; item que o arquivo não leva: só Sync e Repeat.
+  const mediaId = sound?.mediaId === undefined ? undefined : ids.media.get(sound.mediaId);
+  const kfSound = sound ? (mediaId === undefined ? soundWithoutMedia(sound) : { ...sound, mediaId }) : null;
+  return { ...withFrameSound(rest as Keyframe, kfSound), ...(kept ? { classic: kept } : {}), shape: shapeOf(k.shape, ids), elements: k.elements.flatMap((g) => elementOf(g, ids, IDENTITY) ?? []) };
 }
 
 function timelineOf(t: Timeline, name: string, ids: Ids, nextId: () => string): Timeline {

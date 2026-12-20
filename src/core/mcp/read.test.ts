@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { translateGroup } from '../group';
-import { createDocument, type Doc } from '../document';
+import { FACTORY_FRAME_SOUND, createDocument, type Doc } from '../document';
 import { screensDocument } from '../screensScenario';
 import { nestsTooDeepIn } from './world';
 import { buildSymbolScene } from '../symbolScenario';
@@ -126,6 +126,17 @@ describe('MCP leitura', () => {
     const s = ok(runReadTool(w, 'get_timeline', { symbol: 'Bola' }));
     expect(s.timeline).toEqual({ kind: 'symbol', name: 'Bola' });
     expect(s.layers).toHaveLength(1);
+  });
+
+  it('get_timeline mostra o som do keyframe', () => {
+    const { doc } = scene();
+    const snd = { kind: 'sound' as const, id: 'media-1', name: 'alfa.wav', rate: 2 as const, bits: 16 as const, stereo: false, sampleCount: 4, samples: new Uint8Array(8) };
+    const layer = doc.timelines[0]!.layers[0]!;
+    const keyframes = layer.keyframes.map((k, i) => (i === 0 ? { ...k, sound: { ...FACTORY_FRAME_SOUND, mediaId: 'media-1', sync: 'stream' as const, repeat: 32767, effect: 'fadeIn' as const } } : k));
+    const withSound = { ...doc, media: [snd], timelines: [{ ...doc.timelines[0]!, layers: [{ ...layer, keyframes }, ...doc.timelines[0]!.layers.slice(1)] }] };
+    const t = ok(runReadTool(worldOf([openDoc(1, withSound)]), 'get_timeline', {}));
+    expect(t.layers[0].keyframes[0].sound).toEqual({ item: { id: 'media-1', name: 'alfa.wav' }, sync: 'stream', loop: true, repeat: 1, effect: 'fadeIn' });
+    expect(t.layers[0].keyframes[1].sound).toBeUndefined();
   });
 
   it('get_timeline: pasta e camada filha', () => {

@@ -209,11 +209,11 @@ function touchedRuns(l: Layer, spans: readonly FrameSpan[]): number[] {
   return l.keyframes.flatMap((k, idx) => (clipped.some((s) => s.start < k.start + k.duration && s.end > k.start) ? [idx] : []));
 }
 
-/** O keyframe `k` de novo em `start` com `duration`, o tween dado (null = sem), o rótulo só se `label`; os objetos de conteúdo são os mesmos. */
+/** O keyframe `k` de novo em `start` com `duration`, o tween dado (null = sem), o rótulo e o som só se `label`; os objetos de conteúdo são os mesmos. */
 function reshaped(k: Keyframe, start: number, duration: number, tween: TweenPart | null, label: boolean): Keyframe {
   // Reverse Frames não leva os hints (o par mudaria de sentido).
-  const { label: own, ease: _e, blend: _b, classic: _c, hints: _h, tween: _t, ...bare } = k;
-  return withTweenPart({ ...bare, tween: 'none', start, duration, ...(label && own ? { label: own } : {}) }, tween);
+  const { label: own, sound: ownSound, ease: _e, blend: _b, classic: _c, hints: _h, tween: _t, ...bare } = k;
+  return withTweenPart({ ...bare, tween: 'none', start, duration, ...(label && own ? { label: own } : {}), ...(label && ownSound ? { sound: ownSound } : {}) }, tween);
 }
 
 /**

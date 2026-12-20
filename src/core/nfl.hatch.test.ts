@@ -78,7 +78,7 @@ describe('hachura no .nfl', () => {
   });
 
   it('documento com hachura grava a versão 4 e sem hachura a de antes', () => {
-    expect(NFL_VERSION).toBe(4);
+    expect(NFL_VERSION).toBe(5);
     const withFill = JSON.parse(serializeDocument(hatchDoc()));
     expect(withFill.version).toBe(4);
     // Só o símbolo Hatch (sem nenhum preenchimento) também pede a 4; só o preenchimento, sem o símbolo, também.
@@ -93,8 +93,8 @@ describe('hachura no .nfl', () => {
     // A hachura dentro de um símbolo comum também conta.
     const inside: Doc = { ...createDocument('t.nfl'), library: [{ ...plainSymbol, timeline: { ...plainSymbol.timeline, layers: [{ ...plainSymbol.timeline.layers[0]!, keyframes: [{ ...plainSymbol.timeline.layers[0]!.keyframes[0]!, shape: rect(grid) }] }] } }] };
     expect(JSON.parse(serializeDocument(inside)).version).toBe(4);
-    // Um leitor de versão 3 recusaria: o arquivo diz 4 e o leitor deste programa abre o 4 e recusa o 5.
-    const text = serializeDocument(hatchDoc()).replace('"version": 4', '"version": 5');
+    // Um leitor de versão 3 recusaria: o arquivo diz 4 e o leitor deste programa abre o 4 e recusa o 6.
+    const text = serializeDocument(hatchDoc()).replace('"version": 4', '"version": 6');
     const r = parseDocument(text, 't.nfl');
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.code).toBe('newer-version');

@@ -8,6 +8,7 @@ import { useRef, useState } from 'react';
 import { contextPressCell, planClipboardCommand, planFrameLabel, selectAllFrames, type ClipboardCommand, type FramesClipboard, type FrameMenuItem, type LabelEdit } from '../core/frameClipboard';
 import { endScrub, rulerPress, scrubTo } from '../core/playback';
 import { planResizeSpan } from '../core/resizeSpan';
+import { planSoundEdit, soundField, type SoundEdit } from '../core/frameSound';
 import { keyframeForDrag, planTweenCommand, planTweenEdit, tweenField, type TweenCommand, type TweenEdit } from '../core/tweenFrames';
 import type { Doc } from '../core/document';
 import type { PlacedSelection } from '../core/selection';
@@ -85,6 +86,11 @@ export interface FrameActions {
   /** O arraste do número do Ease: `begin` guarda o estado, `liveTween` muda ao vivo sem passo e `end` grava um passo só se o valor mudou. */
   dragTween: (phase: 'begin' | 'end') => void;
   liveTween: (edit: TweenEdit) => void;
+  /** Name, Sync, Repeat/Loop e o número do som do keyframe (Enter, lista): um passo "Frame Property" por troca; a mesma escolha não grava. */
+  editSound: (edit: SoundEdit) => void;
+  /** O arraste do número do Repeat: `dragSound('begin')` guarda o estado, `liveSound` muda ao vivo sem passo e `end` grava um passo só se o valor mudou. */
+  dragSound: (phase: 'begin' | 'end') => void;
+  liveSound: (edit: SoundEdit) => void;
   /** O arraste da instância num quadro do meio de um Classic Tween: cria o keyframe ali (passo "Change Selection") e devolve o documento e a seleção para o arraste seguir como um Move. */
   dragKeyframe: (layer: number) => { doc: Doc; selection: PlacedSelection } | null;
   /** Há quadros copiados (Paste Frames habilita). */
@@ -290,6 +296,36 @@ export function useFrameActions(args: Args): FrameActions {
     put(applyFrames(plan.released, plan.result));
   };
 
+  const editSound = (edit: SoundEdit) => {
+    const a = latest.current;
+    a.endNudge();
+    const plan = planSoundEdit(a.state, edit);
+    if (!plan) return;
+    a.checkpoint(plan.action);
+    put(applyFrames(plan.released, plan.result));
+  };
+
+  const soundDrag = useRef<FramesStageState | null>(null);
+  const liveSound = (edit: SoundEdit) => {
+    const a = latest.current;
+    const plan = planSoundEdit(a.state, edit);
+    if (plan) put(applyFrames(plan.released, plan.result));
+  };
+  const dragSound = (phase: 'begin' | 'end') => {
+    const a = latest.current;
+    if (phase === 'begin') {
+      soundDrag.current = a.state;
+      return;
+    }
+    const start = soundDrag.current;
+    soundDrag.current = null;
+    if (!start) return;
+    const fieldOf = (s: FramesStageState) => JSON.stringify(soundField(s.doc.media ?? [], s.doc.timelines[0]!, s.cells));
+    if (fieldOf(start) === fieldOf(a.state)) return;
+    a.endNudge();
+    a.checkpoint('frames.sound', { doc: start.doc });
+  };
+
   const dragKeyframe = (layer: number) => {
     const a = latest.current;
     a.endNudge();
@@ -329,5 +365,5 @@ export function useFrameActions(args: Args): FrameActions {
     if (item in TWEEN_MENU_COMMANDS) return runTween(TWEEN_MENU_COMMANDS[item]!);
   }
 
-  return { onFrameAction, runCommand, runClipboard, selectAll, editLabel, runTween, editTween, dragTween, liveTween, dragKeyframe, hasClipboard: clipboard !== null && clipboard.source === args.documentId, forgetDocument: (id) => clip.current?.source === id && saveClipboard(null), dialog };
+  return { onFrameAction, runCommand, runClipboard, selectAll, editLabel, runTween, editTween, dragTween, liveTween, editSound, dragSound, liveSound, dragKeyframe, hasClipboard: clipboard !== null && clipboard.source === args.documentId, forgetDocument: (id) => clip.current?.source === id && saveClipboard(null), dialog };
 }

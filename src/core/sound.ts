@@ -14,9 +14,12 @@ export function soundFormatOf(byte: number): Pick<SoundItem, 'rate' | 'bits' | '
 
 export const soundChannels = (item: SoundItem): 1 | 2 => (item.stereo ? 2 : 1);
 
+/** Duração em segundos pela taxa que o original mostra (8000 Hz conta como 5512,5): sampleCount / SOUND_RATE_HZ[rate]. */
+export const soundSeconds = (item: SoundItem): number => item.sampleCount / SOUND_RATE_HZ[item.rate];
+
 /** "44 kHz Stereo 16 Bit 0.6 s 105.8 kB": duração e tamanho (bytes / 1000) com uma casa. */
 export function soundInfoText(item: SoundItem): string {
-  const seconds = item.sampleCount / SOUND_RATE_HZ[item.rate];
+  const seconds = soundSeconds(item);
   // MP3 importado: o tamanho é o do arquivo (16.7 kB).
   const kb = (item.mp3 ? item.mp3.length : item.sampleCount * soundChannels(item) * (item.bits / 8)) / 1000;
   return `${SOUND_RATE_LABEL[item.rate]} ${item.stereo ? 'Stereo' : 'Mono'} ${item.bits} Bit ${seconds.toFixed(1)} s ${kb.toFixed(1)} kB`;

@@ -8,7 +8,7 @@ import { MCP_TIMELINE_TOOLS } from './timelineTools';
 const def = (name: string) => MCP_FONT_TOOLS.find((t) => t.name === name)!;
 
 describe('catálogo de fontes', () => {
-  it('as 2 de fonte, fechadas, com annotations, depois das de arquivo; MCP_TOOLS = leitura + edição + Timeline + arquivos + fontes (53)', () => {
+  it('as 2 de fonte, fechadas, com annotations, depois das de arquivo; MCP_TOOLS = leitura + edição + Timeline + arquivos + fontes (54)', () => {
     expect(MCP_FONT_TOOLS.map((t) => t.name)).toEqual(['list_fonts', 'load_font']);
     for (const t of MCP_FONT_TOOLS) {
       expect(t.description.length).toBeGreaterThan(20);
@@ -22,8 +22,8 @@ describe('catálogo de fontes', () => {
     expect(def('list_fonts').inputSchema.required).toBeUndefined();
     expect(def('load_font').inputSchema.required).toEqual(['path']);
     expect(MCP_TOOLS).toEqual([...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS, ...MCP_FILE_TOOLS, ...MCP_FONT_TOOLS]);
-    expect(MCP_TOOLS).toHaveLength(53);
-    expect(new Set(MCP_TOOLS.map((t) => t.name)).size).toBe(53);
+    expect(MCP_TOOLS).toHaveLength(54);
+    expect(new Set(MCP_TOOLS.map((t) => t.name)).size).toBe(54);
     expect(isFontTool('load_font')).toBe(true);
     expect(isFontTool('list_fonts')).toBe(true);
     expect(isFontTool('add_text')).toBe(false);

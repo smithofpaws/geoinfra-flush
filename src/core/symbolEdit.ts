@@ -11,7 +11,6 @@ import { bitmapElement } from './bitmap';
 import { compose, IDENTITY, invert, isIdentity, translation, type Matrix } from './affine';
 import {
   frameContentAt,
-  keyframeAt,
   setFrameContent,
   type ContentSelection,
   type Doc,
@@ -40,11 +39,12 @@ import { clampCursor, exitEditing, releaseForFrames, stageSpanCells, type Frames
 import { gridMatrix } from './fixedMatrix';
 import { quantize, type Box, type Point } from './geometry';
 import { groupsOnly, hasShapeParts, placeFrameSelection, transformElement, type FrameSelection } from './group';
-import { isFolder, layerBlocksDrawing, singleLayer } from './layers';
+import { dropTargetBlocked, isFolder, singleLayer } from './layers';
+import { placeSoundOnKeyframe } from './frameSound';
 import { compareLibraryNames, centerPivot, findSymbol, libraryOf, resolveInstances, selectionAfterSymbolDelete, symbolBox, symbolContent, symbolKindOf, type SymbolKind } from './symbol';
 import { commitStageSelection, selectAllOnLayers, stageHoldsEdits } from './multiLayer';
 import { documentForSave } from './nfl';
-import { isInterpolatedFrame, pickableLayers } from './document';
+import { pickableLayers } from './document';
 import { placeStageSelection, stageParts, type PlacedSelection, type StagePart } from './selection';
 import { transformShape, translateShape, type Shape } from './shape';
 import { duplicateSymbol, findLibraryEntry, isInsideFolder, mediaItemsOf } from './library';
@@ -620,7 +620,7 @@ export function placeLibraryItems(
   if (picked.length === 0) return { refused: 'blocked' };
   if (host !== null && picked.some((id) => findSymbol(view, id) && symbolDependsOn(view, id, host))) return { refused: 'cycle' };
   const layer = view.timelines[0]!.layers[at.layer];
-  if (!layer || isFolder(layer) || layerBlocksDrawing(layer) || !keyframeAt(layer, at.frame) || isInterpolatedFrame(layer, at.frame)) return { refused: 'blocked' };
+  if (dropTargetBlocked(layer, at.frame)) return { refused: 'blocked' };
   const parts = picked.map((id) => dropPart(view, id)!);
   const released = commitStageSelection(view, selection);
   const content = frameContentAt(released, at.layer, at.frame)!;
@@ -656,6 +656,13 @@ export function dropLibraryItemsOnStage(s: FramesStageState, ids: readonly strin
   const view = s.scope ? focusDocument(s.doc, s.scope) : s.doc;
   const layer = s.scope ? s.scope.layer : s.layers.current;
   const frame = clampCursor(view.timelines[0]!, s.frame);
+  // Só som(ns) escolhido(s): o primeiro vai para o keyframe do trecho (as mesmas recusas do bitmap); o palco e a seleção não mudam.
+  const soundId = libraryDropItems(view, ids).length === 0 ? ids.find((id) => findLibraryEntry(view, id)?.kind === 'media' && mediaItemsOf(view).some((m) => m.id === id && m.kind === 'sound')) : undefined;
+  if (soundId !== undefined) {
+    const doc = dropTargetBlocked(view.timelines[0]!.layers[layer], frame) ? null : placeSoundOnKeyframe(view, { layer, frame }, soundId);
+    if (!doc) return { refused: 'blocked' };
+    return { action: 'symbol.place', state: { ...s, doc: s.scope ? unfocusDocument(s.doc, s.scope, doc) : doc, frame } };
+  }
   const placed = placeLibraryItems(view, s.selection, { layer, frame }, ids, point, host);
   if ('refused' in placed) return placed;
   const doc = s.scope ? unfocusDocument(s.doc, s.scope, placed.doc) : placed.doc;

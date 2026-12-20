@@ -503,6 +503,8 @@ export function libraryUseCounts(doc: Doc): ReadonlyMap<string, number> {
   const walkTimeline = (t: Timeline) => {
     for (const l of t.layers) {
       for (const k of l.keyframes) {
+        // O som do keyframe conta um uso por keyframe.
+        if (k.sound?.mediaId !== undefined) counts.set(k.sound.mediaId, (counts.get(k.sound.mediaId) ?? 0) + 1);
         fills(k.shape);
         walk(k.elements);
       }
@@ -713,7 +715,7 @@ function canToggleFolder(doc: Doc, id: string, open: boolean): boolean {
 
 // ---- dependências, itens sem uso ----
 
-/** Os símbolos e bitmaps que a timeline `t` usa diretamente (instâncias, elementos de bitmap e preenchimentos de bitmap e de hachura, em qualquer grupo, camada e keyframe). */
+/** Os símbolos, bitmaps e sons que a timeline `t` usa diretamente (instâncias, elementos de bitmap, preenchimentos de bitmap e de hachura, em qualquer grupo, e o som de cada keyframe). */
 function directUses(t: Timeline): { symbols: Set<string>; media: Set<string>; fonts: Set<string> } {
   const symbols = new Set<string>();
   const media = new Set<string>();
@@ -733,6 +735,7 @@ function directUses(t: Timeline): { symbols: Set<string>; media: Set<string>; fo
   };
   for (const l of t.layers) {
     for (const k of l.keyframes) {
+      if (k.sound?.mediaId !== undefined) media.add(k.sound.mediaId);
       bitmapFillIds(k.shape).forEach((id) => media.add(id));
       hatchFillIds(k.shape).forEach((id) => symbols.add(id));
       walk(k.elements);
@@ -744,8 +747,8 @@ function directUses(t: Timeline): { symbols: Set<string>; media: Set<string>; fo
 /**
  * O que um Copy, Cut ou arrastar de `ids` leva junto: os próprios itens (símbolos, mídias, pastas), tudo o que mora dentro das
  * pastas escolhidas (qualquer nível) e, de cada símbolo levado, os símbolos das instâncias e os bitmaps das instâncias de bitmap de
- * todas as camadas e keyframes (qualquer profundidade, sem descer no conteúdo resolvido de uma instância). Sons: só os escolhidos
- * (diferença aceita 1). Cada lista na ordem do documento. Ids que não existem são ignorados.
+ * todas as camadas e keyframes (qualquer profundidade, sem descer no conteúdo resolvido de uma instância), e os sons dos keyframes
+ * do símbolo. Cada lista na ordem do documento. Ids que não existem são ignorados.
  */
 export function libraryDependencies(doc: Doc, ids: readonly string[]): { symbols: SymbolItem[]; media: MediaItem[]; folders: LibraryFolder[] } {
   const chosen = ids.filter((id) => findLibraryEntry(doc, id));
@@ -777,8 +780,8 @@ export function libraryDependencies(doc: Doc, ids: readonly string[]): { symbols
 /**
  * Select Unused Items. Símbolos: os que nenhuma timeline de `doc.timelines` (todas as cenas, todas as camadas, inclusive guia e
  * escondida: não conferido) alcança por instância, descendo só pelos símbolos alcançados. Mídias: as sem nenhuma referência em nenhuma
- * timeline (cenas e todos os símbolos, alcançados ou não): bitmap usado só por símbolo sem uso conta como usado. Sons: sempre sem uso
- * (diferença aceita 1). Pastas nunca. Na ordem de libraryEntries (o último é o "atual" do preview).
+ * timeline (cenas e todos os símbolos, alcançados ou não): bitmap usado só por símbolo sem uso conta como usado; o som usado por um
+ * keyframe também. Pastas nunca. Na ordem de libraryEntries (o último é o "atual" do preview).
  */
 export function unusedLibraryItems(doc: Doc): string[] {
   const reached = new Set<string>();
@@ -803,7 +806,7 @@ export function unusedLibraryItems(doc: Doc): string[] {
   }
   const out: string[] = [];
   for (const i of libraryOf(doc)) if (!reached.has(i.id)) out.push(i.id);
-  for (const m of mediaItemsOf(doc)) if (m.kind === 'sound' || (m.kind === 'font' ? !refs.has(fontSymbolRef(m)) : !referenced.has(m.id))) out.push(m.id);
+  for (const m of mediaItemsOf(doc)) if (m.kind === 'font' ? !refs.has(fontSymbolRef(m)) : !referenced.has(m.id)) out.push(m.id);
   return out;
 }
 

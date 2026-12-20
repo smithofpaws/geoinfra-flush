@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { bitmapElement } from './bitmap';
-import { createDocument, drawOnLayer, frameContentAt, setFrameContent, type BitmapItem, type Doc, type MediaItem, type SoundItem, type SymbolItem } from './document';
+import { createDocument, drawOnLayer, frameContentAt, setFrameContent, type BitmapItem, type Doc, type MediaItem, type SoundItem, type SymbolItem, type Layer } from './document';
 import { deepFreeze } from './deepFreeze';
 import { createLibraryFolder, libraryPath, moveLibraryItem, suggestedDuplicateName } from './library';
 import { quantize } from './geometry';
 import { lift, noParts, stageParts, type PlacedSelection } from './selection';
 import { emptyShape, ovalShape, rectangleShape } from './shape';
 import { singleLayer } from './layers';
+import { stepRecord } from './historyPanel';
 import { hitsGroup, groupTouchesRect, hasShapeParts } from './group';
 import { DUPLICATE_NAME_TAKEN_TEXT, instanceMarks, createEmptySymbol, findSymbol, libraryOf, symbolBox, symbolContent, resolveInstances } from './symbol';
 import { buildSymbolScene } from './symbolScenario';
@@ -1018,5 +1019,52 @@ describe('dropLibraryItemsOnStage', () => {
     expect(r.state).not.toBe(s);
     expect(s.selection!.groups ?? []).toEqual([]);
     expect(frameContentAt(s.doc, 0, 0)!.elements).toHaveLength(0);
+  });
+});
+
+describe('soltar um som da Library no palco', () => {
+  const ALFA_SOM: SoundItem = { kind: 'sound', id: 'media-1', name: 'alfa.wav', rate: 2, bits: 16, stereo: false, sampleCount: 100, samples: new Uint8Array(200) };
+  const ZETA_SOM: SoundItem = { ...ALFA_SOM, id: 'media-2', name: 'zeta.wav' };
+  /** Camada de dez quadros (um keyframe), uma com Classic Tween e a Timeline na cena. */
+  const stateOf = (o: Partial<FramesStageState> = {}): FramesStageState => {
+    const scene = buildSymbolScene([['rect', [20, 20, 80, 60], '#cccccc', '#000000'], ['insertFrames', 9, 1], ['click', [50, 40]]]);
+    return { doc: { ...scene.doc, media: [ALFA_SOM, ZETA_SOM] }, selection: scene.selection, subselection: null, pen: null, scope: null, layers: scene.layers, parked: [], frame: 0, cells: null, ...o };
+  };
+  const withLayers = (s: FramesStageState, f: (l: Layer) => Layer): FramesStageState => {
+    const t = s.doc.timelines[0]!;
+    return { ...s, doc: { ...s.doc, timelines: [{ ...t, layers: t.layers.map(f) }] } };
+  };
+
+  it('soltar um som da Library põe o som no keyframe do trecho, sem keyframe novo, num passo Add Library Item To Document', () => {
+    const s = stateOf({ frame: 4 });
+    const out = dropLibraryItemsOnStage(s, ['media-2'], [10, 10], null);
+    if ('refused' in out) throw new Error(`recusado: ${out.refused}`);
+    expect(out.action).toBe('symbol.place');
+    expect(stepRecord(out.action).name).toBe('Add Library Item To Document');
+    const keys = out.state.doc.timelines[0]!.layers[0]!.keyframes;
+    expect(keys).toHaveLength(s.doc.timelines[0]!.layers[0]!.keyframes.length);
+    expect(keys[0]!.sound).toMatchObject({ mediaId: 'media-2', sync: 'event' });
+    // O palco e a seleção não mudam; só o quadro atual (limitado) e o documento.
+    expect(out.state.selection).toBe(s.selection);
+    expect(keys[0]!.shape).toBe(s.doc.timelines[0]!.layers[0]!.keyframes[0]!.shape);
+    // O mesmo som de novo grava o passo mesmo sem mudança; outro som troca o do keyframe.
+    const again = dropLibraryItemsOnStage(out.state, ['media-2'], [10, 10], null);
+    expect('refused' in again).toBe(false);
+    const other = dropLibraryItemsOnStage(out.state, ['media-1'], [10, 10], null);
+    if ('refused' in other) throw new Error('recusado');
+    expect(other.state.doc.timelines[0]!.layers[0]!.keyframes[0]!.sound?.mediaId).toBe('media-1');
+  });
+
+  it('soltar som em camada travada, escondida, depois do fim ou no meio de tween não muda nada', () => {
+    const s = stateOf({ frame: 3 });
+    expect(dropLibraryItemsOnStage(withLayers(s, (l) => ({ ...l, locked: true })), ['media-1'], [10, 10], null)).toEqual({ refused: 'blocked' });
+    expect(dropLibraryItemsOnStage(withLayers(s, (l) => ({ ...l, visible: false })), ['media-1'], [10, 10], null)).toEqual({ refused: 'blocked' });
+    // O meio de um tween: o keyframe do trecho tem Classic Tween e o quadro atual cai dentro dele.
+    const tween = withLayers(s, (l) => ({ ...l, keyframes: [{ ...l.keyframes[0]!, duration: 5, tween: 'classic' as const }, { ...l.keyframes[0]!, start: 5, duration: 5 }] }));
+    expect(dropLibraryItemsOnStage(tween, ['media-1'], [10, 10], null)).toEqual({ refused: 'blocked' });
+    // Camada que acaba antes do quadro atual (a camada atual sem quadro nesse ponto): recusa.
+    const short = withLayers({ ...s, frame: 8 }, (l) => ({ ...l, keyframes: [{ ...l.keyframes[0]!, duration: 5 }] }));
+    const beyond = { ...short, doc: { ...short.doc, timelines: [{ ...short.doc.timelines[0]!, layers: [...short.doc.timelines[0]!.layers, { ...short.doc.timelines[0]!.layers[0]!, id: 'long', keyframes: [{ ...short.doc.timelines[0]!.layers[0]!.keyframes[0]!, duration: 10 }] }] }] }, layers: singleLayer(0) };
+    expect(dropLibraryItemsOnStage(beyond, ['media-1'], [10, 10], null)).toEqual({ refused: 'blocked' });
   });
 });

@@ -62,8 +62,22 @@ function writeFrameTail(w: ArchiveWriter, k: FlaKeyframe): void {
   w.u8(code);
   w.u8(marks);
   w.i16(f && f.ease !== 0 ? -f.ease : 0);
-  w.u16(0); // sem som
-  w.bytes(FRAME_HEAD_REST);
+  // O registro do som: a mídia e o que vem até o rótulo (o de fábrica quando o keyframe não o traz).
+  const sound = k.soundRecord;
+  w.u16(sound?.media ?? 0);
+  if (sound) {
+    w.u16(sound.points.length);
+    for (const [at, left, right] of sound.points) {
+      w.u32(at);
+      w.u16(left);
+      w.u16(right);
+    }
+    w.u16(sound.repeat);
+    w.u8(sound.sync);
+    w.u32(sound.in);
+    w.u32(sound.out);
+    w.u16(sound.tail);
+  } else w.bytes(FRAME_HEAD_REST);
   w.cstring(k.label?.name ?? '');
   w.bytes(FRAME_ID_BLOCK);
   w.cstring(k.script);
@@ -78,6 +92,9 @@ function writeFrameTail(w: ArchiveWriter, k: FlaKeyframe): void {
   const custom = writesCustomEase(k) ? k.tweenFields!.customEase! : null;
   const block = new Array<number>(20).fill(0);
   block[0] = 1;
+  // O Effect do som: o u32 dos bytes 4 a 7.
+  const effect = k.soundRecord?.effect ?? 0;
+  for (let i = 0; i < 4; i++) block[4 + i] = (effect >>> (8 * i)) & 0xff;
   block[8] = k.label?.type === 'anchor' ? 1 : 0;
   block[12] = custom ? (custom.single ? 1 : 0) : 1;
   block[16] = custom ? 1 : 0;

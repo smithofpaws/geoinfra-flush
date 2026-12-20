@@ -285,7 +285,14 @@ const remapElement = (e: FrameElement, ids: ReadonlyMap<string, string>): FrameE
 };
 const remapTimeline = (t: Timeline, ids: ReadonlyMap<string, string>): Timeline => ({
   ...t,
-  layers: t.layers.map((l) => ({ ...l, keyframes: l.keyframes.map((k) => ({ ...k, shape: mapFillIds(k.shape, ids), elements: k.elements.map((e) => remapElement(e, ids)) })) })),
+  layers: t.layers.map((l) => ({
+    ...l,
+    keyframes: l.keyframes.map((k) => {
+      // O som do keyframe aponta para o item que ficou no destino (id novo noutro documento).
+      const to = k.sound?.mediaId !== undefined ? ids.get(k.sound.mediaId) : undefined;
+      return { ...k, ...(k.sound && to !== undefined && to !== k.sound.mediaId ? { sound: { ...k.sound, mediaId: to } } : {}), shape: mapFillIds(k.shape, ids), elements: k.elements.map((e) => remapElement(e, ids)) };
+    }),
+  })),
 });
 
 /**
