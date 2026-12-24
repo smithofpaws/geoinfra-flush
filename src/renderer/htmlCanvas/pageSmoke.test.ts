@@ -7,7 +7,7 @@ import { loadPlayerSource } from './playerSource';
 
 // O player de verdade (o build do módulo virtual) rodando num DOM de mentira: lê os dados, põe o canvas na janela, responde à API de teste e ao ponteiro, e recusa dados de outra versão.
 // O que só o Chromium mostra (os pixels) é do roteiro e2e; aqui se pega o erro de execução da página sem abrir o Electron.
-async function boot(dataText: string) {
+async function boot(dataText: string, extra: Record<string, unknown> = {}) {
   const player = await loadPlayerSource();
   const calls: string[] = [];
   const ctxFor = (canvas: unknown) =>
@@ -112,6 +112,7 @@ async function boot(dataText: string) {
     Int8Array,
     BigInt,
   };
+  Object.assign(sandbox, extra);
   sandbox.window = sandbox;
   sandbox.self = sandbox;
   sandbox.devicePixelRatio = 2;
@@ -283,4 +284,36 @@ it('sem o número ligado a página não tem o canto; um filme comum não trata a
   expect(plain.windowListeners.keydown).toBeUndefined();
   expect(plain.api.state()).not.toHaveProperty('slides');
   expect(plain.api.renderSlide).toBeUndefined();
+});
+
+it('a página com som só cria a saída no primeiro gesto', async () => {
+  let contexts = 0;
+  class FakeContext {
+    state = 'suspended';
+    currentTime = 0;
+    destination = {};
+    constructor() {
+      contexts++;
+    }
+    createGain() {
+      return { connect: () => undefined };
+    }
+    resume() {
+      return Promise.resolve();
+    }
+    getOutputTimestamp() {
+      return { contextTime: 0, performanceTime: 0 };
+    }
+  }
+  const sound = { items: [{ rate: 2, bits: 16, stereo: false, count: 4, uri: '' }], keys: [{ f: 0, n: 6, i: 0, y: 'event', r: 1 }], buttons: {} };
+  const { api, frames, windowListeners } = await boot(dataOf(nestedDocument(6), { sound }), { AudioContext: FakeContext, setTimeout, setInterval: () => 1, clearInterval: () => undefined });
+  expect(api.error).toBeUndefined();
+  frames.shift()!(42);
+  expect([contexts, api.state().sound]).toEqual([0, { on: false }]);
+  windowListeners.keydown!.forEach((f) => f({ key: 'Escape' }));
+  expect(contexts).toBe(0);
+  windowListeners.keydown!.forEach((f) => f({ key: 'a' }));
+  expect(contexts).toBe(1);
+  frames.shift()!(84);
+  expect(api.state().sound).toEqual({ on: false });
 });

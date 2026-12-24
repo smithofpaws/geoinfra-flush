@@ -6,7 +6,7 @@ import { reverse, type Point, type Segment, lineSeg, curveSeg } from './geometry
 import type { Gradient } from './gradient';
 import { roughPaint } from './roughStroke';
 import { isRoughPattern, paintKey, sameStroke, strokeCap, strokeJoin, strokeMiter, strokePaintOf, type BitmapFill, type Fill, type Shape, type Stroke } from './shape';
-import type { SwfEdge, SwfFill, SwfLine, SwfMorphDef, SwfMorphPath, SwfPaint, SwfStyleGroup } from './swfMovie';
+import type { SwfEdge, SwfFill, SwfLine, SwfMorphLine, SwfMorphDef, SwfMorphPath, SwfPaint, SwfStyleGroup } from './swfMovie';
 import { strokeBatches, type StrokeBatch } from './strokePaint';
 import { strokeMarks } from './strokeStyle';
 import type { TweenPairing } from './shapeTween';
@@ -17,11 +17,11 @@ export function swfFillOf(fill: Fill): SwfPaint {
 }
 
 /** Traço → estilo de linha: espessura (Hairline 0,05), pontas, cantos, limite, Scale (None = noHScale e noVScale; Horizontal = noVScale; Vertical = noHScale), Hinting. */
-export function swfLineOf(stroke: Stroke): SwfLine {
+export function swfLineOf(stroke: Stroke, bitmap?: (b: BitmapFill) => SwfFill | null): SwfLine {
   const scale = stroke.scale ?? 'normal';
   return {
     width: stroke.thickness,
-    paint: swfFillOf(strokePaintOf(stroke)),
+    paint: linePaint(stroke, bitmap),
     cap: strokeCap(stroke),
     join: strokeJoin(stroke),
     miter: strokeMiter(stroke),
@@ -31,9 +31,12 @@ export function swfLineOf(stroke: Stroke): SwfLine {
   };
 }
 
+/** A tinta de um traço: o bitmap (quando o filme o tem), o degradê ou a cor. */
+const linePaint = (stroke: Stroke, bitmap?: (b: BitmapFill) => SwfFill | null): SwfFill => (stroke.bitmap && bitmap?.(stroke.bitmap)) || swfFillOf(strokePaintOf(stroke));
+
 const lineKey = (l: SwfLine): string => JSON.stringify([l.width, fillKey(l.paint), l.cap, l.join, l.miter, l.noHScale, l.noVScale, l.hinting]);
-function fillKey(f: SwfPaint): string {
-  return f.kind === 'solid' ? f.color : `g:${gradientKey(f.gradient)}`;
+function fillKey(f: SwfFill): string {
+  return f.kind === 'solid' ? f.color : f.kind === 'bitmap' ? JSON.stringify(fillSig(f)) : `g:${gradientKey(f.gradient)}`;
 }
 const gradientKey = (g: Gradient): string => JSON.stringify([g.kind, g.stops, g.overflow, g.linearRGB, g.matrix, g.focalPoint ?? 0]);
 
@@ -50,9 +53,9 @@ function circle(center: Point, r: number): Segment[] {
 }
 
 /** Traços com padrão como grupos de estilos depois do principal (decisão 20): Dashed e Ragged em retas com traço sólido de pontas redondas, Dotted em círculos. */
-function patternGroups(shape: Shape, batch: StrokeBatch): SwfStyleGroup[] {
+function patternGroups(shape: Shape, batch: StrokeBatch, bitmap?: (b: BitmapFill) => SwfFill | null): SwfStyleGroup[] {
   const { stroke, chains } = batch;
-  const paint = swfFillOf(strokePaintOf(stroke));
+  const paint = linePaint(stroke, bitmap);
   const lineStyle = (width: number, cap: 'round' | 'none', join: 'round' | 'miter'): SwfLine => ({ width, paint, cap, join, miter: strokeMiter(stroke), noHScale: false, noVScale: false, hinting: false });
   const groups: SwfStyleGroup[] = [];
   const discsGroup = (discs: readonly { center: Point; r: number }[]): void => {
@@ -106,7 +109,7 @@ export function swfStyleGroups(shape: Shape, opts: { readonly clipOnly?: boolean
     let i = lineStrokes.findIndex((x) => sameStroke(x, s));
     if (i < 0) {
       lineStrokes.push(s);
-      lines.push(swfLineOf(s));
+      lines.push(swfLineOf(s, opts.bitmap));
       i = lineStrokes.length - 1;
     }
     return i + 1;
@@ -116,7 +119,7 @@ export function swfStyleGroups(shape: Shape, opts: { readonly clipOnly?: boolean
   // grupos) não desenha nada e não é gravada.
   const edges = all.filter((e) => e.fill0 || e.fill1 || (!opts.clipOnly && e.line));
   const out: SwfStyleGroup[] = [{ fills, lines, edges }];
-  if (!opts.clipOnly) for (const batch of strokeBatches(shape)) if (batch.stroke.pattern) out.push(...patternGroups(shape, batch));
+  if (!opts.clipOnly) for (const batch of strokeBatches(shape)) if (batch.stroke.pattern) out.push(...patternGroups(shape, batch, opts.bitmap));
   // Um grupo sem arestas não grava nada.
   return out.filter((g) => g.edges.length > 0);
 }
@@ -129,7 +132,7 @@ export function swfMorphOf(pairing: TweenPairing): SwfMorphDef {
     paths.push({ start: p.hole ? flip(p.from) : [...p.from], end: p.hole ? flip(p.to) : [...p.to], fill: [swfFillOf(p.fromFill), swfFillOf(p.toFill)] });
   }
   for (const p of pairing.strokes) {
-    paths.push({ start: [...p.from], end: [...p.to], line: [swfLineOf(p.fromStroke), swfLineOf(p.toStroke)] });
+    paths.push({ start: [...p.from], end: [...p.to], line: [swfLineOf(p.fromStroke) as SwfMorphLine, swfLineOf(p.toStroke) as SwfMorphLine] });
   }
   return { kind: 'morph', paths };
 }

@@ -200,7 +200,7 @@ export interface HostApi {
   /** O filme em aba fechou (Ctrl+W dentro dele): a aba .swf some. Devolve a função que desliga. */
   onTestMovieClosed(listener: () => void): () => void;
   /** Só a página do Test Movie: o filme que a janela toca (null se não há). */
-  testMovieData(): Promise<{ bytes: Uint8Array; width: number; height: number; background: string; keys: TestMovieKeys; /** a marca da Magnification do último Test Movie da sessão. */ remembered: MagnificationMark; deviceFonts?: readonly { readonly family: string; readonly style: string; readonly bytes: Uint8Array }[]; defaultFonts?: { readonly sans: readonly string[]; readonly serif: readonly string[]; readonly typewriter: readonly string[] } } | null>;
+  testMovieData(): Promise<{ bytes: Uint8Array; width: number; height: number; background: string; keys: TestMovieKeys; /** a marca da Magnification do último Test Movie da sessão. */ remembered: MagnificationMark; /** só do e2e: gravar a saída de som do filme. */ recordSound?: true; deviceFonts?: readonly { readonly family: string; readonly style: string; readonly bytes: Uint8Array }[]; defaultFonts?: { readonly sans: readonly string[]; readonly serif: readonly string[]; readonly typewriter: readonly string[] } } | null>;
   /** Só a página do Test Movie: o estado depois de cada comando; o main monta o menu da janela com ele. */
   testMovieState(state: TestMovieState): void;
   /** Só a página do Test Movie: um item do menu da janela foi clicado. Devolve a função que desliga. */

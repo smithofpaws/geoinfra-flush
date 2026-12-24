@@ -9,7 +9,7 @@
 // da cena (o Date Modified dos símbolos seguintes). O relógio começa em CLOCK_START.
 
 import { compose, rotateAbout, scaleAbout, translation, type Matrix } from './affine';
-import { blankKeyframe, createDocument, drawOnLayer, frameContentAt, setFrameContent, type BitmapItem, type Doc, type LayerType, type SymbolType } from './document';
+import { blankKeyframe, createDocument, drawOnLayer, frameContentAt, setFrameContent, type BitmapItem, type Doc, type GroupElement, type LayerType, type SymbolType } from './document';
 import { bitmapElement, mediaOf, nextMediaId } from './bitmap';
 import { DEFAULT_TOOLBAR } from './repaint';
 import { drawObjectOnLayer } from './drawingObject';
@@ -111,6 +111,11 @@ export interface SceneIO {
   readonly barFill?: string;
   /** O item da Library de ['import', caminho, x, y] e de ['importLib', caminho]; sem ele, os passos são ignorados. */
   readonly bitmap?: (path: string) => BitmapItem;
+  /**
+   * O campo do passo ['text', ...]: o teste o monta (precisa de fontes) com a caixa pedida (l, t, r, b), o texto e o tamanho. Sem ele o passo lança erro
+   * (o teste pula antes, por falta de fontes).
+   */
+  readonly text?: (spec: { readonly l: number; readonly t: number; readonly r: number; readonly b: number; readonly s: string; readonly size: number }) => GroupElement;
 }
 
 /**
@@ -207,6 +212,23 @@ export function buildSymbolScene(steps: readonly unknown[], start?: Doc, io: Sce
       const [tx, ty] = quantize([(s[2] as number) - item.width / 2, (s[3] as number) - item.height / 2]);
       const c = content();
       doc = setFrameContent({ ...doc, media: [...mediaOf(doc), item] }, layers.current, frame, { shape: c.shape, elements: [...c.elements, bitmapElement(item, translation(tx, ty))] });
+    } else if (kind === 'text') {
+      // ['text', [l,t,r,b], texto, tamanho]: campo estático de largura fixa (r − l + 2; Arial preto, tamanho 12 se faltar) com o canto da caixa em (l, t), no topo da camada atual.
+      if (!io.text) throw new Error("o passo 'text' precisa de SceneIO.text");
+      commit();
+      const [l, t, r, b] = s[1] as number[];
+      // O campo sai 2 px mais largo que a caixa pedida: a caixa de 440 a 530 fica com 92 de largura.
+      const field = io.text({ l: l!, t: t!, r: r! + 2, b: b!, s: s[2] as string, size: (s[3] as number | undefined) || 12 });
+      const c = content();
+      doc = setFrameContent(doc, layers.current, frame, { shape: c.shape, elements: [...c.elements, field] });
+    } else if (kind === 'placeBitmap') {
+      // ['placeBitmap', nome, [a,b,c,d,tx,ty]]: uma instância do item da Library (o de importLib) no topo da camada atual, com a matriz dada na grade.
+      const item = mediaOf(doc).find((m): m is BitmapItem => m.kind === 'bitmap' && m.name === s[1]);
+      if (!item) continue;
+      commit();
+      const m = s[2] as number[];
+      const c = content();
+      doc = setFrameContent(doc, layers.current, frame, { shape: c.shape, elements: [...c.elements, bitmapElement(item, gridMatrix({ a: m[0]!, b: m[1]!, c: m[2]!, d: m[3]!, tx: m[4]!, ty: m[5]! }))] });
     } else if (kind === 'importLib') {
       if (!io.bitmap) continue;
       doc = { ...doc, media: [...mediaOf(doc), { ...io.bitmap(s[1] as string), id: nextMediaId(doc) }] };

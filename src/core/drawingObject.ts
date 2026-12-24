@@ -4,6 +4,7 @@
 
 import type { TextType } from './text/field';
 import { isBitmap } from './bitmap';
+import { videoStreamInfo, type VideoStreamInfo } from './embeddedVideo';
 import { displayView, type DisplayView } from './filters';
 import { frameContentAt, pickableLayers, setFrameContent, type Doc, type FrameContent, type FrameElement, type MediaItem, type SymbolItem, type SymbolType } from './document';
 import { colorEffectView, type ColorEffectView } from './colorEffect';
@@ -14,8 +15,9 @@ import { isEmptyGroup } from './editInPlace';
 import { eraserPass, type EraserOptions } from './eraser';
 import { quantize, type Box, type Point } from './geometry';
 import type { Gradient } from './gradient';
-import { bakeElement, groupAt, groupsOnly, hasShapeParts, instanceRegistration, isInstance, selectionBox, stageSelectionBox, type FrameEdit, type FrameSelection } from './group';
-import { commitSelection, cutSelect, floatingAtOffset, mainKeyFrame, partOn, stagePartFrame, stageParts, withLayerPart, type PlacedSelection } from './selection';
+import { bakeElement, bottomLooseLayer, groupAt, groupsOnly, hasShapeParts, instanceRegistration, isInstance, placeFrameSelection, selectionBox, stageSelectionBox, type FrameEdit, type FrameSelection } from './group';
+import type { StageEdit } from './multiLayer';
+import { commitSelection, cutSelect, floatingAtOffset, isMultiFrame, mainKeyFrame, partOn, placeStageSelection, stagePartFrame, stageParts, withLayerPart, type PlacedSelection, type StagePart } from './selection';
 import {
   cleanupShape,
   emptyShape,
@@ -227,6 +229,8 @@ export interface StrokeSummary {
   color: Mixed<string>;
   /** Presente quando todos os traços têm a mesma aparência de gradiente (sem olhar a matriz). */
   gradient?: Gradient;
+  /** O item do traço de bitmap, quando algum dos traços tem um. */
+  bitmap?: Mixed<string>;
   thickness: Mixed<number>;
   cap: Mixed<CapType>;
   join: Mixed<JoinType>;
@@ -270,6 +274,7 @@ export function paintSummary(shapes: readonly Shape[]): PaintSummary {
     ? {
         color: sameLook ? strokes[0]!.color : 'mixed',
         ...(sameLook && strokes[0]!.gradient ? { gradient: strokes[0]!.gradient } : {}),
+        ...(strokes.some((t) => t.bitmap) ? { bitmap: commonValue(strokes.map((t) => t.bitmap?.mediaId ?? '')) } : {}),
         thickness: commonValue(strokes.map((t) => t.thickness)),
         cap: commonValue(strokes.map(strokeCap)),
         join: commonValue(strokes.map(strokeJoin)),
@@ -298,6 +303,11 @@ export type PropertiesTarget =
    * e `single` falso (o Swap... fica desabilitado).
    */
   | { kind: 'bitmap'; box: Box; paint: PaintSummary; position: Point; itemName: string; single: boolean }
+  /**
+   * Só vídeos embutidos: como o bitmap (X/Y no registro, W/H na caixa), com o nome da instância (só do primeiro, vazio sem nome) e o cabeçalho da stream do item
+   * (null quando não se lê). O Swap... fica desabilitado.
+   */
+  | { kind: 'video'; box: Box; paint: PaintSummary; position: Point; itemName: string; name: string; single: boolean; info: VideoStreamInfo | null }
   /** Só campos de texto (um ou mais): X/Y = canto da caixa; textType null = tipos misturados (lista vazia); name só num Dynamic/Input sozinho. */
   | { kind: 'text'; box: Box; paint: PaintSummary; position: Point; textType: TextType | null; name: string | null; single: boolean };
 
@@ -318,6 +328,23 @@ function elementsTarget(picked: readonly FrameElement[], box: Box, shapes: () =>
     const itemName = media.find((m) => m.id === first.bitmap!.mediaId)?.name ?? '';
     const single = picked.length === 1;
     return { kind: 'bitmap', box, paint: NO_PAINT, position: single ? instanceRegistration(first) : [box.minX, box.minY], itemName, single };
+  }
+  // Só vídeos: o painel "Embedded Video"; junto com qualquer outra coisa, o painel da ferramenta.
+  if (picked.some((e) => e.video)) {
+    if (!picked.every((e) => e.video)) return null;
+    const first = picked[0]!;
+    const item = media.find((m) => m.id === first.video!.mediaId);
+    const single = picked.length === 1;
+    return {
+      kind: 'video',
+      box,
+      paint: NO_PAINT,
+      position: single ? instanceRegistration(first) : [box.minX, box.minY],
+      itemName: item?.name ?? '',
+      name: first.video!.name ?? '',
+      single,
+      info: item?.kind === 'video' ? videoStreamInfo(item.stream) : null,
+    };
   }
   // Só campos de texto tem o painel "T"; junto com qualquer outra coisa, o painel da ferramenta.
   if (picked.some((e) => e.text)) {
@@ -435,7 +462,7 @@ export function firstPaintColors(shapes: readonly Shape[]): PaintColors {
  * O Properties para a seleção do palco. Uma camada: propertiesTarget(conteúdo, parte) de hoje. Várias: alguma parte solta →
  * 'shape' (caixa = stageSelectionBox; paint = paintSummary das partes flutuantes e das formas dos Drawing Objects de todas as
  * partes; grupos comuns não contam); sem parte solta, a regra de propertiesTarget sobre todos os elementos das partes (só
- * Drawing Objects → 'drawingObject'; um grupo comum → 'group'; mais de um → null).
+ * Drawing Objects → 'drawingObject'; um ou mais grupos comuns → 'group').
  */
 export function stagePropertiesTarget(doc: Doc, sel: PlacedSelection): PropertiesTarget | null {
   const parts = stageParts(sel);
@@ -455,7 +482,10 @@ export function stagePropertiesTarget(doc: Doc, sel: PlacedSelection): Propertie
   if (!box || (floating.length === 0 && picked.length === 0)) return null;
   const objects = picked.filter(isDrawingObject);
   if (floating.length) return { kind: 'shape', box, paint: paintSummary([...floating, ...objects.map((e) => e.shape)]) };
-  return elementsTarget(picked, box, () => objects.map((e) => e.shape), doc.library ?? [], doc.media ?? []);
+  const target = elementsTarget(picked, box, () => objects.map((e) => e.shape), doc.library ?? [], doc.media ?? []);
+  // Dois ou mais grupos comuns em camadas diferentes: o original mostra Group com a caixa de todos (numa camada só a regra de propertiesTarget dá nada).
+  if (!target && picked.every((e) => isDrawingObject(e) || !(e.bitmap || e.video || e.text || e.instance))) return { kind: 'group', box };
+  return target;
 }
 
 // ---- Combine Objects ----
@@ -496,13 +526,23 @@ export function rebuild(elements: readonly FrameElement[], gone: ReadonlySet<num
   return { elements: out, index };
 }
 
+/** Uma peça do Union: a forma e os elementos que ela leva para dentro do objeto novo. */
+interface UnionPiece {
+  readonly shape: Shape;
+  readonly elements: readonly FrameElement[];
+}
+
+/** O Drawing Object do Union: a fusão normal de `base` com as peças, de baixo para cima. */
+function unionPieces(base: Shape, pieces: readonly UnionPiece[]): FrameElement {
+  const shape = pieces.reduce((acc, p) => mergeShapes(acc, p.shape), base);
+  return { kind: 'group', drawingObject: true, shape, elements: pieces.flatMap((p) => p.elements) };
+}
+
 /** Union: a fusão normal das formas na ordem da pilha (o solto primeiro, depois cada objeto de baixo para cima), no topo da pilha. */
 function unionObjects(content: FrameContent, sel: FrameSelection, objects: readonly number[], loose: Shape | null): FrameEdit | null {
   // Um objeto só e nenhuma parte solta: nada muda (o original deixa o Union habilitado, mas o resultado é o mesmo objeto).
   if (objects.length < 2 && !loose) return null;
-  const used = objects.map((i) => bakeElement(content.elements[i]!));
-  const shape = used.reduce((acc, e) => mergeShapes(acc, e.shape), loose ?? emptyShape());
-  const merged: FrameElement = { kind: 'group', drawingObject: true, shape, elements: used.flatMap((e) => e.elements) };
+  const merged = unionPieces(loose ?? emptyShape(), objects.map((i) => bakeElement(content.elements[i]!)));
   const { elements } = rebuild(content.elements, new Set(objects), new Map());
   elements.push(merged);
   const rest = loose ? sel.lifted.rest : content.shape;
@@ -517,54 +557,59 @@ function finish(content: FrameContent, sel: FrameSelection, out: Rebuilt, surviv
 }
 
 /** Intersect: só a área comum a todos, com o preenchimento e o traço do de cima, no lugar do de cima. */
-function intersectObjects(content: FrameContent, sel: FrameSelection, objects: readonly number[]): FrameEdit {
-  const topIndex = objects.at(-1)!;
-  const top = bakeElement(content.elements[topIndex]!);
+function intersectStack(objects: readonly FrameElement[]): (FrameElement | null)[] {
+  const top = bakeElement(objects.at(-1)!);
   // De cima sem preenchimento (uma linha): a área comum é vazia e todos somem.
   let result = fillContour(top.shape).length ? top.shape : emptyShape();
-  for (const i of objects.slice(0, -1).reverse()) {
-    const contour = fillContour(bakeElement(content.elements[i]!).shape);
+  for (const object of objects.slice(0, -1).reverse()) {
+    const contour = fillContour(bakeElement(object).shape);
     // As arestas do corte já saem com o preenchimento do de cima (cutSelect usa fillAt da forma cortada).
     result = contour.length ? cleanupShape(cutSelect(result, contour, quantize).floating) : emptyShape();
   }
   // O traço do de cima é o da primeira aresta com traço dele.
   const stroke = top.shape.edges.find((e) => e.stroke)?.stroke ?? null;
   result = cleanupShape({ edges: result.edges.map((e) => ({ ...e, stroke })) });
-  const gone = new Set(objects);
-  const replaced = new Map<number, FrameElement>();
   const kept: FrameElement = { ...top, shape: result };
-  if (!isEmptyGroup(kept)) {
-    gone.delete(topIndex);
-    replaced.set(topIndex, kept);
-  }
-  return finish(content, sel, rebuild(content.elements, gone, replaced), gone.has(topIndex) ? [] : [topIndex]);
+  return objects.map((_, k) => (k === objects.length - 1 && !isEmptyGroup(kept) ? kept : null));
 }
 
-/** Punch (o de baixo fica com `cut.rest`) e Crop (fica com a parte de dentro): o de cima some e corta cada um dos outros. */
-function cutObjects(content: FrameContent, sel: FrameSelection, objects: readonly number[], mode: 'punch' | 'crop'): FrameEdit {
-  const topIndex = objects.at(-1)!;
-  const contour = fillContour(bakeElement(content.elements[topIndex]!).shape);
-  const gone = new Set<number>([topIndex]);
-  const replaced = new Map<number, FrameElement>();
-  const survivors: number[] = [];
-  for (const i of objects.slice(0, -1)) {
-    const original = content.elements[i]!;
+/**
+ * A conta de Intersect, Punch e Crop sobre os Drawing Objects de baixo para cima (o último é o de cima), sem saber de quadro nem de camada.
+ * Para cada um: o mesmo objeto (não mudou), o objeto novo, ou null (some). No Punch (o de baixo fica com o que o de cima não cobre) e no
+ * Crop (fica com a parte de dentro) o de cima some e corta cada um dos outros.
+ */
+function combineStack(objects: readonly FrameElement[], cmd: 'intersect' | 'punch' | 'crop'): (FrameElement | null)[] {
+  if (cmd === 'intersect') return intersectStack(objects);
+  const contour = fillContour(bakeElement(objects.at(-1)!).shape);
+  return objects.map((original, k) => {
+    if (k === objects.length - 1) return null;
     const g = bakeElement(original);
     // O contorno vazio (uma linha em cima) não tem região: nada sai no Punch e tudo sai no Crop.
     const cut = contour.length ? cutSelect(g.shape, contour, quantize) : null;
     let shape: Shape;
     // Punch de um objeto que o de cima não toca: continua o mesmo objeto. Crop do mesmo objeto: `floating` vazio, forma vazia, some.
-    if (mode === 'punch') shape = cut && cut.floating.edges.length ? cut.rest : g.shape;
+    if (cmd === 'punch') shape = cut && cut.floating.edges.length ? cut.rest : g.shape;
     else shape = cut ? cleanupShape(cut.floating) : emptyShape();
     // Sem mudança, continua o objeto original (com a matriz, se tinha).
     const next: FrameElement = shape === g.shape ? original : { ...g, shape };
-    if (isEmptyGroup(next)) gone.add(i);
+    return isEmptyGroup(next) ? null : next;
+  });
+}
+
+/** Os elementos `objects` do conteúdo com o resultado de combineStack no lugar; `survivors` = os índices antigos dos que ficaram. */
+function applyResults(content: FrameContent, objects: readonly number[], results: readonly (FrameElement | null)[]): { out: Rebuilt; survivors: number[] } {
+  const gone = new Set<number>();
+  const replaced = new Map<number, FrameElement>();
+  const survivors: number[] = [];
+  objects.forEach((i, k) => {
+    const next = results[k];
+    if (!next) gone.add(i);
     else {
       survivors.push(i);
-      if (next !== original) replaced.set(i, next);
+      if (next !== content.elements[i]) replaced.set(i, next);
     }
-  }
-  return finish(content, sel, rebuild(content.elements, gone, replaced), survivors);
+  });
+  return { out: rebuild(content.elements, gone, replaced), survivors };
 }
 
 /**
@@ -580,7 +625,86 @@ export function combineObjects(content: FrameContent, sel: FrameSelection | null
     const loose = hasShapeParts(sel) ? cleanupShape(floatingAtOffset(sel.lifted)) : null;
     return unionObjects(content, sel, objects, loose);
   }
-  return cmd === 'intersect' ? intersectObjects(content, sel, objects) : cutObjects(content, sel, objects, cmd);
+  const { out, survivors } = applyResults(content, objects, combineStack(objects.map((i) => content.elements[i]!), cmd));
+  return finish(content, sel, out, survivors);
+}
+
+/** combineEnabled somando as partes de todas as camadas: Union com forma solta ou um Drawing Object; os outros com dois ou mais Drawing Objects. */
+export function combineStageEnabled(doc: Doc, sel: PlacedSelection | null): Record<CombineCommand, boolean> {
+  let objects = 0;
+  let loose = false;
+  if (sel && !isMultiFrame(sel)) {
+    for (const part of stageParts(sel)) {
+      const content = frameContentAt(doc, part.layer, sel.frame);
+      if (content) objects += selectedObjects(content, part.selection).length;
+      loose ||= hasShapeParts(part.selection);
+    }
+  }
+  const two = objects >= 2;
+  return { union: loose || objects >= 1, intersect: two, punch: two, crop: two };
+}
+
+/**
+ * Combine Objects com a seleção do palco como uma pilha só (camadas de baixo para cima; em cada uma, a solta e depois os elementos).
+ * current = a mais de baixo com forma solta. Union: o objeto nasce na camada mais de cima com forma solta ou Drawing Object, no topo da
+ * pilha dela; as formas soltas saem do desenho de cada camada e só o resultado fica selecionado. Intersect, Punch e Crop: cada objeto que
+ * fica continua na própria camada e posição. Seleção null = nada sobrou (o passo entra). null = desabilitado, ou Union de um objeto só
+ * sem forma solta.
+ */
+export function combineStageObjects(doc: Doc, sel: PlacedSelection, cmd: CombineCommand): StageEdit | null {
+  if (!combineStageEnabled(doc, sel)[cmd]) return null;
+  const list = stageParts(sel).flatMap((part) => {
+    const content = frameContentAt(doc, part.layer, sel.frame);
+    return content ? [{ part, content, objects: selectedObjects(content, part.selection) }] : [];
+  });
+  const current = bottomLooseLayer(sel);
+  if (list.length === 1) {
+    const { part, content } = list[0]!;
+    const edit = combineObjects(content, part.selection, cmd);
+    if (!edit) return null;
+    const selection = edit.selection && placeFrameSelection({ layer: part.layer, frame: sel.frame }, edit.selection);
+    return { doc: setFrameContent(doc, part.layer, sel.frame, edit.content), selection, current };
+  }
+  // De baixo para cima: a camada de maior índice primeiro.
+  const bottomUp = [...list].reverse();
+  let out = doc;
+  const parts: StagePart[] = [];
+  if (cmd === 'union') {
+    const pieces: UnionPiece[] = [];
+    const used: number[] = [];
+    for (const { part, content, objects } of bottomUp) {
+      const loose = hasShapeParts(part.selection);
+      if (loose) pieces.push({ shape: cleanupShape(floatingAtOffset(part.selection.lifted)), elements: [] });
+      pieces.push(...objects.map((i) => bakeElement(content.elements[i]!)));
+      if (loose || objects.length) used.push(part.layer);
+    }
+    if (used.length === 0 || (!list.some((l) => hasShapeParts(l.part.selection)) && pieces.length < 2)) return null;
+    const target = Math.min(...used);
+    const merged = unionPieces(emptyShape(), pieces);
+    for (const { part, content, objects } of list) {
+      if (!used.includes(part.layer)) continue;
+      const shape = hasShapeParts(part.selection) ? part.selection.lifted.rest : content.shape;
+      const { elements } = rebuild(content.elements, new Set(objects), new Map());
+      if (part.layer === target) {
+        elements.push(merged);
+        parts.push({ layer: part.layer, selection: groupsOnly(shape, [elements.length - 1]) });
+      }
+      out = setFrameContent(out, part.layer, sel.frame, { shape, elements });
+    }
+  } else {
+    const stack = bottomUp.flatMap(({ content, objects }) => objects.map((i) => content.elements[i]!));
+    const results = combineStack(stack, cmd);
+    let next = 0;
+    for (const { part, content, objects } of bottomUp) {
+      const mine = results.slice(next, next + objects.length);
+      next += objects.length;
+      const { out: rebuilt, survivors } = applyResults(content, objects, mine);
+      const edit = finish(content, part.selection, rebuilt, survivors);
+      if (objects.length) out = setFrameContent(out, part.layer, sel.frame, edit.content);
+      if (edit.selection) parts.push({ layer: part.layer, selection: edit.selection });
+    }
+  }
+  return { doc: out, selection: placeStageSelection(sel.frame, parts, current ?? sel.layer), current };
 }
 
 // ---- Pen e Properties ----

@@ -204,6 +204,8 @@ function elementBox(e: FrameElement, outer: Matrix | null, library: readonly Sym
   // O DXF conta o bitmap pela caixa dele sem a posição: de (0, 0) até o tamanho, sem matriz nenhuma.
   if (e.bitmap && options.bitmapAtOrigin) return bitmapLocalBox(e);
   // O campo de texto: a caixa do campo (a área com a margem de 2 px), levada pela matriz pelos quatro cantos; o filtro ligado a estica.
+  // O vídeo embutido não é exportado: nem a caixa dele entra na do conteúdo.
+  if (e.video) return null;
   if (e.text) return options.texts ? filtered(movedBox(fieldBox(e.text), m), e.text.filters, options) : null;
   // O bitmap conta pela caixa dos quatro cantos levados pela matriz (Export Image "content").
   if (e.bitmap) {

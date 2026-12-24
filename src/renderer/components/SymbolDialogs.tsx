@@ -1,4 +1,5 @@
 import { MediaDialogs, SwapBitmapDialog, type MediaDialogState, type SwapBitmapDialogState } from './MediaDialogs';
+import { MultiPropertiesDialog, type MultiPropertiesDialogState } from './MultiPropertiesDialog';
 import { FontSymbolDialogView, type FontSymbolDialogState } from './FontSymbolDialog';
 import { useEffect, useRef, useState } from 'react';
 import { REGISTRATION_GRID, SYMBOL_KIND_LABELS, type ConvertOptions, type RegistrationPoint, type SymbolKind } from '../../core/symbol';
@@ -77,6 +78,7 @@ type FormLike = ConvertDialogState | SymbolFormDialogState | MoveToDialogState |
  */
 export type SymbolDialogState =
   | MediaDialogState
+  | MultiPropertiesDialogState
   | FontSymbolDialogState
   | FormLike
   | ConflictDialogState
@@ -108,6 +110,7 @@ export function SymbolDialogs({ dialog }: { dialog: SymbolDialogState | null }) 
   if (!dialog) return null;
   if (dialog.kind === 'sceneDelete') return <SceneDeleteDialog key="sceneDelete" dialog={dialog} />;
   if (dialog.kind === 'media') return <MediaDialogs key="media" dialog={dialog} />;
+  if (dialog.kind === 'multiProperties') return <MultiPropertiesDialog key="multiProperties" dialog={dialog} />;
   if (dialog.kind === 'fontSymbol') return <FontSymbolDialogView key="fontSymbol" state={dialog} />;
   if (dialog.kind === 'swap') return <SwapDialog key="swap" dialog={dialog} />;
   if (dialog.kind === 'swapBitmap') return <SwapBitmapDialog key="swapBitmap" dialog={dialog} />;

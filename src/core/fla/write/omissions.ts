@@ -39,7 +39,7 @@ const SETTING_TEXT: Readonly<Record<FlaSettingName, string>> = {
 };
 
 /** A ordem do aviso: o que se perde no desenho primeiro. A hachura acima do teto de densidade fica vazia (perde-se); a que vira forma tem grupo à parte. */
-const KINDS: readonly OmittedKind[] = ['bitmap', 'bitmapFill', 'customEase', 'shapeHint', 'unreadableMedia', 'hatchDense'];
+const KINDS: readonly OmittedKind[] = ['bitmap', 'bitmapFill', 'customEase', 'shapeHint', 'unreadableMedia', 'unreadableVideo', 'hatchDense'];
 /** O que o arquivo grava de outro jeito, sem perder o desenho: as hachuras viram formas. */
 const SAVED_AS_SHAPES: readonly OmittedKind[] = ['hatchFill', 'hatchTween'];
 
@@ -51,7 +51,9 @@ export function unsavedSettings(doc: Doc): readonly FlaSettingName[] {
   if (doc.simpleButtons) out.push('simpleButtons');
   if (doc.previewMode) out.push('previewMode');
   if (doc.pasteboardOff) out.push('pasteboard');
-  if (JSON.stringify({ ...publishSettingsOf(doc), script: 0 }) !== JSON.stringify({ ...FACTORY_PUBLISH, script: 0 })) out.push('publishSettings');
+  // A versão de ActionScript e as escolhas de som vão no arquivo.
+  const kept = { script: 0, audioStream: 0, audioEvent: 0, overrideSounds: 0 };
+  if (JSON.stringify({ ...publishSettingsOf(doc), ...kept }) !== JSON.stringify({ ...FACTORY_PUBLISH, ...kept })) out.push('publishSettings');
   if (doc.pageSetup) out.push('pageSetup');
   if (doc.fileInfo) out.push('fileInfo');
   if (doc.swatches) out.push('swatches');

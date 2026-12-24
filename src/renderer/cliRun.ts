@@ -4,7 +4,7 @@
 import { useEffect, useRef } from 'react';
 import { cliFileWarnings, cliWarningLines, planCliExport, type CliJob, type CliOutcome } from '../core/cli/exportPlan';
 import { parseExportPrefs } from '../core/exportDialog';
-import { hatchOutputLines } from '../core/hatchConvert';
+import { swfOutputLines } from '../core/swfExport';
 import { htmlTestMovieLines } from '../core/htmlCanvas/exportHtml';
 import { fileNameOf } from '../core/session';
 import { applyTextParams, textParamWarningText, unknownParamsText, type TextParamsResult } from '../core/text/textParams';
@@ -61,7 +61,7 @@ export async function runCliJob(job: CliJob, deps: Pick<CliRunDeps, 'loadQuiet' 
     const made = await runExportJob(planned.plan.job, () => undefined).result;
     if (!made.bytes) return fail(`Could not export "${fileNameOf(job.output)}". The movie has no frames.`);
     const name = fileNameOf(job.output);
-    warnings.push(...cliWarningLines([...(made.html ? htmlTestMovieLines(name, made.html) : []), ...(made.hatch ? hatchOutputLines(name, made.hatch) : [])]));
+    warnings.push(...cliWarningLines([...(made.html ? htmlTestMovieLines(name, made.html) : []), ...swfOutputLines(name, made)]));
     return { ok: true, bytes: made.bytes, warnings, ...(planned.plan.pdfPage ? { pdfPage: planned.plan.pdfPage } : {}), exportPath: made.path, kind: planned.plan.job.kind, welcome: deps.welcomeShown() };
   } catch (err) {
     return fail(err instanceof Error ? err.message : String(err));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BITMAP_CELL_PX, BITMAP_THUMB_PX, COLOR_MENU_COMMANDS, FACTORY_COLOR_PANEL_PREFS, PAINT_TYPES, bitmapCellChange, bitmapThumbBox, bitmapTypeEnabled, bitmapTypeStep, chosenBitmap, chosenHatch, colorBitmapList, colorHatchList, colorMenuMarks, hatchCellChange, hatchCellFill, hatchColorChange, hatchListShown, hatchTypeOption, hatchTypeStep, importedBitmapChange, markedBitmapCell, colorPanelPaint, gradientEditChange, gradientSwatchChange, mixerColorOf, mixerFieldsShown, paintTypeOf, parseColorPanelPrefs, pickerGradientChange, serializeColorPanelPrefs, typeChange } from './colorPanel';
+import { BITMAP_CELL_PX, BITMAP_THUMB_PX, COLOR_MENU_COMMANDS, FACTORY_COLOR_PANEL_PREFS, PAINT_TYPES, bitmapCellChange, bitmapThumbBox, bitmapTypeStep, chosenBitmap, chosenHatch, colorBitmapList, colorHatchList, colorMenuMarks, hatchCellChange, hatchCellFill, hatchColorChange, hatchListShown, hatchTypeOption, hatchTypeStep, importedBitmapChange, markedBitmapCell, colorPanelPaint, gradientEditChange, gradientSwatchChange, mixerColorOf, mixerFieldsShown, paintTypeOf, parseColorPanelPrefs, pickerGradientChange, serializeColorPanelPrefs, typeChange } from './colorPanel';
 import { HATCH_PRESETS } from './hatch';
 import { DEFAULT_GRADIENT, gradientLook, withMatrix } from './gradient';
 import type { MediaItem, SymbolItem } from './document';
@@ -143,22 +143,33 @@ describe('Type Bitmap', () => {
     expect(bitmapTypeStep('fill', null, bar, [])).toEqual({ kind: 'import' });
   });
 
-  it('a caixa do traço não oferece Bitmap', () => {
+  it('Type Bitmap vale nas duas caixas', () => {
     const list = colorBitmapList(library);
-    expect(bitmapTypeEnabled('fill')).toBe(true);
-    expect(bitmapTypeEnabled('stroke')).toBe(false);
-    expect(bitmapTypeStep('stroke', { color: '#ff0000' }, bar, list)).toBeNull();
-    expect(bitmapTypeStep('stroke', { color: '#ff0000' }, bar, [])).toBeNull();
-    expect(bitmapCellChange('stroke', list[0]!)).toBeNull();
+    const bitmap = { mediaId: 'media-1', width: 120, height: 80 };
+    expect(bitmapTypeStep('stroke', { color: '#ff0000' }, bar, list)).toEqual({ kind: 'change', change: { kind: 'strokeBitmap', bitmap } });
+    expect(bitmapTypeStep('stroke', { color: '#ff0000' }, bar, [])).toEqual({ kind: 'import' });
+    expect(bitmapCellChange('stroke', list[0]!)).toEqual({ kind: 'strokeBitmap', bitmap });
+  });
+
+  it('o importado vai para a caixa em que o Type foi escolhido', () => {
+    const list = colorBitmapList(library);
+    expect(importedBitmapChange('stroke', list, ['media-1'])).toMatchObject({ kind: 'strokeBitmap' });
+    expect(importedBitmapChange('fill', list, ['media-1'])).toMatchObject({ kind: 'fillBitmap' });
+  });
+
+  it('a célula marcada na caixa do traço', () => {
+    const next = toolbarAfter(bar, { kind: 'strokeBitmap', bitmap: { mediaId: 'media-2', width: 48, height: 96 } });
+    expect(markedBitmapCell('stroke', null, next)).toBe('media-2');
+    expect(markedBitmapCell('fill', null, next)).toBeUndefined();
   });
 
   it('o importado escolhido é o primeiro dos novos na ordem da lista', () => {
     const list = colorBitmapList([...library, media('media-5', 'grade.png'), media('media-4', 'Barras.png')]);
-    expect(importedBitmapChange(list, ['media-5', 'media-4'])).toEqual({ kind: 'fillBitmap', bitmap: { mediaId: 'media-4', width: 120, height: 80 } });
-    expect(importedBitmapChange(list, ['media-9', 'media-5'])).toMatchObject({ bitmap: { mediaId: 'media-5' } });
+    expect(importedBitmapChange('fill', list, ['media-5', 'media-4'])).toEqual({ kind: 'fillBitmap', bitmap: { mediaId: 'media-4', width: 120, height: 80 } });
+    expect(importedBitmapChange('fill', list, ['media-9', 'media-5'])).toMatchObject({ bitmap: { mediaId: 'media-5' } });
     // Nenhum é bitmap (um som, um símbolo): nada a escolher.
-    expect(importedBitmapChange(list, ['symbol-1', 'media-3'])).toBeNull();
-    expect(importedBitmapChange(list, [])).toBeNull();
+    expect(importedBitmapChange('fill', list, ['symbol-1', 'media-3'])).toBeNull();
+    expect(importedBitmapChange('fill', list, [])).toBeNull();
   });
 
   it('a miniatura cabe em 26 por 26 com a proporção, centrada', () => {
@@ -181,7 +192,7 @@ describe('Type Bitmap', () => {
     // O Eyedropper pôs o azulejo na barra sem mexer no último escolhido: a célula marcada é a de antes (nenhuma, se nenhuma foi clicada).
     expect(markedBitmapCell('fill', null, { ...fromList, fillBitmap: azulejo })).toBe('media-2');
     expect(markedBitmapCell('fill', null, { ...bar, fillBitmap: azulejo })).toBeUndefined();
-    // Sem bitmap na barra não há lista; a caixa do traço nunca marca.
+    // Sem bitmap na barra não há lista; a caixa sem bitmap não marca.
     expect(markedBitmapCell('fill', null, { ...bar, lastBitmap: 'media-2' })).toBeUndefined();
     expect(markedBitmapCell('stroke', null, fromList)).toBeUndefined();
     // Mostrando a seleção: o bitmap dela, qualquer que seja a barra.

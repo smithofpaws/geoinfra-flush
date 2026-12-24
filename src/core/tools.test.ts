@@ -48,7 +48,7 @@ describe('SELECTION_TOOLS', () => {
 
 describe('KEEPS_SELECTION_TOOLS', () => {
   it('KEEPS_SELECTION_TOOLS com a Subselection; HIDES_SELECTION_TOOLS só ela', () => {
-    expect([...KEEPS_SELECTION_TOOLS].sort()).toEqual(['brush', 'eraser', 'freeTransform', 'lasso', 'selection', 'subselection']);
+    expect([...KEEPS_SELECTION_TOOLS].sort()).toEqual(['brush', 'eraser', 'eyedropper', 'freeTransform', 'inkBottle', 'lasso', 'paintBucket', 'selection', 'subselection']);
     // O Paint Selection do Brush pinta dentro do que a Selection selecionou: trocar para o Brush mantém a seleção.
     expect(KEEPS_SELECTION_TOOLS.has('brush')).toBe(true);
     expect([...HIDES_SELECTION_TOOLS]).toEqual(['subselection']);
@@ -129,6 +129,20 @@ describe('keepsSelectionOnSwitch', () => {
       expect(keepsSelectionOnSwitch(from, 'oval'), `${from} → oval`).toBe(false);
       expect(keepsSelectionOnSwitch(from, 'pen'), `${from} → pen`).toBe(false);
     }
+  });
+});
+
+describe('Eyedropper com seleção', () => {
+  it('o Eyedropper, o Paint Bucket e o Ink Bottle mantêm a seleção; do Eyedropper para a Text também', () => {
+    for (const to of ['eyedropper', 'paintBucket', 'inkBottle'] as const) {
+      expect(keepsSelectionOnSwitch('selection', to), to).toBe(true);
+      expect(keepsSelectionOnSwitch('subselection', to), to).toBe(true);
+    }
+    expect(keepsSelectionOnSwitch('eyedropper', 'paintBucket')).toBe(true);
+    expect(keepsSelectionOnSwitch('eyedropper', 'inkBottle')).toBe(true);
+    expect(keepsSelectionOnSwitch('eyedropper', 'text')).toBe(true);
+    expect(keepsSelectionOnSwitch('selection', 'text')).toBe(false);
+    expect(keepsSelectionOnSwitch('eyedropper', 'rectangle')).toBe(false);
   });
 });
 

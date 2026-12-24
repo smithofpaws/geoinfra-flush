@@ -4,7 +4,9 @@
 
 import { planNeedsPixels, swfBitmapPlan, type SwfBitmapData } from './bitmapCompression';
 import { timelineFrameCount, type BitmapItem, type Doc } from './document';
-import { convertHatchDocument, isEmptyHatchReport, type HatchConversionReport } from './hatchConvert';
+import { convertHatchDocument, hatchOutputLines, isEmptyHatchReport, type HatchConversionReport } from './hatchConvert';
+import { encodeSoundSteps, type SwfSoundData } from './swfSound';
+import { soundOutputLines, swfSoundSettingsOf, type SoundReplacement } from './swfSoundPlan';
 import type { PublishSettings } from './publish';
 import type { RgbaImage } from './png';
 import { buildSwfMovieSteps, swfMovieBitmaps, type SwfMovie } from './swfMovie';
@@ -13,24 +15,40 @@ import { testMovieDeviceFaces } from './testMovieControl';
 import { withTrueFamilies, type FontEnvironment } from './text/fonts';
 import { resolveTexts } from './text/layout';
 import type { FontFaceInfo } from './text/sfnt';
+import { videoSoundLines, type VideoSoundLoss } from './videoSound';
 
 /** Os títulos das janelas de progresso do SWF, sem a marca. */
 export const SWF_PROGRESS_TITLE = 'Exporting SWF Movie';
 export const PUBLISH_PROGRESS_TITLE = 'Publishing';
 
 /**
- * Os passos do exportSwf: 2 × F + B + 1, mais F com deviceFaces. F = Σ max(1, timelineFrameCount(t)) das Timelines do documento (os quadros do filme); B = as mídias
- * bitmap de doc.media. Ordem: montar (F), bitmaps (B), gravar (F), comprimir e montar o arquivo (1), faces de dispositivo (F).
+ * Os passos do exportSwf: 2 × F + B + S + 1, mais F com deviceFaces. S = os sons de doc.media. F = Σ max(1, timelineFrameCount(t)) das Timelines do documento (os quadros do filme); B = as mídias
+ * bitmap de doc.media. Ordem: montar (F), bitmaps (B), sons (S), gravar (F), comprimir e montar o arquivo (1), faces de dispositivo (F).
  */
 export function swfStepsTotal(doc: Doc, deviceFaces = false): number {
   const frames = frameCountOf(doc);
-  return 2 * frames + bitmapCountOf(doc) + 1 + (deviceFaces ? frames : 0);
+  return 2 * frames + bitmapCountOf(doc) + soundCountOf(doc) + 1 + (deviceFaces ? frames : 0);
 }
 
 /** F: os quadros do filme (cada cena vale ao menos um, como o buildSwfMovie). */
 const frameCountOf = (doc: Doc): number => doc.timelines.reduce((n, t) => n + Math.max(1, timelineFrameCount(t)), 0);
 /** B: as mídias de bitmap da Library (o que o filme usa é um pedaço delas; o fim da fase leva a barra ao lugar). */
 const bitmapCountOf = (doc: Doc): number => (doc.media ?? []).filter((m) => m.kind === 'bitmap').length;
+
+/** S: os sons da Library. */
+const soundCountOf = (doc: Doc): number => (doc.media ?? []).filter((m) => m.kind === 'sound').length;
+
+/** As linhas do Output de um filme gravado: a hachura que passou do teto, os sons que saíram em outro formato e o vídeo que saiu sem som. */
+export function swfOutputLines(
+  fileName: string,
+  made: { readonly hatch?: HatchConversionReport; readonly sounds?: readonly SoundReplacement[]; readonly soundLost?: VideoSoundLoss },
+): string[] {
+  return [
+    ...(made.hatch ? hatchOutputLines(fileName, made.hatch) : []),
+    ...(made.sounds ? soundOutputLines(fileName, made.sounds) : []),
+    ...(made.soundLost ? videoSoundLines(fileName, made.soundLost) : []),
+  ];
+}
 
 /** Os dados de um bitmap do filme: o plano do core, com os pixels só onde ele precisa e o zlib do que ainda não o tem (o alfa do JPEG, o ARGB de um JPEG marcado Lossless). */
 export async function swfBitmapEntry(
@@ -68,6 +86,8 @@ export interface SwfExportDeps {
    * Sem hachura, nunca é chamado.
    */
   onHatch?(report: HatchConversionReport): void;
+  /** Os sons que saem em outro formato (MP3 e Speech), uma vez, só se houver e nunca com `built`: o Output diz qual e por quê. */
+  onSounds?(replaced: readonly SoundReplacement[]): void;
 }
 export interface SwfExportResult {
   /** null = parado por um Yes (nada a gravar). */
@@ -109,7 +129,8 @@ export async function exportSwf(doc: Doc, s: PublishSettings, deps: SwfExportDep
 
   // O texto pede as fontes (contornos, layout, embutidas) e a área recalculada do Static, como o Save a grava.
   const ready = resolveTexts(withTrueFamilies(doc, fonts.catalog), fonts);
-  const base = 2 * frames + bitmapCount + 1;
+  const soundCount = soundCountOf(doc);
+  const base = 2 * frames + bitmapCount + soundCount + 1;
   // A conversão da hachura é a que o montador usa (memo pelo documento pronto): o relatório sai dela, antes do 1º passo. Com o arquivo já montado ela não roda aqui.
   if (deps.onHatch && !deps.built) {
     const { report: hatch } = convertHatchDocument(ready);
@@ -119,7 +140,7 @@ export async function exportSwf(doc: Doc, s: PublishSettings, deps: SwfExportDep
   /** As fases 1 a 4: o arquivo, ou null parado por um Yes. */
   const file = async (): Promise<{ readonly bytes: Uint8Array; readonly frames: number } | null> => {
     // 1. Montar o filme, um quadro por passo; o passo final fecha as fontes e o memo.
-    const building = buildSwfMovieSteps(ready, { includeHiddenLayers: s.includeHiddenLayers, player: s.player, script: s.script, fonts });
+    const building = buildSwfMovieSteps(ready, { includeHiddenLayers: s.includeHiddenLayers, player: s.player, script: s.script, sound: swfSoundSettingsOf(s), fonts });
     let movie: SwfMovie;
     for (;;) {
       if (!(await go())) return null;
@@ -142,9 +163,25 @@ export async function exportSwf(doc: Doc, s: PublishSettings, deps: SwfExportDep
       report(frames + bitmaps.size);
     }
     report(frames + bitmapCount);
+    if (movie.sound?.replaced.length) deps.onSounds?.(movie.sound.replaced);
+
+    // Os sons: o gate a cada pedaço (o Cancel responde num som longo), o progresso a cada som.
+    const sounds = new Map<string, SwfSoundData>();
+    for (const [id, def] of movie.sound?.defines ?? []) {
+      const encoding = encodeSoundSteps(def);
+      for (;;) {
+        if (!(await go())) return null;
+        const step = encoding.next();
+        if (!step.done) continue;
+        sounds.set(id, step.value);
+        break;
+      }
+      report(frames + bitmapCount + sounds.size);
+    }
+    report(frames + bitmapCount + soundCount);
 
     // 3. Gravar as partes, um quadro da raiz por passo.
-    const writing = swfPartsSteps(movie, s, bitmaps.size ? bitmaps : undefined);
+    const writing = swfPartsSteps(movie, s, bitmaps.size ? bitmaps : undefined, sounds);
     let parts;
     for (;;) {
       if (!(await go())) return null;
@@ -153,9 +190,9 @@ export async function exportSwf(doc: Doc, s: PublishSettings, deps: SwfExportDep
         parts = step.value;
         break;
       }
-      report(frames + bitmapCount + step.value);
+      report(frames + bitmapCount + soundCount + step.value);
     }
-    report(2 * frames + bitmapCount);
+    report(2 * frames + bitmapCount + soundCount);
 
     // 4. Comprimir o corpo (com Compress movie) e montar o arquivo.
     if (!(await go())) return null;

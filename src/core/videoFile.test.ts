@@ -55,3 +55,22 @@ describe('videoColorOf e colorSpaceOf', () => {
     expect(videoColorOf(colorSpaceOf(c))).toEqual(c);
   });
 });
+
+describe('readVideoFile com som', () => {
+  const head = Uint8Array.from([...'OpusHead'].map((c) => c.charCodeAt(0)).concat([1, 1, 312 & 255, 312 >> 8, 0x44, 0xac, 0, 0, 0, 0, 0]));
+  const packets = (n: number) => Array.from({ length: n }, (_, i) => Uint8Array.of(i));
+  const video = { width: 320, height: 234, fps: 24, description: AVCC, color: null, samples: samples(24) };
+
+  it('a faixa de imagem é achada pelo tipo e a de som traz a duração', () => {
+    const mp4 = readVideoFile(muxMp4(video, { channels: 1, description: Uint8Array.of(0x12, 0x08), hz: 44100, packetSamples: 1024, packets: packets(45), skip: 1024, samples: 44100 }));
+    expect([mp4.frames, mp4.sound]).toEqual([24, { codec: 'mp4a.40.2', hz: 44100, channels: 1, packets: 45, durationSeconds: 1 }]);
+    const webm = readVideoFile(muxWebm(video, 'V_VP9', { channels: 1, description: head, hz: 48000, packetSamples: 960, packets: packets(51), skip: 312, samples: 48000 }));
+    expect([webm.frames, webm.sound!.codec, webm.sound!.packets, webm.sound!.channels]).toEqual([24, 'opus', 51, 1]);
+    expect(webm.sound!.durationSeconds).toBeCloseTo(1, 6);
+  });
+
+  it('sem faixa de som é null', () => {
+    expect(readVideoFile(muxMp4(video)).sound).toBeNull();
+    expect(readVideoFile(muxWebm(video, 'V_VP9')).sound).toBeNull();
+  });
+});

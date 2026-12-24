@@ -21,6 +21,7 @@ import {
 } from '../core/testMovieControl';
 import { movieOutcome, ruffleDriver, swallowRealContextMenu, type MovieDriver } from './movieDriver';
 import { testMovieKeyRoute } from '../core/testMovieControl';
+import { installTestMovieSoundProbe } from './testMovieSoundProbe';
 
 interface RufflePlayerElement extends HTMLElement {
   ruffle(): { load(options: Record<string, unknown>): Promise<void> };
@@ -64,6 +65,8 @@ async function start(): Promise<void> {
   const data = await api.testMovieData();
   if (!data) return;
   keys = data.keys;
+  // Só do e2e: antes de o player existir, para nenhuma ligação de som escapar.
+  if (data.recordSound) installTestMovieSoundProbe();
   const ruffle = (window as unknown as { RufflePlayer: RuffleGlobal }).RufflePlayer.newest();
   const player = ruffle.createPlayer();
   const area = document.getElementById('movie')!;

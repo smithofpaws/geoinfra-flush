@@ -4,10 +4,11 @@
 // cenas são a lista de cenas lida em ordem, os símbolos e as mídias são os registros 19 (depois da lista) e 07 que citam o nome.
 import { ArchiveReader, FlaReadError } from './archive';
 import { type FlaFormat, readFlaHeader, SCENE_CLASS } from './header';
-import { COMPILED_CLIP_KIND, MEDIA_FIELDS_MARK, MEDIA_KIND, MEDIA_TAG_OF_BODY, PAGE_RECORD_TAIL } from './recordVersions';
+import { COMPILED_CLIP_KIND, MEDIA_FIELDS_MARK, MEDIA_KIND, MEDIA_TAG_OF_BODY, MEDIA_VIDEO_CLASS, PAGE_RECORD_TAIL } from './recordVersions';
 import { toColor } from '../color';
 import type { GridAccuracy, GridSettings, GuideAccuracy, GuideSettings, SnapAlignSettings } from '../document';
 import type { ScriptVersion } from '../publish';
+import type { FlaSoundCodes } from '../publishSound';
 import { type FlaFontEntry, readFontList } from './fontRecord';
 import type { FlaSoundFields } from './mediaRecord';
 import { readPlace } from './placeRecord';
@@ -34,7 +35,9 @@ export interface FlaSymbolEntry {
 }
 export type FlaMediaInfo =
   | { readonly kind: 'bitmap'; readonly compression: 0 | 1 | 2; readonly quality: number; readonly smoothing: boolean; readonly jpegLength: number; readonly deblocking: boolean }
-  | ({ readonly kind: 'sound' } & FlaSoundFields);
+  | ({ readonly kind: 'sound' } & FlaSoundFields)
+  /** O vídeo embutido: o registro acaba na marca (a stream `Media n` é o conteúdo). */
+  | { readonly kind: 'video' };
 export interface FlaMediaEntry {
   readonly stream: string;
   readonly n: number;
@@ -79,8 +82,8 @@ export interface FlaContents {
   readonly unplaced: readonly FlaUnreadableStream[];
   /** As streams (fora o Contents e as cenas) que nenhum registro cita, com qualquer nome: lixo do arquivo (o original as ignora e apaga ao regravar), só diagnóstico. */
   readonly orphans: readonly string[];
-  /** O byte das réguas (o que segue `00 00 c8 00 03`, 0 ou 1) e os valores da janela Edit Guides; null = âncora não achada ou valor desconhecido (fábrica). */
-  readonly view: { readonly rulers: boolean; readonly guides: GuideSettings | null; readonly grid: GridSettings | null; readonly snapAlign: SnapAlignSettings | null };
+  /** O byte das réguas (o que segue `00 00 c8 00 03`, 0 ou 1), o Mute Sounds (bit 0x80 apagado, dois bytes depois) e os valores da janela Edit Guides; null = âncora não achada ou valor desconhecido (fábrica). */
+  readonly view: { readonly rulers: boolean; readonly guides: GuideSettings | null; readonly grid: GridSettings | null; readonly snapAlign: SnapAlignSettings | null; readonly soundsMuted: boolean };
   /**
    * A cena atual (índice em `scenes`) e o número da próxima "Scene N", lidos dos campos do documento (u32 em âncora − 87: índice do CDocumentPage da cena
    * atual, 2 = a primeira; u16 em âncora − 91). null = valor fora do que cabe (a cena atual cai numa cena que não existe; o próximo número é menor que
@@ -89,6 +92,8 @@ export interface FlaContents {
   readonly scenesState: { readonly current: number | null; readonly next: number | null };
   /** `Vector::ActionScriptVersion` do perfil de publicação (CString "1", "2" ou "3"); null = chave não achada ou valor fora de 1..3. */
   readonly actionScript: ScriptVersion | null;
+  /** Audio stream, Audio event e Override sound settings do perfil de publicação; null = alguma chave não achada. */
+  readonly publishSound: FlaPublishSound | null;
   /** O texto do fim do Contents diz Flush (o .fla que o próprio programa gravou). Ausente = gravado por outro programa. */
   readonly writtenBy?: 'self';
   /** Os símbolos de fonte na ordem do arquivo (o original grava o mais novo primeiro); [] sem fonte. */
@@ -191,6 +196,37 @@ function citations(contents: Uint8Array, format: FlaFormat): ReadonlyMap<string,
 }
 
 /**
+ * O mapa de publicação (`b4 00 00 00`, u16 n, n pares de CString) tem a chave `legacyLineSpacing` em `legacyAt`. Os campos do documento ficam a distâncias
+ * fixas do primeiro par do mapa, e nem sempre `legacyLineSpacing` é o primeiro (um mapa que começa por outra chave, o Vector::Template, também existe). Devolve
+ * o começo do primeiro par (a posição mais perto antes de `legacyAt` cujo mapa lê inteiro e tem um par em `legacyAt`) ou o próprio `legacyAt`.
+ */
+function publishMapStart(contents: Uint8Array, legacyAt: number, from: number): number {
+  const r = new ArchiveReader(contents);
+  for (let p = legacyAt - 6; p >= Math.max(from, legacyAt - 2048); p--) {
+    if (contents[p] !== 0xb4 || contents[p + 1] !== 0 || contents[p + 2] !== 0 || contents[p + 3] !== 0) continue;
+    const n = contents[p + 4]! | (contents[p + 5]! << 8);
+    if (n < 1 || n > 64 || contents[p + 6] !== 0xff || contents[p + 7] !== 0xfe || contents[p + 8] !== 0xff) continue;
+    r.pos = p + 6;
+    try {
+      for (let i = 0; i < n; i++) {
+        if (r.pos === legacyAt) {
+          for (let k = i; k < n; k++) {
+            r.cstring();
+            r.cstring();
+          }
+          return p + 6;
+        }
+        r.cstring();
+        r.cstring();
+      }
+    } catch (e) {
+      if (!(e instanceof FlaReadError)) throw e;
+    }
+  }
+  return legacyAt;
+}
+
+/**
  * Cenas pela lista de cenas (a ordem das cenas é a ordem da lista; o nome da stream é o que o registro cita) e campos do documento pela âncora.
  * `streams` = todas as streams do CFB. Lança FlaReadError.
  */
@@ -211,8 +247,9 @@ export function readContents(contents: Uint8Array, streams: readonly string[], f
   const found = list.scenes;
   const last = found[found.length - 1]!;
 
-  const anchor = indexOfBytes(contents, [0xff, 0xfe, 0xff, 0x11, ...utf16('legacyLineSpacing')], last.at);
-  if (anchor < 0) throw new FlaReadError('Âncora dos campos do documento não achada', contents.length);
+  const legacyAt = indexOfBytes(contents, [0xff, 0xfe, 0xff, 0x11, ...utf16('legacyLineSpacing')], last.at);
+  if (legacyAt < 0) throw new FlaReadError('Âncora dos campos do documento não achada', contents.length);
+  const anchor = publishMapStart(contents, legacyAt, last.at);
 
   const view = new DataView(contents.buffer, contents.byteOffset, contents.byteLength);
   // O marcador da caixa do palco é `00 00 ?? ?? 03` (o int16 do meio é o espaçamento ↔ da grade em twips: 200 = 10 px de fábrica) e o byte seguinte é o
@@ -235,10 +272,11 @@ export function readContents(contents: Uint8Array, streams: readonly string[], f
   return {
     scenes: found.map(({ name, stream }) => ({ name, stream })),
     ...library,
-    view: { rulers: contents[markers[0]! + 5] === 1, guides: readGuideSettings(contents, qt), grid: readGridSettings(contents, markers[0]!, qt), snapAlign: readSnapAlignSettings(contents, qt) },
+    view: { rulers: contents[markers[0]! + 5] === 1, soundsMuted: markers[0]! + 7 < contents.length && (contents[markers[0]! + 7]! & 0x80) === 0, guides: readGuideSettings(contents, qt), grid: readGridSettings(contents, markers[0]!, qt), snapAlign: readSnapAlignSettings(contents, qt) },
     fonts: qt?.fonts ?? [],
     scenesState: readScenesState(contents, view, last, found.length, format),
     actionScript: readActionScript(contents),
+    publishSound: readPublishSoundCodes(contents),
     ...(writtenBySelf(contents) ? { writtenBy: 'self' as const } : {}),
     document: {
       width: view.getInt32(box + 4, true) / 20,
@@ -254,6 +292,38 @@ export function writtenBySelf(contents: Uint8Array): boolean {
   const text = [SELF_SAVED_BY.length, 0x00, ...Array.from(SELF_SAVED_BY, (ch) => ch.charCodeAt(0))];
   const from = Math.max(0, contents.length - 40 - text.length);
   return indexOfBytes(contents, text, from) >= 0;
+}
+
+export interface FlaPublishSound {
+  readonly stream: FlaSoundCodes;
+  readonly event: FlaSoundCodes;
+  readonly override: boolean;
+}
+
+/** O texto do valor que vem depois da chave no mapa de publicação (duas CString `ff fe ff <n> utf16`); null = chave não achada. */
+function readPublishValue(contents: Uint8Array, key: string): string | null {
+  const at = indexOfBytes(contents, [0xff, 0xfe, 0xff, key.length, ...utf16(key)]);
+  if (at < 0) return null;
+  const v = at + 4 + key.length * 2;
+  const n = contents[v + 3];
+  if (contents[v] !== 0xff || contents[v + 1] !== 0xfe || contents[v + 2] !== 0xff || n === undefined || n === 0xff || v + 4 + n * 2 > contents.length) return null;
+  let text = '';
+  for (let i = 0; i < n; i++) text += String.fromCharCode(contents[v + 4 + i * 2]! | (contents[v + 5 + i * 2]! << 8));
+  return text;
+}
+
+function readPublishSoundCodes(contents: Uint8Array): FlaPublishSound | null {
+  const number = (key: string): number | null => {
+    const text = readPublishValue(contents, `Vector::${key}`);
+    return text !== null && /^-?\d+$/.test(text) ? Number(text) : null;
+  };
+  const [streamFormat, streamCompress, eventFormat, eventCompress] = [number('Stream Format'), number('Stream Compress'), number('Event Format'), number('Event Compress')];
+  if (streamFormat === null || streamCompress === null || eventFormat === null || eventCompress === null) return null;
+  return {
+    stream: { format: streamFormat, compress: streamCompress, use8k: number('StreamUse8kSampleRate') === 1 },
+    event: { format: eventFormat, compress: eventCompress, use8k: false },
+    override: number('Override Sounds') === 1,
+  };
 }
 
 /** O valor da CString `Vector::ActionScriptVersion` (`ff fe ff <n> utf16`) seguida da CString do valor ("1", "2" ou "3"). */
@@ -372,6 +442,25 @@ function readSymbolEntry(contents: Uint8Array, stream: string, after: number): F
 }
 
 /** null = o registro é de um clipe compilado (CSwfPage): não é bitmap nem som. */
+/**
+ * O registro de mídia que começa em `tagAt` (o u8 06/07) e cujos campos acabam em `afterMark` é de vídeo: a classe literal declarada logo antes do tag é
+ * CMediaVideoStream; ou, quando a classe vem por referência (o Contents não segue o contador do CArchive), o u16 em `afterMark` é um tag de objeto (0x0000,
+ * 0xffff, 0x7fff ou bit 15 ligado) em vez de um byte de tipo com campos: o vídeo não tem nada depois da marca e o objeto seguinte começa ali.
+ * O byte seguinte do bitmap (03 00, 04 xx), do som (0a 0f, 09 xx) e do clipe (05 01, 06 01) nunca tem o bit 15.
+ */
+export function mediaRecordIsVideo(contents: Uint8Array, tagAt: number, afterMark: number): boolean {
+  const name = MEDIA_VIDEO_CLASS;
+  const from = tagAt - name.length;
+  if (from >= 2 && contents[from - 2] === name.length && contents[from - 1] === 0) {
+    let same = true;
+    for (let i = 0; i < name.length && same; i++) same = contents[from + i] === name.charCodeAt(i);
+    if (same) return true;
+  }
+  if (afterMark + 2 > contents.length) return false;
+  const tag = contents[afterMark]! | (contents[afterMark + 1]! << 8);
+  return tag === 0x0000 || tag === 0xffff || tag === 0x7fff || (tag & 0x8000) !== 0;
+}
+
 function readMediaEntry(contents: Uint8Array, stream: string, after: number, format: FlaFormat): FlaMediaEntry | null {
   const r = new ArchiveReader(contents);
   r.pos = after;
@@ -384,6 +473,7 @@ function readMediaEntry(contents: Uint8Array, stream: string, after: number, for
   const mark = indexOfBytes(contents, fieldsMark, r.pos, Math.min(contents.length, r.pos + 200));
   if (mark < 0) throw new FlaReadError('Campos da mídia não achados', r.pos);
   r.pos = mark + fieldsMark.length;
+  if (mediaRecordIsVideo(contents, after - 2 - stream.length * 2, r.pos)) return { stream, n, name, sourcePath, modified, ...place, info: { kind: 'video' } };
   const kind = r.u8();
   if (kind === COMPILED_CLIP_KIND[format.body]) return null;
   let info: FlaMediaInfo;

@@ -13,8 +13,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   ARRANGE_COMMANDS,
-  arrangeEnabled,
-  arrangeSelection,
+  arrangeStageEnabled,
+  arrangeStageSelection,
   lockStageEnabled,
   lockStageSelection,
   unlockAllEnabled,
@@ -32,7 +32,7 @@ import { HatchLibraryContext, NO_LIBRARY } from './hatchLibraryContext';
 import { FACTORY_LOCK_FILL, lockFillAfterBarGradient, lockFillAfterEyedropper, lockFillAfterPaint, lockedMatrix, toggleLockFill } from '../core/lockFill';
 import { DEFAULT_ERASER_OPTIONS, eraseAllOnLayers, type EraserOptions } from '../core/eraser';
 import { DEFAULT_PENCIL_OPTIONS } from '../core/pencil';
-import { DEFAULT_UNDO_LEVELS, clearHistory, crossedStep, discardFuture, emptyHistory, endMerge, historyPosition, record, redo, renameLastStep, setLastReplay, setUndoLevels, stepsForUndoLevels, swallowUndo, travel, undo, undoneSteps, unrecord, type History } from '../core/history';
+import { DEFAULT_UNDO_LEVELS, clearHistory, crossedStep, discardFuture, emptyHistory, endMerge, historyPosition, record, redo, renameLastStep, setLastReplay, setUndoLevels, stepsForUndoLevels, swallowUndo, travel, undo, undoneSteps, unrecord, type History, mapStates } from '../core/history';
 import { NO_PICK, runReplay, shiftPick, type HistoryPick } from '../core/historyReplay';
 import { sealSteps, type CeilingDocument } from '../core/undoMemory';
 import type { ReplayOp } from '../core/replayOp';
@@ -53,14 +53,16 @@ import {
   transformCommandStepAction,
   type StepAction,
 } from '../core/historyPanel';
+import { repaintWithPicked } from '../core/eyedropperRepaint';
+import { applyBarCommand, type BarCommand } from '../core/barRepaint';
 import type { PickedStyle } from '../core/paint';
 import { alphaOf } from '../core/color';
-import { penAfterHistory, type PlacedPen } from '../core/pen';
+import { penAfterHistory, penSegmentOver, type PlacedPen } from '../core/pen';
 import {
   COMBINE_COMMANDS,
   DELETE_ENVELOPE_LABEL,
-  combineEnabled,
-  combineObjects,
+  combineStageEnabled,
+  combineStageObjects,
   deleteEnvelopeEnabled,
   deleteEnvelopeOnFrame,
   drawIntoObject,
@@ -106,7 +108,7 @@ import {
   type EditMenuCommand,
   type EditScope,
 } from '../core/editInPlace';
-import { breakApartSelection, frameSelectionOf, groupSelection, groupsOnly, placeFrameSelection, ungroupEnabled } from '../core/group';
+import { frameSelectionOf, groupsOnly, hasShapeParts, placeFrameSelection, ungroupEnabled } from '../core/group';
 import { distributeEnabled } from '../core/distributeLayers';
 import { convertEnabled, findSymbol } from '../core/symbol';
 import { keepSimpleButtons, setSimpleButtons } from '../core/button';
@@ -163,7 +165,7 @@ import {
   type SymbolSession,
 } from '../core/symbolEdit';
 import { TRANSFORM_COMMANDS, type TransformCommand } from '../core/freeTransform';
-import { REMOVE_TRANSFORM_LABEL, alignDistortedFrameSelection, redoneSelection, removeTransformEnabled, removeTransformOnFrame, resizeSelectionTo, transformCommandOnFrame, transformMenuState, type SizeAxis } from '../core/groupTransform';
+import { REMOVE_TRANSFORM_LABEL, alignDistortedFrameSelection, redoneSelection, resizeSelectionTo, transformMenuState, type SizeAxis } from '../core/groupTransform';
 import { bitmapTypeStep, colorBitmapList, colorHatchList, colorPanelPaint, gradientSwatchChange, hatchCellChange, hatchColorChange, hatchTypeStep, importedBitmapChange, bitmapCellChange, markedBitmapCell, mixerColorOf, type BitmapChoice, type HatchChoice } from '../core/colorPanel';
 import { FACTORY_SWATCHES, keepSwatches, setSwatches, swatchesOf, type SwatchList } from '../core/swatches';
 import { readClr } from '../core/swatchFiles';
@@ -171,8 +173,8 @@ import type { Gradient } from '../core/gradient';
 import { SwatchesContext } from './swatchesContext';
 import { useSwatchesActions } from './swatchesActions';
 import { spectrumRecordsUnchanged } from '../core/colorSpectrum';
-import { strokePaintOf } from '../core/shape';
-import { DEFAULT_TOOLBAR, miterFieldStep, toolbarAfter, toolbarAfterBitmapDelete, toolbarAfterBlackWhite, toolbarAfterDocumentSwitch, toolbarAfterEyedropper, toolbarAfterEyedropperShift, toolbarAfterHatchDelete, toolbarAfterSwap, toolbarStroke, toolbarWithHinting, toolbarWithoutHatch, swatchesChange, toolbarStyle, withBarSolid, type MiterFieldGesture, type PaintChange, type ToolbarPaint } from '../core/repaint';
+import { emptyShape, strokePaintOf } from '../core/shape';
+import { DEFAULT_TOOLBAR, miterFieldStep, toolbarAfter, toolbarAfterBitmapDelete, toolbarAfterDocumentSwitch, toolbarAfterEyedropper, toolbarAfterEyedropperShift, toolbarAfterHatchDelete, toolbarStroke, toolbarWithHinting, toolbarWithoutHatch, swatchesChange, toolbarStyle, withBarSolid, type MiterFieldGesture, type PaintChange, type PaintTarget, type ToolbarPaint } from '../core/repaint';
 import { isolatedOrigin } from '../core/infoPanel';
 import { openStrokeDialog, type StrokeDialogOpen } from '../core/strokeStyle';
 import { type PlacedSelection, clickTolerancePx, isMultiFrame, isMultiLayer, mainKeyFrame, partOn, withLayerPart } from '../core/selection';
@@ -182,6 +184,15 @@ import {
   moveStageSelection,
   adjustStageSelection,
   moveStageSelectionTo,
+  removeTransformStage,
+  removeTransformStageEnabled,
+  transformStageCommand,
+  breakApartStageSelection,
+  groupStageSelection,
+  resizeStageSelection,
+  stageStepExtras,
+  ungroupStageSelection,
+  type StageCommandEdit,
   repaintStageSelection,
   stageSelectionHasShape,
   selectAllOnLayers,
@@ -289,7 +300,7 @@ import { planLibraryDrop } from '../core/stageClipboard';
 import { PANEL_IDS, isExternalLibraryPanel, isExtraLibraryPanel, allGroups, panelSpec, type ExternalLibraryPanelId, type PanelId } from '../core/workspaceLayout';
 import { useSymbolEditing } from './symbolEditActions';
 import { useStageMenu } from './stageMenuActions';
-import { stageBreakApartAction, type StageMenuItem } from '../core/stageContextMenu';
+import { stageSelectionBreakApartAction, type StageMenuItem } from '../core/stageContextMenu';
 import { useFileActions, type DocumentTarget } from './fileActions';
 import { useCliRun } from './cliRun';
 import { useDocumentViews } from './documentTabsActions';
@@ -309,7 +320,10 @@ import { FileInfoDialog } from './components/FileInfoDialog';
 import { exportSource } from '../core/exportImage';
 import { useTimelineActions } from './timelineActions';
 import { CLIPBOARD_MENU_COMMANDS, FRAME_MENU_COMMANDS, TWEEN_MENU_COMMANDS, useFrameActions, type FrameAction } from './frameActions';
-import { soundField } from '../core/frameSound';
+import { envelopeTarget, soundField } from '../core/frameSound';
+import type { EnvelopeUnit } from '../core/envelopeWindow';
+import type { FrameSound, SoundEffect, SoundItem } from '../core/document';
+import { EnvelopeDialog } from './components/EnvelopeDialog';
 import { insertTweenMenu, tweenField } from '../core/tweenFrames';
 import { STAGE_CLIPBOARD_MENU, useStageClipboard } from './stageClipboardActions';
 import { useHistoryActions } from './historyActions';
@@ -397,6 +411,8 @@ import { applyDocumentProperties, type DocumentPropertiesChange } from '../core/
 import { ALIGN_MENU_COMMANDS, TO_STAGE_LABEL, alignStepAction, type AlignCommand } from '../core/align';
 import { pasteTargetOk, stageClipboardEnabled, type StageClipboardLabel, type StageClipboardPlan, type StageClipboardState } from '../core/stageClipboard';
 import { menuGesture, usePlayback } from './playbackActions';
+import { SoundPreviewContext, useSounds } from './soundActions';
+import { keepSoundsMuted, setSoundsMuted } from '../core/soundMute';
 import { ARRANGE_LABELS, COMBINE_LABELS, CONTROL_COMMANDS, HINT_MENU_LABELS, LOCK_LABELS, MENUS, SHAPE_MENU_NEEDS_SHAPE, TRANSFORM_MENU, panelMenuOf } from './menus';
 import { HelpWindow } from './components/HelpWindow';
 import { NewFeaturesWindow } from './components/NewFeaturesWindow';
@@ -553,6 +569,9 @@ export function App() {
   const [workspaceDialog, setWorkspaceDialog] = useState<WorkspaceDialogState>(null);
   /** A janela Help > About aberta. */
   const [aboutOpen, setAboutOpen] = useState(false);
+  // A janela do envelope de um som: o keyframe com que abriu; Seconds ou Frames vale até fechar o programa.
+  const [envelopeDialog, setEnvelopeDialog] = useState<{ item: SoundItem; sound: FrameSound; effect?: SoundEffect } | null>(null);
+  const [envelopeUnit, setEnvelopeUnit] = useState<EnvelopeUnit>('seconds');
   /** As linhas do painel Output: estado do programa, fora do documento, do Desfazer e do.nfl. */
   const [outputLines, setOutputLines] = useState<readonly string[]>([]);
   // `rootDoc` é o documento de verdade; `doc`, o que o resto do editor enxerga: com a edição de um símbolo aberta, a Timeline do símbolo no lugar
@@ -815,7 +834,7 @@ export function App() {
    */
   // Os pixels dos bitmaps do documento (aberto, colado, desfeito): decodifica as mídias novas e o palco desenha de novo quando ficam prontas.
   useEffect(() => {
-    void ensureBitmaps(rootDoc);
+    void ensureBitmaps(rootDoc, true);
   }, [rootDoc.media, rootDoc.publish]);
   // Os arquivos das fontes dos textos do documento (aberto, colado de outro, desfeito): lê os que faltam e o palco desenha de novo quando chegam.
   useEffect(() => {
@@ -849,10 +868,10 @@ export function App() {
           cells: before.cells === undefined ? cells : before.cells,
           textEdit: action.startsWith('text.') ? textEdit : null,
         },
-        { ...stepRecord(action), ...(before.replay ? { replay: before.replay } : {}) },
+        { ...stepRecord(action), ...(before.replay ? { replay: before.replay } : {}), ...(before.restoresLayers ? { restoresLayers: true as const } : {}), ...(before.redoWith ? { redoWith: before.redoWith } : {}) },
       )),
     );
-    setFile(markChanged);
+    if (!before.keepsFile) setFile(markChanged);
   };
   /** O que o Replay repete do último passo gravado (o arraste da Selection e o gesto contínuo de cor só sabem o valor no fim). */
   const annotateReplay = (ops: readonly ReplayOp[]) => setHistory((h) => setLastReplay(h, ops));
@@ -1072,6 +1091,7 @@ export function App() {
   const dropDocumentTab = (id: number): boolean => {
     // Tocando, a reprodução para antes: o documento que volta não herda o laço do que fechou.
     if (id === latestTabs.current.documents().current) playback.halt();
+    sounds.closeDocument(id);
     // O nome e a posição de antes (o painel preso a ele fica com o nome e "Empty library").
     const openedAt = latestTabs.current.documents().opened.indexOf(id);
     const closedName = (latestTabs.current.documentEntries(liveDocument.current?.file ?? file).find((e) => e.id === id)?.file ?? file).name;
@@ -1178,6 +1198,7 @@ export function App() {
     exportFolder: () => extraOption(preferencesRef.current.extras, 'exportFolder'),
     doc: () => savedDocument(),
     testSceneDoc: () => testSceneDocument(savedDocument(), sceneTrack.current, hostSymbol(symbolLevels)),
+    openScene: () => sceneTrack.current,
     apply: (s) => {
       if (setPublishSettings(doc, s) === doc) return;
       setDoc((d) => setPublishSettings(d, s));
@@ -1294,7 +1315,7 @@ export function App() {
     // O Loop Playback é o de agora (não é passo, como os contadores); o Play All Scenes também.
     // O Enable Simple Buttons também é o de agora.
     // O Preview Mode e o Pasteboard também são os de agora.
-    const restoredDoc = keepDocumentView(doc, keepFileInfo(doc, keepPageSetup(doc, keepPublishSettings(doc, keepSimpleButtons(doc, keepPlayAllScenes(doc, keepLoopPlayback(doc, settled.doc)))))));
+    const restoredDoc = keepDocumentView(doc, keepFileInfo(doc, keepPageSetup(doc, keepPublishSettings(doc, keepSimpleButtons(doc, keepPlayAllScenes(doc, keepSoundsMuted(doc, keepLoopPlayback(doc, settled.doc))))))));
     setRealDoc(unSceneView(unSymbolView(result.present.doc, symbolLevels, restoredDoc), scenes.track.current));
     // O item selecionado na Library acompanha o que voltou: o símbolo de um Delete desfeito ou de um Convert refeito.
     symbols.afterHistory(doc, restoredDoc);
@@ -1340,7 +1361,7 @@ export function App() {
       applySession(exitSymbolLevels({ root: nextRoot, levels: symbolLevels, state: { ...framesState, doc: symbolView(nextRoot, symbolLevels) }, memory: symbolMemory }, 0));
       return;
     }
-    const nextView = keepDocumentView(doc, keepFileInfo(doc, keepPageSetup(doc, keepPublishSettings(doc, keepSimpleButtons(doc, keepPlayAllScenes(doc, keepLoopPlayback(doc, symbolView(nextRoot, symbolLevels))))))));
+    const nextView = keepDocumentView(doc, keepFileInfo(doc, keepPageSetup(doc, keepPublishSettings(doc, keepSimpleButtons(doc, keepPlayAllScenes(doc, keepSoundsMuted(doc, keepLoopPlayback(doc, symbolView(nextRoot, symbolLevels)))))))));
     setRealDoc(unSceneView(unSymbolView(nextRoot, symbolLevels, nextView), scenes.track.current));
     symbols.afterHistory(doc, nextView);
     setSelection(null);
@@ -1426,11 +1447,11 @@ export function App() {
   };
 
   /** Solta a seleção (funde no documento, ou no grupo editado) e devolve o documento que as ferramentas veem, já resultante. */
-  const commit = (): Doc => {
-    if (!selection) return view;
+  const commit = (held: { doc: Doc; selection: StageSelection | null } = { doc: view, selection }): Doc => {
+    if (!held.selection) return held.doc;
     endNudge();
     // Cada parte solta funde na própria camada; só grupos selecionados: grupos não ficam levantados, o desenho solto já é o do documento.
-    const next = commitStageSelection(view, selection);
+    const next = commitStageSelection(held.doc, held.selection);
     setView(next);
     setSelection(null);
     return next;
@@ -1510,6 +1531,13 @@ export function App() {
     setState: setFramesState,
     checkpoint,
     discardRedo: () => setHistory(discardFuture),
+    rewriteHistory: (f) =>
+      setHistory((h) =>
+        mapStates(h, (s) => {
+          const doc = f(s.doc);
+          return doc === s.doc ? s : { ...s, doc };
+        }),
+      ),
     endNudge,
     // Apagar da Library com a edição de um símbolo aberta: o símbolo editado que some passa a editar outro, isolado (afterLibraryDelete).
     onSymbolsDeleted: (next, before, deleted) => {
@@ -1524,7 +1552,18 @@ export function App() {
   /** Window > Toolbars (Main, Controller, Edit Bar): preferência do programa. */
   const toolbars = useToolbars();
   /** Quadros e keyframes: os gestos da grade e da régua, F5, F6, F7, Shift+F5, Shift+F6 e os itens de menu; o aviso da pasta. */
+  /** O som: reprodução, arraste, Mute, Esc, Buttons e preview da Library. */
+  const sounds = useSounds({
+    owner: () => docSerial.current,
+    view: () => ({ doc: framesStateNow.current.doc, frame: framesStateNow.current.frame }),
+    realDoc: () => realDocNow.current,
+  });
+  const realDocNow = useRef(realDoc);
+  realDocNow.current = realDoc;
+  const framesStateNow = useRef(framesState);
+  framesStateNow.current = framesState;
   const frames = useFrameActions({
+    sounds,
     state: framesState,
     setState: setFramesState,
     checkpoint,
@@ -1534,6 +1573,14 @@ export function App() {
     spanBased: () => preferencesRef.current.spanBasedSelection,
     documentId: docSerial.current,
   });
+  const openEnvelopeDialog = (effect?: SoundEffect) => {
+    const target = envelopeTarget(doc.media ?? [], doc.timelines[0]!, cells);
+    if (target) setEnvelopeDialog({ ...target, effect });
+  };
+  const closeEnvelopeDialog = () => {
+    sounds.stopEnvelope();
+    setEnvelopeDialog(null);
+  };
   /**
    * Shape hints: Show Shape Hints é estado de exibição do programa (fora do documento e do Desfazer; de fábrica desligado): pôr um hint liga, clicar na
    * forma com a Selection e trocar de ferramenta desligam, View e Ctrl+Alt+H alternam. `hintMenu` é o menu do botão direito num marcador.
@@ -1554,7 +1601,8 @@ export function App() {
     state: framesState,
     setState: setFramesState,
     endNudge,
-    movie: playsAllScenes(realDoc, symbolLevels.length > 0) ? { lengths: sceneLengths(realDoc), scene: sceneTrack.current } : null,
+    movie: playsAllScenes(realDoc, symbolLevels.length > 0) ? { lengths: sceneLengths(realDoc), scene: sceneTrack.current, timelines: realDoc.timelines } : null,
+    sounds,
     enterScene: (left, to) => enterPlaybackSceneNow(left, to),
   });
   /** O modo não vale tocando (o palco mostra o quadro da reprodução). */
@@ -1720,6 +1768,11 @@ export function App() {
   const tpanel = useTransformPanel({
     state: { view, selection, frame: stageFrame },
     apply: (action, edit, before) => {
+      // Scale and Rotate... é um comando do palco (várias camadas: a atual muda e o Desfazer a devolve).
+      if (action === 'transform.scaleAndRotate') {
+        stageCommand(edit, action);
+        return;
+      }
       checkpoint(action, before ? { doc: before.doc, selection: before.selection } : {});
       setView(edit.doc);
       setSelection(edit.selection);
@@ -2668,7 +2721,8 @@ export function App() {
     if (textEdit && was.session === textEdit && was.context !== textContext) text.exit(false);
   });
 
-  const selectTool = (id: ToolId, from?: number) => {
+  // `held`: o documento e a seleção a fundir quando o gesto que troca a ferramenta acabou de mudá-los (os desta renderização já são velhos).
+  const selectTool = (id: ToolId, from?: number, held: { doc: Doc; selection: StageSelection | null } = { doc: view, selection }) => {
     // O botão de outra ferramenta sai da edição do texto sem selecionar o campo.
     if (id !== 'text' && textEdit) text.exit(false);
     if (id !== activeTool) {
@@ -2682,15 +2736,16 @@ export function App() {
       // A Subselection guarda a seleção da Selection sem destaque; movida ou transformada ela é fundida antes, para o desenho editado ser o que
       // aparece. Parada (também repintada) continua guardada: a repintura que ela leva é solta antes da primeira edição (editSubselection e o aperto).
       // Com a seleção de vários quadros só a Selection e o Lasso a mantêm.
-      if (isMultiFrame(selection) && id !== 'selection' && id !== 'lasso') commit();
-      else if (HIDES_SELECTION_TOOLS.has(id) && selection && stageSelectionChanged(selection)) commit();
+      if (isMultiFrame(held.selection) && id !== 'selection' && id !== 'lasso') commit(held);
+      else if (HIDES_SELECTION_TOOLS.has(id) && held.selection && stageSelectionChanged(held.selection)) commit(held);
       // Para a Selection e entre a Free Transform, a Eraser, o Lasso e a Subselection a seleção continua (
       // ); com as outras ela é solta (keepsSelectionOnSwitch).
       else if (id === 'gradientTransform') {
         // A Gradient Transform mantém uma região, um trecho ou um Drawing Object com gradiente ou bitmap, parado e numa camada só; senão solta.
-        const content = selection && !isMultiLayer(selection) && selection.frame === stageFrame ? frameContentAt(view, selection.layer, stageFrame) : undefined;
-        if (!content || !gradientToolKeepsSelection(content, frameSelectionOf(selection!), clickTolerancePx(preferencesRef.current.drawing.clickAccuracy) * screenPx, bitmapSizesOf(realDoc.media ?? []), hatchBoxesOf(realDoc.library ?? []))) commit();
-      } else if (!keepsSelectionOnSwitch(activeTool, id)) commit();
+        const sel = held.selection;
+        const content = sel && !isMultiLayer(sel) && sel.frame === stageFrame ? frameContentAt(held.doc, sel.layer, stageFrame) : undefined;
+        if (!content || !gradientToolKeepsSelection(content, frameSelectionOf(sel!), clickTolerancePx(preferencesRef.current.drawing.clickAccuracy) * screenPx, bitmapSizesOf(realDoc.media ?? []), hatchBoxesOf(realDoc.library ?? []))) commit(held);
+      } else if (!keepsSelectionOnSwitch(activeTool, id)) commit(held);
     }
     setActiveTool(id);
     // Sempre, também com a mesma ferramenta: clicar no outro lugar dela passa o afundado para ele.
@@ -2705,27 +2760,52 @@ export function App() {
   const panelStrokePaint = colorPanelPaint('stroke', selectionPaints, drawStyle.stroke ? strokePaintOf(drawStyle.stroke) : null);
   const panelFillPaint = colorPanelPaint('fill', selectionPaints, drawStyle.fill);
   const noColorEnabled = colorTarget === 'stroke' ? !STROKE_ONLY_TOOLS.has(activeTool) : !FILL_ONLY_TOOLS.has(activeTool);
-  // Trocar as cores e preto e branco só mexem na barra, como nas versões anteriores (o original não foi conferido com seleção).
-  // Trocar as cores troca também os gradientes; preto e branco os tira.
-  // O bitmap não vai para o traço: trocar o devolve a sólido (o traço não guarda bitmap), preto e branco também o tira (toolbarAfterSwap e toolbarAfterBlackWhite).
   /** As opções do Flush estão marcadas: o Hatch é escolha (Type e lista do Color, Library, F8); desmarcadas, só o que já está no documento desenha. */
   const hatchEnabled = hatchOn(preferences.prefs.extras);
-  const swapColors = () => setToolbar(toolbarAfterSwap);
-  const blackWhite = () => setToolbar(toolbarAfterBlackWhite);
+  /** Swap colors e Black and white: a barra muda e, com seleção, ela é pintada com as cores novas, num passo só. Tocando, só a barra. */
+  const barCommand = (cmd: BarCommand) => {
+    const result = applyBarCommand(cmd, toolbar, view, selection && gate('stageCommand') ? selection : null);
+    setToolbar(result.toolbar);
+    if (!result.edit) return;
+    endNudge();
+    checkpoint(result.action);
+    if (result.edit.doc !== view) setView(result.edit.doc);
+    setSelection(result.edit.selection);
+  };
+  const swapColors = () => barCommand('swap');
+  const blackWhite = () => barCommand('blackWhite');
   /**
-   * Eyedropper: o estilo pego vai para a barra, e a ferramenta vira o Ink Bottle ou o Paint Bucket (preenchimento de bitmap: a barra fica com o bitmap, e
-   * o Lock Fill liga com a matriz da origem). Com o Shift só a barra muda: a mesma cor vai para o traço e o preenchimento e a ferramenta continua. Não
-   * repinta a seleção nem grava passo no Desfazer.
+   * Eyedropper: o estilo pego vai para a barra, e a ferramenta vira o Ink Bottle, o Paint Bucket ou a Text (preenchimento de bitmap: a barra fica com o
+   * bitmap, e o Lock Fill liga com a matriz da origem). Com o Shift a mesma cor vai para o traço e o preenchimento da barra e a ferramenta continua.
+   * Com algo selecionado a seleção é repintada com o que foi pego, cada linha do History num passo de Desfazer gravado antes, e continua de pé.
    */
   const pickStyle = (picked: PickedStyle, shift: boolean) => {
-    if (shift) {
-      setToolbar((t) => toolbarAfterEyedropperShift(t, picked));
-      return;
+    const bitmaps = bitmapSizesOf(realDoc.media ?? []);
+    const ctx = { bar: toolbar, hatchOn: hatchEnabled, bitmaps };
+    const after = shift ? null : toolbarAfterEyedropper(toolbar, picked, hatchEnabled, bitmaps);
+    setToolbar(after ? after.toolbar : toolbarAfterEyedropperShift(toolbar, picked));
+    if (after) setLockFill((s) => lockFillAfterEyedropper(s, picked));
+    // A troca de ferramenta abaixo parte do que a repintura deixou: a seleção de vários quadros, que ela funde, já vai com as cores novas.
+    let held = { doc: view, selection };
+    // Tocando, repintar é gesto de palco: só a barra muda.
+    if (selection && gate('stageCommand')) {
+      const steps = repaintWithPicked(view, selection, picked, shift, ctx);
+      steps.forEach((step, i) => {
+        const { change } = step;
+        const previous = steps[i - 1];
+        // O estado guardado de uma linha é o de depois da anterior.
+        const before = previous ? { doc: scope ? unfocusDocument(doc, scope, previous.doc) : previous.doc, selection: previous.selection } : {};
+        checkpoint(step.action, { ...before, ...(change.kind === 'fillColor' ? { replay: [{ kind: 'fillColor' as const, color: change.color }] } : {}) });
+      });
+      const last = steps[steps.length - 1];
+      if (last) {
+        endNudge();
+        if (last.doc !== view) setView(last.doc);
+        setSelection(last.selection);
+        held = { doc: last.doc, selection: last.selection };
+      }
     }
-    const after = toolbarAfterEyedropper(toolbar, picked, hatchEnabled, bitmapSizesOf(realDoc.media ?? []));
-    setToolbar(after.toolbar);
-    setLockFill((s) => lockFillAfterEyedropper(s, picked));
-    selectTool(after.tool);
+    if (after) selectTool(after.tool, undefined, held);
   };
 
   const selectAllShapes = () => {
@@ -2784,24 +2864,33 @@ export function App() {
   };
 
   /**
-   * Modify > Group, Ungroup e Break Apart: um passo de Desfazer, gravado só se o comando fez algo. O Ctrl+G sem seleção cria um
-   * grupo vazio e entra nele. Com a Subselection ativa vale a seleção guardada da Selection.
+   * O resultado de um comando do palco (Group, Ungroup, Break Apart, W/H): um passo de Desfazer com a camada atual de antes (várias camadas ou troca da atual)
+   * e, no Break Apart com forma solta, o Refazer do original (stageStepExtras); depois o documento, a seleção e a atual novos.
    */
-  const groupCommand = (kind: 'group' | 'break', action: StepAction) => {
+  const stageCommand = (edit: StageCommandEdit, action: StepAction, replay?: readonly ReplayOp[]) => {
+    if (!selection) return;
+    const x = scope ? {} : stageStepExtras(selection, edit, layers.current);
+    checkpoint(action, {
+      ...(replay ? { replay } : {}),
+      ...(x.restoresLayers ? { restoresLayers: true as const } : {}),
+      ...(x.redo ? { redoWith: { selection: x.redo.selection, layers: singleLayer(x.redo.current ?? layers.current) } } : {}),
+    });
+    if (edit.doc !== view) setView(edit.doc);
+    setSelection(edit.selection);
+    followStageCurrent(edit.current);
+  };
+
+  /**
+   * Modify > Group, Ungroup e Break Apart com a seleção do palco (uma camada ou várias): um passo de Desfazer, gravado só se o comando fez algo. O Ctrl+G sem
+   * seleção cria um grupo vazio e entra nele. Com a Subselection ativa vale a seleção guardada da Selection.
+   */
+  const groupCommand = (kind: 'group' | 'ungroup' | 'break', action: StepAction) => {
     if (!selection) {
       if (kind === 'group') newEmptyGroup();
       return;
     }
-    // Com a seleção de várias camadas, Group, Ungroup e Break Apart ficam inertes (não como o original).
-    if (isMultiLayer(selection)) return;
-    const content = frameContentAt(view, selection.layer, selection.frame);
-    if (!content) return;
-    const sel = frameSelectionOf(selection);
-    const edit = kind === 'group' ? groupSelection(content, sel) : breakApartSelection(content, sel, fontEnvironment());
-    if (!edit) return;
-    checkpoint(action);
-    setView(setFrameContent(view, selection.layer, selection.frame, edit.content));
-    setSelection(edit.selection && placeFrameSelection(selection, edit.selection));
+    const edit = kind === 'group' ? groupStageSelection(view, selection) : kind === 'ungroup' ? ungroupStageSelection(view, selection, fontEnvironment()) : breakApartStageSelection(view, selection, fontEnvironment());
+    if (edit) stageCommand(edit, action);
   };
 
   /**
@@ -3034,11 +3123,12 @@ export function App() {
   const bitmapList = useMemo(() => colorBitmapList(realDoc.media ?? []), [realDoc.media]);
   const bitmapLookup = useMemo(() => bitmapLookupOf(realDoc.media), [realDoc.media]);
   // Os ids que o Type > Bitmap com a Library sem bitmaps acabou de importar: o primeiro na ordem da lista fica escolhido e vai para a seleção (o documento e a seleção de agora, depois da renderização).
-  const [importedBitmaps, setImportedBitmaps] = useState<readonly string[] | null>(null);
+  // A caixa fica guardada no momento do Type: o Import é assíncrono e a caixa ativa pode mudar no meio.
+  const [importedBitmaps, setImportedBitmaps] = useState<{ readonly target: PaintTarget; readonly ids: readonly string[] } | null>(null);
   useEffect(() => {
     if (!importedBitmaps) return;
     setImportedBitmaps(null);
-    const change = importedBitmapChange(bitmapList, importedBitmaps);
+    const change = importedBitmapChange(importedBitmaps.target, bitmapList, importedBitmaps.ids);
     if (change) applyPaint(change);
   }, [importedBitmaps]); // eslint-disable-line react-hooks/exhaustive-deps
   /** O botão Import...: o Import to Library; o importado entra na lista e o bitmap escolhido não muda. */
@@ -3048,15 +3138,13 @@ export function App() {
     const step = bitmapTypeStep(colorTarget, colorTarget === 'stroke' ? panelStrokePaint : panelFillPaint, toolbar, bitmapList);
     if (!step) return;
     if (step.kind === 'import') {
+      const target = colorTarget;
       void importer.run('library').then((ids) => {
-        if (ids.length > 0) setImportedBitmaps(ids);
+        if (ids.length > 0) setImportedBitmaps({ target, ids });
       });
     } else applyPaint(step.change);
   };
-  const chooseBitmapCell = (b: BitmapChoice) => {
-    const change = bitmapCellChange(colorTarget, b);
-    if (change) applyPaint(change);
-  };
+  const chooseBitmapCell = (b: BitmapChoice) => applyPaint(bitmapCellChange(colorTarget, b));
   /** As hachuras da lista do Type Hatch do Color: as oito prontas e os símbolos Hatch da Library. */
   const hatchList = useMemo(() => colorHatchList(realDoc.library ?? []), [realDoc.library]);
   /** Type > Hatch: a última hachura (ou Diagonal) no preenchimento; sem efeito na caixa do traço ou com as opções do Flush desmarcadas. */
@@ -3199,6 +3287,10 @@ export function App() {
   const followCurrent = (current: number | null) => {
     if (!scope && isMultiLayer(selection) && current !== null && current !== layers.current) setLayers(singleLayer(current));
   };
+  /** Depois de Group, Ungroup, Break Apart e W/H a atual vai para a camada que o comando escolhe, mesmo com a seleção de uma camada só (o Ctrl+B seguinte é de uma camada fora da atual). */
+  const followStageCurrent = (current: number | null) => {
+    if (!scope && current !== null && current !== layers.current) setLayers(singleLayer(current));
+  };
   /** A Subselection e as ferramentas do grupo da Pen que editam a camada tiram só a parte dela da seleção guardada. */
   const dropPart = (layer: number, frame: number) => {
     if (!selection || selection.frame !== frame || !partOn(selection, layer, frame)) return;
@@ -3232,13 +3324,9 @@ export function App() {
    * centro da caixa de tudo (transformCommandOnFrame). Um passo de Desfazer, só se o comando fez algo.
    */
   const transformSelected = (cmd: TransformCommand) => {
-    if (!selection || isMultiLayer(selection)) return;
-    const content = frameContentAt(view, selection.layer, selection.frame);
-    const edit = content && transformCommandOnFrame(content, frameSelectionOf(selection), cmd);
-    if (!edit) return;
-    checkpoint(transformCommandStepAction(cmd), { replay: [{ kind: 'transform', command: cmd }] });
-    if (edit.content !== content) setView(setFrameContent(view, selection.layer, selection.frame, edit.content));
-    setSelection(edit.selection && placeFrameSelection(selection, edit.selection));
+    if (!selection) return;
+    const edit = transformStageCommand(view, selection, cmd);
+    if (edit) stageCommand(edit, transformCommandStepAction(cmd), [{ kind: 'transform', command: cmd }]);
   };
 
   /** Modify > Transform > Free Transform, Distort, Scale e Rotate and Skew: a ferramenta passa a ser a Free Transform e o modo é o do item (null = nenhum). */
@@ -3252,13 +3340,9 @@ export function App() {
    * identidade (removeTransformOnFrame). Habilitado, grava o passo mesmo sem mudar nada (passo vazio do original); desabilitado, nada.
    */
   const removeTransformSelected = () => {
-    if (!selection || isMultiLayer(selection)) return;
-    const content = frameContentAt(view, selection.layer, selection.frame);
-    const edit = content && removeTransformOnFrame(content, frameSelectionOf(selection));
-    if (!edit) return;
-    checkpoint('transform.removeTransform');
-    if (edit.content !== content) setView(setFrameContent(view, selection.layer, selection.frame, edit.content));
-    setSelection(edit.selection && placeFrameSelection(selection, edit.selection));
+    if (!selection) return;
+    const edit = removeTransformStage(view, selection);
+    if (edit) stageCommand(edit, 'transform.removeTransform');
   };
 
   /**
@@ -3277,13 +3361,9 @@ export function App() {
 
   /** Modify > Arrange (Bring to Front, Bring Forward, Send Backward, Send to Back): um passo de Desfazer, só se a ordem mudou. */
   const arrangeCommand = (cmd: ArrangeCommand) => {
-    if (!selection || isMultiLayer(selection)) return;
-    const content = frameContentAt(view, selection.layer, selection.frame);
-    const edit = content && arrangeSelection(content, frameSelectionOf(selection), cmd);
-    if (!edit) return;
-    checkpoint(arrangeStepAction(cmd));
-    setView(setFrameContent(view, selection.layer, selection.frame, edit.content));
-    setSelection(edit.selection && placeFrameSelection(selection, edit.selection));
+    if (!selection) return;
+    const edit = arrangeStageSelection(view, selection, cmd);
+    if (edit) stageCommand(edit, arrangeStepAction(cmd));
   };
 
   /**
@@ -3315,7 +3395,14 @@ export function App() {
 
   /** Properties W/H: um passo de Desfazer, só se mudou algo (valor inválido, igual ao atual ou seleção mista não fazem nada; a forma solta escala pela caixa sem traço). */
   const setSelectionSize = (axis: SizeAxis, value: number, keepRatio: boolean) => {
-    if (!selection || isMultiLayer(selection) || !gate('stageCommand')) return;
+    if (!selection || !gate('stageCommand')) return;
+    // Várias camadas, ou forma solta e elemento na mesma camada: a caixa de toda a seleção (resizeStageSelection).
+    const mixed = isMultiLayer(selection) || (hasShapeParts(frameSelectionOf(selection)) && (selection.groups?.length ?? 0) > 0);
+    if (mixed) {
+      const edit = resizeStageSelection(view, selection, axis, value, keepRatio, fontEnvironment());
+      if (edit) stageCommand(edit, axis === 'w' ? 'properties.size' : 'properties.sizeH');
+      return;
+    }
     const content = frameContentAt(view, selection.layer, selection.frame);
     const sel = content && frameSelectionOf(selection);
     // Uma instância sozinha escala pela caixa que o campo mostra (a união dos quadros de um Graphic); Single Frame além do fim não faz nada.
@@ -3334,17 +3421,13 @@ export function App() {
    * de um objeto só devolvem null). Age na seleção atual, a parte solta levantada inclusive.
    */
   const combineCommand = (cmd: CombineCommand) => {
-    if (!selection || isMultiLayer(selection)) return;
-    const content = frameContentAt(view, selection.layer, selection.frame);
-    const edit = content && combineObjects(content, frameSelectionOf(selection), cmd);
-    if (!edit) return;
-    checkpoint(combineStepAction(cmd));
-    setView(setFrameContent(view, selection.layer, selection.frame, edit.content));
-    setSelection(edit.selection && placeFrameSelection(selection, edit.selection));
+    if (!selection) return;
+    const edit = combineStageObjects(view, selection, cmd);
+    if (edit) stageCommand(edit, combineStepAction(cmd));
   };
   /** Os itens do Combine Objects que a seleção deixa desabilitados. */
   const combineContent = selection && frameContentAt(view, selection.layer, selection.frame);
-  // Com a seleção de várias camadas, Arrange, Transform e Combine Objects ficam desabilitados (não como o original).
+  // Edit, Ungroup e Delete Envelope valem só com uma camada; Arrange, Transform e Combine Objects têm a regra do palco.
   const frameSel = selection && combineContent && !isMultiLayer(selection) ? frameSelectionOf(selection) : null;
   // Área Options do Tools: os que funcionam vêm do estado do App, os inertes ficam nos valores iniciais (toolOptions.ts). Smooth, Straighten,
   // Distort e Envelope só habilitam com forma solta ou Drawing Object selecionado.
@@ -3374,7 +3457,7 @@ export function App() {
   }, [selection, shapeSelected]);
   // Modify > Shape: os seis primeiros itens habilitam como os botões Smooth e Straighten; Advanced Smooth e Advanced Straighten abrem as janelas,
   // Optimize abre a dele e Convert Lines to Fills age na hora; Expand Fill e Soften Fill Edges abrem as janelas deles.
-  const combineOn = combineEnabled(combineContent ?? { shape: { edges: [] }, elements: [] }, frameSel);
+  const combineOn = combineStageEnabled(view, selection);
   const disabledLabels = new Set(COMBINE_COMMANDS.filter((c) => !combineOn[c]).map((c) => COMBINE_LABELS[c]));
   if (!shapeSelected) for (const label of SHAPE_MENU_NEEDS_SHAPE) disabledLabels.add(label);
   // Modify > Convert to Symbol.: com seleção no quadro (F8); Ungroup não vale numa instância: Break Apart é que a desmonta.
@@ -3393,24 +3476,21 @@ export function App() {
   if (!ungroupOk) disabledLabels.add('Ungroup');
   // Modify > Arrange: os quatro comandos só com elementos selecionados e nenhuma parte solta. Modify > Transform: nada sem seleção; Distort e
   // Envelope só com parte solta (num grupo ou Drawing Object sozinhos o original os desabilita).
-  if (!arrangeEnabled(frameSel)) for (const c of ARRANGE_COMMANDS) disabledLabels.add(ARRANGE_LABELS[c]);
+  if (!arrangeStageEnabled(selection)) for (const c of ARRANGE_COMMANDS) disabledLabels.add(ARRANGE_LABELS[c]);
   // Lock segue a seleção (vale também em várias camadas, que o original travou, e-layers-both-locked); Unlock All, o que está travado no nível.
   if (!lockStageEnabled(selection && selection.frame === stageFrame ? selection : null)) disabledLabels.add(LOCK_LABELS.lock);
   if (!unlockAllEnabled(view, stageFrame)) disabledLabels.add(LOCK_LABELS.unlockAll);
-  // Com a seleção em várias camadas os cinco itens que escolhem modo habilitam (o Distort e o Envelope com forma solta ou Drawing Object); Flip,
-  // Rotate 90°, Remove Transform e Scale and Rotate... seguem desabilitados como antes.
+  // Com a seleção em várias camadas o submenu habilita inteiro (o Distort e o Envelope com forma solta ou Drawing Object).
   const stageTransform = !!selection && isMultiLayer(selection) && !isMultiFrame(selection);
   const transformOn = stageTransform ? { enabled: true, distortEnvelope: shapeSelected } : transformMenuState(combineContent ?? null, frameSel);
   for (const item of TRANSFORM_MENU) {
     if (item === 'separator') continue;
-    const choosesMode = TRANSFORM_MODE_ITEMS.some((m) => m.label === item.label);
-    if (stageTransform && !choosesMode) disabledLabels.add(item.label);
-    else if (!transformOn.enabled || (!transformOn.distortEnvelope && (item.label === 'Distort' || item.label === 'Envelope'))) disabledLabels.add(item.label);
+    if (!transformOn.enabled || (!transformOn.distortEnvelope && (item.label === 'Distort' || item.label === 'Envelope'))) disabledLabels.add(item.label);
   }
   // Modify > Combine Objects > Delete Envelope: só com a Selection ativa e um Drawing Object que recebeu Envelope (a regra vive em drawingObject.ts).
   if (!deleteEnvelopeEnabled(combineContent ?? { shape: { edges: [] }, elements: [] }, frameSel, activeTool)) disabledLabels.add(DELETE_ENVELOPE_LABEL);
-  // Remove Transform: só com grupo ou Drawing Object na seleção (o laço acima não o desabilita com só forma solta).
-  if (!removeTransformEnabled(frameSel)) disabledLabels.add(REMOVE_TRANSFORM_LABEL);
+  // Remove Transform: com grupo ou Drawing Object na seleção, ou forma solta já transformada (o laço acima não o desabilita com só forma solta).
+  if (!removeTransformStageEnabled(selection)) disabledLabels.add(REMOVE_TRANSFORM_LABEL);
 
   // Edit > Edit Selected, Edit in Place e Edit All: a habilitação vem da seleção do nível atual; o Edit All na cena só com a camada atual
   // travada ou escondida (e lá não faz nada).
@@ -3487,6 +3567,7 @@ export function App() {
     // Control: Loop Playback é do documento; Enable Live Preview aparece marcado e desabilitado, como no original.
     ...(doc.loopPlayback ? ['Loop Playback'] : []),
     ...(realDoc.playAllScenes ? ['Play All Scenes'] : []),
+    ...(realDoc.soundsMuted ? ['Mute Sounds'] : []),
     ...(doc.simpleButtons ? ['Enable Simple Buttons'] : []),
     ...(align.toStage ? [TO_STAGE_LABEL] : []),
     ...(showShapeHints ? [HINT_MENU_LABELS.show] : []),
@@ -3552,6 +3633,11 @@ export function App() {
     } else if (label === 'Play All Scenes') {
       // Do documento e do arquivo, mas sem asterisco, sem linha no History e sem Desfazer (keepPlayAllScenes); tocando, vale para a próxima reprodução.
       setRealDoc((d) => setPlayAllScenes(d, !d.playAllScenes));
+    } else if (label === 'Mute Sounds') {
+      // Do documento e do arquivo, sem linha no History e sem asterisco (keepSoundsMuted); ligar cala na hora.
+      const on = !realDoc.soundsMuted;
+      setRealDoc((d) => setSoundsMuted(d, on));
+      sounds.setMuted(on);
     } else if (label === 'Test Scene') void publisher.testScene();
     else if (label === 'Enable Simple Buttons') {
       // Também do documento, sem linha no History (keepSimpleButtons nos três caminhos de restaurar).
@@ -3615,7 +3701,7 @@ export function App() {
     else if (label === EDIT_MENU_LABELS.editAll) exitTo(0);
     else if (label === 'Group') groupCommand('group', 'modify.group');
     else if (label === 'Ungroup') {
-      if (ungroupOk) groupCommand('break', 'modify.ungroup');
+      if (ungroupOk) groupCommand('ungroup', 'modify.ungroup');
     } else if (label === 'Convert to Symbol...') symbols.openConvert();
     else if (label === 'Advanced Smooth...') advanced.open('smooth');
     else if (label === 'Advanced Straighten...') advanced.open('straighten');
@@ -3729,14 +3815,14 @@ export function App() {
     breakApart: () => {
       const gesture = menuGesture('Break Apart');
       if (gesture && !gate(gesture)) return;
-      if (stageOne) groupCommand('break', stageBreakApartAction(stageOne.content, stageOne.sel));
+      if (selection && selection.frame === stageFrame) groupCommand('break', stageSelectionBreakApartAction(view, selection));
     },
   });
 
   /** A janela de progresso de uma exportação (Export Movie, Publish, Test Movie, Export Image) aberta. É modal como as outras, mas o MCP ainda exporta por trás dela (na fila). */
   const exportProgressOpen = !!(publisher.progress || exporter.progress);
   /** Uma janela modal que não é a de progresso de uma exportação está aberta. */
-  const otherModalOpen = !!(recoveryDialog || files.prompt || timeline.dialog || frames.dialog || hints.dialog || playback.dialog || swatchPrompt || historyActions.dialog || symbols.dialog || advanced.dialog || modifyShape.dialog || expandSoften.dialog || !!colorNotice || info.notice || exporter.options || exporter.htmlOptions || publisher.gifOptions || publisher.videoOptions || publisher.settings || printer.pageSetup || printer.fileInfo || aboutOpen || docProps.dialog || guidesDialog || gridDialog || snappingDialog || preferences.dialog || toolsPanel.dialog || shortcuts.dialog);
+  const otherModalOpen = !!(recoveryDialog || files.prompt || timeline.dialog || frames.dialog || hints.dialog || playback.dialog || swatchPrompt || historyActions.dialog || symbols.dialog || advanced.dialog || modifyShape.dialog || expandSoften.dialog || !!colorNotice || info.notice || exporter.options || exporter.htmlOptions || publisher.gifOptions || publisher.videoOptions || publisher.settings || printer.pageSetup || printer.fileInfo || aboutOpen || docProps.dialog || guidesDialog || gridDialog || snappingDialog || preferences.dialog || toolsPanel.dialog || shortcuts.dialog || envelopeDialog);
   /** Uma janela modal está aberta: nada passa por baixo dela (e o Test Movie em aba, uma vista nativa sobre o palco, sai da frente dela). */
   const modalOpen = otherModalOpen || exportProgressOpen;
   // O aviso de atualização é do main (getUpdateNotice na montagem + onUpdateNotice); `updateHidden` esconde-o enquanto o Restart now fecha a janela.
@@ -3996,6 +4082,8 @@ export function App() {
       menuEsc.current = true;
       return;
     }
+    // Esc cala todo som, tocando ou parado (e parado segue fazendo o de sempre).
+    if (e.key === 'Escape') sounds.escape();
     // Esc tocando só para a reprodução (no quadro da tela), sem o resto do Esc.
     if (e.key === 'Escape' && playback.halt()) return;
     // Edit > Clear (Delete, Backspace e Clear no conjunto de fábrica): tocando, ele e as setas não fazem nada (gestos de palco).
@@ -4024,7 +4112,10 @@ export function App() {
       const px = e.shiftKey ? 10 : 1;
       if (!frameContentAt(view, selection.layer, mainKeyFrame(selection))) return;
       // Setas seguidas (Selection, Free Transform, Lasso) somam numa linha Move só: o passo grava o estado de antes do primeiro toque.
-      checkpoint(activeTool === 'freeTransform' ? 'freeTransform.nudge' : 'selection.nudge', { replay: [{ kind: 'move', dx: dx * px, dy: dy * px }] });
+      checkpoint(activeTool === 'freeTransform' ? 'freeTransform.nudge' : 'selection.nudge', {
+        replay: [{ kind: 'move', dx: dx * px, dy: dy * px }],
+        ...(!scope && isMultiLayer(selection) ? { restoresLayers: true as const } : {}),
+      });
       // Cada parte da seleção anda e funde na própria camada ao soltar.
       const edit = moveStageSelection(view, selection, dx * px, dy * px);
       setView(edit.doc);
@@ -4330,6 +4421,7 @@ export function App() {
     <HatchLibraryContext.Provider value={realDoc.library ?? NO_LIBRARY}>
     <UnavailableContext.Provider value={u}>
     <SwatchesContext.Provider value={swatchesOf(realDoc)}>
+    <SoundPreviewContext.Provider value={sounds.preview}>
     <div className="workspace" data-no-document={home ? home.phase : undefined}>
       <IconDefs />
       <AppBar
@@ -4453,6 +4545,21 @@ export function App() {
       {aboutOpen && <AboutDialog version={__APP_VERSION__} holder={__APP_AUTHOR__} onClose={() => setAboutOpen(false)} />}
       <UpdateNotice notice={updateNotice} hidden={updateHidden || otherModalOpen} onAnswer={answerUpdate} />
       <SymbolDialogs dialog={symbols.dialog} />
+      {envelopeDialog && (
+        <EnvelopeDialog
+          {...envelopeDialog}
+          fps={doc.frameRate}
+          unit={envelopeUnit}
+          onUnit={setEnvelopeUnit}
+          onPlay={(sound) => sounds.playEnvelope(envelopeDialog.item, sound)}
+          onStop={sounds.stopEnvelope}
+          onOk={(edit) => {
+            closeEnvelopeDialog();
+            frames.editSound(edit);
+          }}
+          onCancel={closeEnvelopeDialog}
+        />
+      )}
       <SpellingDialogs api={spelling} />
       <FilterPresetDialogs
         kind={presetDialog}
@@ -4679,6 +4786,7 @@ export function App() {
             playing={playback.playing}
             frameCacheOwner={tabs.documents().current}
             onPlaybackDraw={playback.onPlaybackDraw}
+            onButtonPassage={sounds.buttonPassage}
             onStagePress={(press) => {
               endNudge();
               // O clique no palco tira o painel "Screen" do Properties (a tela deixa de ser a escolhida).
@@ -4701,21 +4809,23 @@ export function App() {
               // Onde o segmento entra é do core (penSegmentPlace): no Drawing Object do caminho, num objeto novo (o primeiro segmento com o
               // Object Drawing ligado; a Pen não o deixa selecionado) ou no desenho solto, onde o caminho começou.
               const place = penSegmentPlace(before.object, objectDrawing);
+              // O bitmap do traço é centrado no que o destino já tinha (penSegmentOver).
               if (place.kind === 'object') {
                 const content = frameContentAt(committed, layer, frame);
-                if (!content?.elements[place.index]) return undefined;
+                const target = content?.elements[place.index];
+                if (!content || !target || target.instance || target.bitmap) return undefined;
                 checkpoint('pen.segment.objectDrawing', { pen: before });
-                setView(setFrameContent(committed, layer, frame, drawIntoObject(content, place.index, segment)));
+                setView(setFrameContent(committed, layer, frame, drawIntoObject(content, place.index, penSegmentOver(segment, target.shape))));
                 return place.index;
               }
               if (place.kind === 'newObject') {
-                const drawn = drawObjectOnLayer(committed, layer, frame, segment);
+                const drawn = drawObjectOnLayer(committed, layer, frame, penSegmentOver(segment, emptyShape()));
                 if (!drawn) return undefined;
                 checkpoint('pen.segment.objectDrawing', { pen: before });
                 setView(drawn.doc);
                 return drawn.index;
               }
-              const next = drawOnLayer(committed, layer, frame, segment);
+              const next = drawOnLayer(committed, layer, frame, penSegmentOver(segment, frameContentAt(committed, layer, frame)?.shape ?? emptyShape()));
               if (next === committed) return undefined;
               checkpoint('pen.segment', { pen: before });
               setView(next);
@@ -4824,6 +4934,7 @@ export function App() {
             onFrameSound={frames.editSound}
             onFrameSoundLive={frames.liveSound}
             onFrameSoundDrag={frames.dragSound}
+            onFrameSoundEnvelope={openEnvelopeDialog}
             onSetPosition={setSelectionPosition}
             onSetSize={setSelectionSize}
             constrain={tpanel.constrain}
@@ -4882,6 +4993,7 @@ export function App() {
           fillColor={shownFill}
           strokeGradient={drawStyle.stroke?.gradient}
           fillGradient={drawStyle.fill?.gradient}
+          strokeBitmap={drawStyle.stroke?.bitmap?.mediaId}
           fillBitmap={drawStyle.fill?.bitmap?.mediaId}
           fillHatch={drawStyle.fill?.hatch ? drawStyle.fill : undefined}
           strokeAlpha={alphaOf(toolbar.strokeColor)}
@@ -4940,6 +5052,7 @@ export function App() {
       />
       <WorkspaceDialogs ws={ws} dialog={workspaceDialog} setDialog={setWorkspaceDialog} />
     </div>
+    </SoundPreviewContext.Provider>
     </SwatchesContext.Provider>
     </UnavailableContext.Provider>
     </HatchLibraryContext.Provider>

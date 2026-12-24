@@ -8,6 +8,7 @@ import { FONT_SIZE_RANGE } from './text/textProps';
 import type { CharacterPosition, TextAccessibility, TextAlignment, TextField, TextLineType, TextOrientation, TextRenderingMode, TextRun, TextType } from './text/field';
 import { base64ToBytes, bytesToBase64 } from './base64';
 import { jpegSize } from './bitmap';
+import { documentHasVideo } from './embeddedVideo';
 import { MP3_BIT_RATES } from './soundProperties';
 import { canonicalColor } from './color';
 import { isBlendMode, type BlendMode } from './blend';
@@ -74,7 +75,7 @@ import { checkLayerTree } from './layers';
 import { commitStageSelection } from './multiLayer';
 import { resolveInstances } from './symbol';
 import type { PlacedSelection } from './selection';
-import { bitmapFill, hatchFill, type BitmapFill, type CapType, type CubicRun, type Edge, type Fill, type HatchFill, type JoinType, type Shape, type Stroke, type StrokePattern } from './shape';
+import { BITMAP_FILL_SAMPLE, bitmapFill, hatchFill, type BitmapFill, type CapType, type CubicRun, type Edge, type Fill, type HatchFill, type JoinType, type Shape, type Stroke, type StrokePattern } from './shape';
 import { HATCH_PRESETS } from './hatch';
 import { screenTimelines } from './screenTree';
 import { isRoughItem, ROUGH_LISTS, type RoughKind } from './roughParams';
@@ -91,8 +92,10 @@ export const NFL_FORMAT = 'flush-document';
  * 3 desde o  (telas): só o documento de telas grava `version: 3`; um Flush de versão 2 recusa o arquivo com "newer version" em vez de abrir sem as telas.
  * 4 desde a hachura (preenchimento ou símbolo Hatch): só o documento com hachura grava `version: 4`; um Flush de versão 3 recusa em vez de abrir sem ela e regravar sem ela.
  * 5 desde o som no keyframe: só o documento com som grava `version: 5`; um Flush de versão 4 recusa em vez de abrir sem ele e regravar sem ele.
+ * 6 desde o vídeo embutido: só o documento com vídeo (item ou instância) grava `version: 6`; um Flush de versão 5 recusa em vez de abrir sem ele e regravar sem ele.
+ * 7 desde o traço com bitmap: só o documento com um grava `version: 7`; um Flush de versão 6 recusa com "newer version" em vez de dizer que o arquivo está danificado.
  */
-export const NFL_VERSION = 5;
+export const NFL_VERSION = 7;
 export const NFL_EXTENSION = '.nfl';
 
 export type NflErrorCode = 'invalid-json' | 'not-document' | 'newer-version' | 'invalid-content';
@@ -231,6 +234,19 @@ function groupToJson(g: GroupElement): object {
     return {
       type: 'bitmap',
       media: g.bitmap.mediaId,
+      ...(g.matrix ? { matrix: [g.matrix.a, g.matrix.b, g.matrix.c, g.matrix.d, g.matrix.tx, g.matrix.ty].map(num) } : {}),
+      ...(g.locked ? { locked: true } : {}),
+      ...(g.pivot ? { pivot: point(g.pivot) } : {}),
+    };
+  }
+  // O vídeo grava a mídia, a caixa (a da instância, não a do item) e o nome; o resto é do elemento.
+  if (g.video) {
+    return {
+      type: 'video',
+      media: g.video.mediaId,
+      width: num(g.video.width),
+      height: num(g.video.height),
+      ...(g.video.name !== undefined ? { name: g.video.name } : {}),
       ...(g.matrix ? { matrix: [g.matrix.a, g.matrix.b, g.matrix.c, g.matrix.d, g.matrix.tx, g.matrix.ty].map(num) } : {}),
       ...(g.locked ? { locked: true } : {}),
       ...(g.pivot ? { pivot: point(g.pivot) } : {}),
@@ -377,6 +393,7 @@ function mediaToJson(m: MediaItem): object {
   if (m.kind === 'sound') {
     return { ...place, kind: 'sound', rate: m.rate, bits: m.bits, stereo: m.stereo, samples: m.sampleCount, base64: bytesToBase64(m.samples), ...(m.mp3 ? { mp3: bytesToBase64(m.mp3) } : {}), ...(m.compression ? { compression: { ...m.compression } } : {}) };
   }
+  if (m.kind === 'video') return { ...place, kind: 'video', base64: bytesToBase64(m.stream) };
   return {
     ...place,
     kind: 'bitmap',
@@ -424,11 +441,19 @@ function screensToJson(tree: ScreenTree): object {
 }
 
 const shapeHasHatch = (s: Shape): boolean => s.edges.some((e) => e.left?.hatch !== undefined || e.right?.hatch !== undefined);
-const elementsHaveHatch = (list: readonly FrameElement[]): boolean => list.some((e) => !e.instance && !e.bitmap && !e.text && (shapeHasHatch(e.shape) || elementsHaveHatch(e.elements)));
+const elementsHaveHatch = (list: readonly FrameElement[]): boolean => list.some((e) => !e.instance && !e.bitmap && !e.video && !e.text && (shapeHasHatch(e.shape) || elementsHaveHatch(e.elements)));
 const timelineHasHatch = (t: Timeline): boolean => t.layers.some((l) => l.keyframes.some((k) => shapeHasHatch(k.shape) || elementsHaveHatch(k.elements)));
 
 /** O documento tem hachura: um preenchimento (cenas, telas, símbolos e grupos) ou um símbolo Hatch. */
 const documentHasHatch = (doc: Doc): boolean => !!doc.library?.some((i) => i.hatch === true || timelineHasHatch(i.timeline)) || [...doc.timelines, ...screenTimelines(doc)].some(timelineHasHatch);
+
+/** O documento tem traço com tinta de bitmap (cenas, telas, símbolos e grupos). */
+const documentHasStrokeBitmap = (doc: Doc): boolean => {
+  const inShape = (s: Shape): boolean => s.edges.some((e) => e.stroke?.bitmap !== undefined);
+  const inList = (list: readonly FrameElement[]): boolean => list.some((e) => !e.instance && !e.bitmap && !e.video && !e.text && (inShape(e.shape) || inList(e.elements)));
+  const has = (t: Timeline): boolean => t.layers.some((l) => l.keyframes.some((k) => inShape(k.shape) || inList(k.elements)));
+  return !!doc.library?.some((i) => has(i.timeline)) || [...doc.timelines, ...screenTimelines(doc)].some(has);
+};
 
 /** O documento tem som em algum keyframe (cenas, telas e símbolos). */
 const documentHasFrameSound = (doc: Doc): boolean => {
@@ -443,7 +468,7 @@ export function serializeDocument(doc: Doc, fonts: readonly EmbeddedFont[] = doc
   const needsV2 = embedded.length > 0 || !!doc.media?.some((m) => m.kind === 'font');
   const file = {
     format: NFL_FORMAT,
-    version: documentHasFrameSound(doc) ? 5 : documentHasHatch(doc) ? 4 : doc.screens ? 3 : needsV2 ? 2 : 1,
+    version: documentHasStrokeBitmap(doc) ? 7 : documentHasVideo(doc) ? 6 : documentHasFrameSound(doc) ? 5 : documentHasHatch(doc) ? 4 : doc.screens ? 3 : needsV2 ? 2 : 1,
     width: doc.width,
     height: doc.height,
     frameRate: doc.frameRate,
@@ -454,6 +479,8 @@ export function serializeDocument(doc: Doc, fonts: readonly EmbeddedFont[] = doc
     ...(doc.playAllScenes ? { playAllScenes: true } : {}),
     // Control > Enable Simple Buttons também é do documento; só vai ligado.
     ...(doc.simpleButtons ? { simpleButtons: true } : {}),
+    // Control > Mute Sounds: idem.
+    ...(doc.soundsMuted ? { soundsMuted: true } : {}),
     // View > Preview Mode e Pasteboard são do documento; o padrão (Anti-Alias Text, ligado) não vai.
     ...(doc.previewMode ? { previewMode: doc.previewMode } : {}),
     ...(doc.pasteboardOff ? { pasteboardOff: true } : {}),
@@ -594,6 +621,14 @@ function readHatch(v: unknown, where: string): Fill {
   return hatchFill({ source: { symbolId }, matrix });
 }
 
+function readBitmap(v: unknown, where: string): BitmapFill {
+  const b = asObj(v, where);
+  const mediaId = asText(b.mediaId, `${where}.mediaId`);
+  if (mediaId === '') bad(`${where}.mediaId`, 'must not be empty');
+  if (b.clipped !== undefined && b.clipped !== true) bad(`${where}.clipped`, 'must be true when present');
+  return { mediaId, matrix: asMatrix(b.matrix, `${where}.matrix`), ...(b.clipped === true ? { clipped: true as const } : {}) };
+}
+
 function readFill(v: unknown, where: string): Fill | null {
   if (v === null || v === undefined) return null;
   const o = asObj(v, where);
@@ -606,11 +641,7 @@ function readFill(v: unknown, where: string): Fill | null {
   if (o.bitmap !== undefined) {
     // Preenchimento de bitmap; a `color` gravada é só a amostra e não é lida.
     if (o.gradient !== undefined) bad(`${where}.bitmap`, 'cannot be combined with a gradient');
-    const b = asObj(o.bitmap, `${where}.bitmap`);
-    const mediaId = asText(b.mediaId, `${where}.bitmap.mediaId`);
-    if (mediaId === '') bad(`${where}.bitmap.mediaId`, 'must not be empty');
-    if (b.clipped !== undefined && b.clipped !== true) bad(`${where}.bitmap.clipped`, 'must be true when present');
-    return bitmapFill({ mediaId, matrix: asMatrix(b.matrix, `${where}.bitmap.matrix`), ...(b.clipped === true ? { clipped: true as const } : {}) });
+    return bitmapFill(readBitmap(o.bitmap, `${where}.bitmap`));
   }
   if (o.gradient === undefined) return { color: asPaintColor(o.color, `${where}.color`) };
   // Com gradiente a cor é a do 1º ponteiro (a amostra), seja qual for a gravada.
@@ -636,13 +667,16 @@ function readRoughPattern(p: Record<string, unknown>, where: string): StrokePatt
 function readStroke(v: unknown, where: string): Stroke | null {
   if (v === null || v === undefined) return null;
   const o = asObj(v, where);
-  if (o.bitmap !== undefined) bad(`${where}.bitmap`, 'a stroke cannot be painted with a bitmap');
+  if (o.bitmap !== undefined && o.gradient !== undefined) bad(`${where}.bitmap`, 'cannot be combined with a gradient');
   if (o.hatch !== undefined) bad(`${where}.hatch`, 'a stroke cannot be painted with a hatch');
   const thickness = o.thickness;
   const gradient = o.gradient === undefined ? null : readGradient(o.gradient, `${where}.gradient`);
+  // Traço de bitmap: a mesma chave e a mesma amostra do preenchimento.
+  const bitmap = o.bitmap === undefined ? null : readBitmap(o.bitmap, `${where}.bitmap`);
   const stroke: Stroke = {
-    color: gradient ? gradient.stops[0]!.color : asPaintColor(o.color, `${where}.color`),
+    color: bitmap ? BITMAP_FILL_SAMPLE : gradient ? gradient.stops[0]!.color : asPaintColor(o.color, `${where}.color`),
     ...(gradient ? { gradient } : {}),
+    ...(bitmap ? { bitmap } : {}),
     thickness: isNum(thickness) && thickness >= 0 ? thickness : bad(`${where}.thickness`, 'must be a number of at least 0'),
   };
   if (o.cap !== undefined) stroke.cap = CAPS.includes(o.cap as CapType) ? (o.cap as CapType) : bad(`${where}.cap`, 'must be none, round or square');
@@ -758,6 +792,8 @@ function asMatrix(v: unknown, where: string): Matrix {
 let knownSymbols: ReadonlySet<string> = new Set();
 /** Os ids dos bitmaps da Library, para os elementos de bitmap. */
 let knownBitmaps: ReadonlySet<string> = new Set();
+/** Os ids dos vídeos da Library, para os elementos de vídeo. */
+let knownVideos: ReadonlySet<string> = new Set();
 const SYMBOL_TYPES_JSON: readonly SymbolType[] = ['movieClip', 'button', 'graphic'];
 const asSymbolType = (v: unknown, where: string): SymbolType => (SYMBOL_TYPES_JSON.includes(v as SymbolType) ? (v as SymbolType) : bad(where, 'must be movieClip, button or graphic'));
 
@@ -893,6 +929,25 @@ function readGroup(v: unknown, where: string): GroupElement {
       ...(pivot ? { pivot } : {}),
     };
   }
+  if (o.type === 'video') {
+    const mediaId = asText(o.media, `${where}.media`);
+    if (!knownVideos.has(mediaId)) bad(`${where}.media`, 'must name a library video');
+    const width = isNum(o.width) ? o.width : bad(`${where}.width`, 'must be a number');
+    const height = isNum(o.height) ? o.height : bad(`${where}.height`, 'must be a number');
+    const name = field<string | undefined>(o, 'name', where, asText, () => undefined);
+    const matrix = field<Matrix | null>(o, 'matrix', where, asMatrix, () => null);
+    const locked = field(o, 'locked', where, asBool, () => false);
+    const pivot = field<Point | null>(o, 'pivot', where, asPoint, () => null);
+    return {
+      kind: 'group',
+      shape: { edges: [] },
+      elements: [],
+      video: { mediaId, width, height, ...(name ? { name } : {}) },
+      ...(matrix ? { matrix } : {}),
+      ...(locked ? { locked: true as const } : {}),
+      ...(pivot ? { pivot } : {}),
+    };
+  }
   if (o.type === 'instance') {
     const symbolId = asText(o.symbol, `${where}.symbol`);
     if (!knownSymbols.has(symbolId)) bad(`${where}.symbol`, 'must name a library symbol');
@@ -931,7 +986,7 @@ function readGroup(v: unknown, where: string): GroupElement {
       ...(pivot ? { pivot } : {}),
     };
   }
-  if (o.type !== 'group') bad(`${where}.type`, 'must be group, instance, bitmap or text');
+  if (o.type !== 'group') bad(`${where}.type`, 'must be group, instance, bitmap, video or text');
   const runs = readRunTable(o, where);
   const drawingObject = field(o, 'drawingObject', where, asBool, () => false);
   const matrix = field<Matrix | null>(o, 'matrix', where, asMatrix, () => null);
@@ -1308,6 +1363,12 @@ function bitmapIdsOf(root: Obj): Set<string> {
   return new Set(asArray(root.media, 'media').flatMap((item, i) => (asObj(item, `media[${i}]`).kind === 'bitmap' ? [asText((item as Obj).id, `media[${i}].id`)] : [])));
 }
 
+/** Os ids de vídeo antes de qualquer conteúdo, como os de bitmap. */
+function videoIdsOf(root: Obj): Set<string> {
+  if (root.media === undefined) return new Set();
+  return new Set(asArray(root.media, 'media').flatMap((item, i) => (asObj(item, `media[${i}]`).kind === 'video' ? [asText((item as Obj).id, `media[${i}].id`)] : [])));
+}
+
 /**
  * Bitmaps e sons. Ids únicos entre símbolos, pastas e mídias; `folder` que nomeia uma pasta; largura e altura inteiras de 1 em
  * diante; JPEG que começa com ff d8 e tem SOF; PCM com o tamanho exato; base64 válido.
@@ -1359,7 +1420,8 @@ function readMedia(root: Obj, folders: readonly LibraryFolder[], library: readon
       const compression = o.compression === undefined ? undefined : readSoundCompression(asObj(o.compression, `${w}.compression`), `${w}.compression`);
       return { kind: 'sound', ...place, rate, bits, stereo, sampleCount, samples, ...(mp3 ? { mp3 } : {}), ...(compression ? { compression } : {}) };
     }
-    if (o.kind !== 'bitmap') return bad(`${w}.kind`, 'must be bitmap, sound or font');
+    if (o.kind === 'video') return { kind: 'video', ...place, stream: asBytes(o.base64, `${w}.base64`) };
+    if (o.kind !== 'bitmap') return bad(`${w}.kind`, 'must be bitmap, sound, font or video');
     const width = wholeNumber(1, 65535)(o.width, `${w}.width`);
     const height = wholeNumber(1, 65535)(o.height, `${w}.height`);
     const compression = o.compression === 'photo' || o.compression === 'lossless' ? o.compression : bad(`${w}.compression`, 'must be photo or lossless');
@@ -1412,6 +1474,7 @@ function readDocument(root: Obj, name: string): Doc {
   const loop = field(root, 'loopPlayback', '', asBool, () => false);
   const playAll = field(root, 'playAllScenes', '', asBool, () => false);
   const simpleButtons = field(root, 'simpleButtons', '', asBool, () => false);
+  const soundsMuted = field(root, 'soundsMuted', '', asBool, () => false);
   const previewMode = field(root, 'previewMode', '', asPreviewMode, () => 'antiAliasText' as PreviewMode);
   const pasteboardOff = field(root, 'pasteboardOff', '', asBool, () => false);
   const rulerUnits = field(root, 'rulerUnits', '', asRulerUnit, () => 'pixels' as RulerUnit);
@@ -1430,6 +1493,7 @@ function readDocument(root: Obj, name: string): Doc {
   if ('error' in fileInfo) throw new Damaged(`The document is damaged: ${fileInfo.error}.`);
   knownSymbols = new Set();
   knownBitmaps = bitmapIdsOf(root);
+  knownVideos = videoIdsOf(root);
   const folders = readFolders(root);
   const library = readLibrary(root, folders);
   const media = readMedia(root, folders, library);
@@ -1457,6 +1521,7 @@ function readDocument(root: Obj, name: string): Doc {
     ...(loop ? { loopPlayback: true as const } : {}),
     ...(playAll ? { playAllScenes: true as const } : {}),
     ...(simpleButtons ? { simpleButtons: true as const } : {}),
+    ...(soundsMuted ? { soundsMuted: true as const } : {}),
     ...(previewMode !== 'antiAliasText' ? { previewMode } : {}),
     ...(pasteboardOff ? { pasteboardOff: true as const } : {}),
     ...(rulerUnits !== 'pixels' ? { rulerUnits } : {}),

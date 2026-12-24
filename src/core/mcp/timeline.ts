@@ -1,7 +1,19 @@
 // As ferramentas MCP da Timeline: despacho, recusas, camadas, quadros, rótulo, tweens, navegação, reprodução e Document Properties do
 // documento da frente. Cada uma roda o mesmo plano do core que o gesto da interface (planLayerCommand, planFramesCommand, planTweenCommand, planTweenEdit,
 // planFrameLabel, goToFrame) e devolve o que o App aplica (McpTimelineEdit). Nada aqui muda o documento recebido nem o editor. Puro.
-import { keyframeAt, layerFrameCount, timelineFrameCount, type Doc, type SoundSync, type Timeline } from '../document';
+import {
+  frameSoundOf,
+  keyframeAt,
+  layerFrameCount,
+  sameFrameSound,
+  SOUND_LEVEL_FULL,
+  timelineFrameCount,
+  type Doc,
+  type SoundEffect,
+  type SoundEnvelopePoint,
+  type SoundSync,
+  type Timeline,
+} from '../document';
 import { checkFrameRate, checkStageSize, type DocumentPropertiesChange } from '../documentProperties';
 import {
   applyCellPick,
@@ -13,7 +25,8 @@ import {
   type FramesStageState,
 } from '../frames';
 import { planFrameLabel } from '../frameClipboard';
-import { planSoundEdit, type SoundEdit } from '../frameSound';
+import { envelopeTarget, planSoundEdit, type SoundEdit } from '../frameSound';
+import { ENVELOPE_HZ } from '../soundEnvelope';
 import { libraryPath, mediaItemsOf } from '../library';
 import { STEP_ACTIONS, type StepAction } from '../historyPanel';
 import { planLayerCommand } from '../layerCommands';
@@ -35,12 +48,12 @@ import {
 } from '../layers';
 import type { FrameLabelType, LayerType } from '../document';
 import { goToFrame } from '../timelineBar';
-import { planTweenCommand, planTweenEdit, removeTweenEnabled, shapeTweenEnabled, type TweenEdit } from '../tweenFrames';
+import { planTweenCommand, planTweenEdit, removeTweenEnabled, shapeTweenEnabled, touchedRuns, type TweenEdit } from '../tweenFrames';
 import { libraryOf } from '../symbol';
 import { readColor } from './args';
 import { MCP_BUSY_TEXT, notFrontText, type McpBusy, type McpEditEnv } from './edit';
 import type { McpToolResult } from './protocol';
-import { MCP_TIMELINE_TOOLS, isTimelineTool } from './timelineTools';
+import { MCP_SOUND_SECONDS_MAX, MCP_TIMELINE_TOOLS, isTimelineTool } from './timelineTools';
 import { checkToolArguments } from './tools';
 import { editorFramesState, failOutcome, nestingTooDeepText, nestsTooDeepIn, okOutcome, resolveDocument, resolveLayerArg, resolveLayerRow, resolveTarget, type McpOutcome, type McpWorld } from './world';
 
@@ -281,36 +294,84 @@ function findLibrarySound(doc: Doc, text: string, docName: string): McpOutcome<s
   return failOutcome(`Sound "${text}" is not in the library of ${docName}.`);
 }
 
-/** Name, Sync, Repeat/Loop e o número do keyframe que vale no quadro, cada um por planSoundEdit (name, sync, loop, repeat), num passo só. */
+const POINT_FIELDS = ['time', 'left', 'right'] as const;
+/** Volume máximo de um ponto, em %. */
+const POINT_VOLUME_MAX = 200;
+
+/** Os pontos do argumento `envelope` (segundos contados do In, volume em %) como o arquivo os guarda; o erro diz o caminho do campo. */
+function readEnvelope(list: readonly unknown[]): McpOutcome<readonly SoundEnvelopePoint[]> {
+  const out: SoundEnvelopePoint[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const where = `envelope[${i}]`;
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return bad(`${where} must be an object with time, left and right`);
+    const unknown = Object.keys(item).find((k) => !(POINT_FIELDS as readonly string[]).includes(k));
+    if (unknown !== undefined) return bad(`unknown field ${where}.${unknown.slice(0, 40)}`);
+    const values: number[] = [];
+    for (const field of POINT_FIELDS) {
+      const v = (item as Record<string, unknown>)[field];
+      const max = field === 'time' ? MCP_SOUND_SECONDS_MAX : POINT_VOLUME_MAX;
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > max) return bad(`${where}.${field} must be a number from 0 to ${max}`);
+      values.push(v);
+    }
+    const [time, left, right] = values as [number, number, number];
+    const at = Math.round(time * ENVELOPE_HZ);
+    if (out.length > 0 && at < out.at(-1)!.at) return bad(`${where}.time must not be smaller than the time of the point before it`);
+    out.push({ at, left: Math.round((left / 100) * SOUND_LEVEL_FULL), right: Math.round((right / 100) * SOUND_LEVEL_FULL) });
+  }
+  return okOutcome(out);
+}
+
+/** Name, Effect, envelope/In/Out, Sync, Repeat/Loop e o número do keyframe que vale no quadro, cada um por planSoundEdit, num passo só. */
 function setFrameSound(state: FramesStageState, args: Args, docName: string): McpOutcome<McpTimelineEdit> {
-  const edits: SoundEdit[] = [];
+  let name: SoundEdit | null = null;
   if (args.name !== undefined) {
-    const name = args.name as string;
-    if (name === '') edits.push({ kind: 'name', mediaId: null });
+    const text = args.name as string;
+    if (text === '') name = { kind: 'name', mediaId: null };
     else {
-      const sound = findLibrarySound(state.doc, name, docName);
+      const sound = findLibrarySound(state.doc, text, docName);
       if (!sound.ok) return sound;
-      edits.push({ kind: 'name', mediaId: sound.value });
+      name = { kind: 'name', mediaId: sound.value };
     }
   }
+  const effect = args.effect as SoundEffect | undefined;
+  let points: readonly SoundEnvelopePoint[] | undefined;
+  if (args.envelope !== undefined) {
+    if (effect !== undefined && effect !== 'custom') return bad('envelope cannot be used with an effect other than custom');
+    const read = readEnvelope(args.envelope as readonly unknown[]);
+    if (!read.ok) return read;
+    points = read.value;
+  }
+  const position = (v: unknown): number | undefined => (v === undefined ? undefined : Math.round((v as number) * ENVELOPE_HZ));
+  const trim = { in: position(args.in), out: position(args.out) };
+  const shaped = points !== undefined || trim.in !== undefined || trim.out !== undefined;
+  const edits: SoundEdit[] = [];
+  if (effect !== undefined) edits.push({ kind: 'effect', effect });
+  if (shaped) edits.push({ kind: 'envelope', ...(points ? { points } : {}), ...(trim.in !== undefined ? { in: trim.in } : {}), ...(trim.out !== undefined ? { out: trim.out } : {}) });
   if (args.sync !== undefined) edits.push({ kind: 'sync', sync: args.sync as SoundSync });
   if (args.loop !== undefined) edits.push({ kind: 'loop', loop: args.loop as boolean });
   if (args.repeat !== undefined) edits.push({ kind: 'repeat', value: args.repeat as number });
-  if (edits.length === 0) return bad('give at least one of name, sync, loop and repeat');
+  if (!name && edits.length === 0) return bad('give at least one of name, effect, in, out, envelope, sync, loop and repeat');
   if (args.loop === true && args.repeat !== undefined) return bad('loop: true cannot be used with repeat');
   const range = pickRange(state, { layer: args.layer, frame: args.frame });
   if (!range.ok) return range;
   const r = range.value;
   if (hasNoFrames(r)) return failOutcome(noFramesText(r));
   let now = r.picked;
-  let changed = false;
-  for (const edit of edits) {
+  const apply = (edit: SoundEdit): void => {
     const plan = planSoundEdit(now, edit);
-    if (!plan) continue;
-    now = applyFrames(plan.released, plan.result);
-    changed = true;
+    if (plan) now = applyFrames(plan.released, plan.result);
+  };
+  if (name) apply(name);
+  if ((effect !== undefined || shaped) && !envelopeTarget(now.doc.media ?? [], now.doc.timelines[0]!, now.cells)) return bad('effect, in, out and envelope need a sound in the keyframe');
+  edits.forEach(apply);
+  const soundsOf = (s: FramesStageState) => touchedRuns(s.doc.timelines[0]!, s.cells).map((run) => frameSoundOf(run.key));
+  if (shaped) {
+    const wrong = soundsOf(now).some((s) => s.in >= s.out);
+    if (wrong) return bad('in must be before out');
   }
-  return changed ? stateEdit('frames.sound', r.picked, now) : failOutcome(NOTHING_CHANGED);
+  const before = soundsOf(r.picked);
+  return soundsOf(now).some((s, i) => !sameFrameSound(s, before[i]!)) ? stateEdit('frames.sound', r.picked, now) : failOutcome(NOTHING_CHANGED);
 }
 
 // ---- Tweens ----

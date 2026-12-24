@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUTTON_STATE_LABELS, buttonHitElement, keepSimpleButtons, rulerMarks, setSimpleButtons, simpleButtonAt, timelineCellWidth } from './button';
+import { BUTTON_POINTER_IDLE, BUTTON_STATE_LABELS, buttonHitElement, buttonPassages, buttonPressOf, type ButtonPointer, keepSimpleButtons, rulerMarks, setSimpleButtons, simpleButtonAt, timelineCellWidth } from './button';
 import { createDocument, keyframeAt, type Doc, type FrameElement } from './document';
 import { buttonStateFrame } from './looping';
 import { loopingSceneOf } from './loopingScenario';
@@ -108,4 +108,44 @@ describe('button: Enable Simple Buttons é do documento', () => {
     expect('simpleButtons' in keepSimpleButtons(off, on)).toBe(false);
     expect(keepSimpleButtons(off, off)).toBe(off);
   });
+});
+
+describe('passagens do mouse', () => {
+  const A = { layer: 0, index: 0 };
+  const B = { layer: 0, index: 1 };
+  const free = (over: typeof A | null): ButtonPointer => ({ over, held: null });
+  const held = (h: typeof A | 'outside', over: typeof A | null): ButtonPointer => ({ over, held: h });
+  const names = (before: ButtonPointer, after: ButtonPointer) => buttonPassages(before, after).map((p) => `${p.target.index === 0 ? 'A' : 'B'} ${p.passage}`);
+
+  it.each([
+    ['entrar', BUTTON_POINTER_IDLE, free(A), ['A over']],
+    ['sair', free(A), free(null), ['A up']],
+    ['de um para outro', free(A), free(B), ['A up', 'B over']],
+    ['apertar', free(A), held(A, A), ['A down']],
+    ['sair apertado', held(A, A), held(A, null), []],
+    ['voltar apertado', held(A, null), held(A, A), ['A down']],
+    ['soltar dentro', held(A, A), free(A), ['A hit']],
+    ['soltar fora', held(A, null), free(null), ['A up']],
+    ['soltar sobre outro', held(A, B), free(B), ['A up', 'B over']],
+    ['apertado de fora', held('outside', null), held('outside', A), []],
+    ['soltar de fora sobre o botão', held('outside', A), free(A), ['A over']],
+    ['soltar de fora em nada', held('outside', null), free(null), []],
+    ['sem mudança', free(A), free(A), []],
+  ] as const)('%s', (_, before, after, out) => {
+    expect(names(before, after)).toEqual(out);
+  });
+
+  it('o estado desenhado continua o mesmo', () => {
+    expect(buttonPressOf(free(A))).toEqual({ ...A, state: 'over' });
+    expect(buttonPressOf(held(A, A))).toEqual({ ...A, state: 'down' });
+    expect(buttonPressOf(held(A, B))).toBeNull();
+    expect(buttonPressOf(held('outside', A))).toBeNull();
+    expect(buttonPressOf(BUTTON_POINTER_IDLE)).toBeNull();
+  });
+});
+
+it('as passagens valem para qualquer tipo de alvo', () => {
+  const same = (a: string | null, b: string | null): boolean => a === b;
+  expect(buttonPassages<string>({ over: null, held: null }, { over: 'x', held: null }, same)).toEqual([{ target: 'x', passage: 'over' }]);
+  expect(buttonPassages<string>({ over: 'x', held: 'x' }, { over: 'x', held: null }, same)).toEqual([{ target: 'x', passage: 'hit' }]);
 });

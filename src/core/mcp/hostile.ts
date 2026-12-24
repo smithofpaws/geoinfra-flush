@@ -492,6 +492,10 @@ const GENERATORS: Readonly<Record<McpToolName, Generator>> = {
     ...(d.chance(0.5) ? { sync: d.pick(['event', 'start', 'stop', 'stream']) } : {}),
     ...(d.chance(0.3) ? { loop: d.chance(0.5) } : {}),
     ...(d.chance(0.4) ? { repeat: d.pick([0, 1, 3, 32767, 65535]) } : {}),
+    ...(d.chance(0.3) ? { effect: d.pick(['none', 'left', 'right', 'fadeRight', 'fadeLeft', 'fadeIn', 'fadeOut', 'custom']) } : {}),
+    ...(d.chance(0.2) ? { in: d.pick([0, 0.25, 1, 97391]) } : {}),
+    ...(d.chance(0.2) ? { out: d.pick([0, 0.5, 2, 97391]) } : {}),
+    ...(d.chance(0.3) ? { envelope: d.pick([[{ time: 0, left: 100, right: 100 }], [{ time: 0, left: 0, right: 200 }, { time: 1, left: 50, right: 50 }], [{ time: 2, left: 1, right: 1 }, { time: 1, left: 1, right: 1 }]]) } : {}),
   }),
   set_frame_label: (d, f) => ({ ...(d.chance(0.7) ? { layer: layerRef(d, f) } : {}), frame: frame(d), name: d.pick(['start', '', '//note', 'end']), ...(d.chance(0.3) ? { type: d.pick(['name', 'comment', 'anchor']) } : {}) }),
   create_tween: (d, f) => ({
@@ -512,7 +516,7 @@ const GENERATORS: Readonly<Record<McpToolName, Generator>> = {
   close_document: (d) => ({ ...(d.chance(0.5) ? { document: 1 } : {}), ...(d.chance(0.6) ? { discard: d.chance(0.7) } : {}) }),
   export_image: (d) => ({ path: d.pick(PATHS), ...(d.chance(0.3) ? { width: d.int(1, 600) } : {}), ...(d.chance(0.2) ? { frame: frame(d) } : {}) }),
   export_movie: (d) => ({ path: d.pick(PATHS), ...(d.chance(0.2) ? { overwrite: true } : {}) }),
-  export_html: (d) => ({ path: d.pick(PATHS), ...(d.chance(0.2) ? { overwrite: true } : {}), ...(d.chance(0.3) ? { fitToWindow: d.chance(0.5) } : {}) }),
+  export_html: (d) => ({ path: d.pick(PATHS), ...(d.chance(0.2) ? { overwrite: true } : {}), ...(d.chance(0.3) ? { fitToWindow: d.chance(0.5) } : {}), ...(d.chance(0.3) ? { includeSound: d.chance(0.5) } : {}) }),
   list_fonts: (d) => (d.chance(0.5) ? { source: d.pick(['installed', 'loaded', 'device']) } : {}),
   load_font: (d) => ({ path: d.pick(FONT_PATHS) }),
 };

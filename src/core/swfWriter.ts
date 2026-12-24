@@ -10,6 +10,9 @@ import type { AdjustColorFilter, Filter } from './filters';
 import { adjustColorMatrix } from './filterRaster';
 import { splitAt, type Point, type Segment } from './geometry';
 import type { RgbaImage } from './png';
+import { mp3SeekOf } from './mp3/plan';
+import { encodeSoundSteps, streamBlockSteps, type SwfSoundData } from './swfSound';
+import { swfSoundSettingsOf, type SwfSoundFormat, type SwfStartSound, type SwfStreamHead } from './swfSoundPlan';
 import type { PublishSettings } from './publish';
 import {
   assignDepths,
@@ -26,6 +29,7 @@ import {
   type SwfPaint,
   type SwfFrame,
   type SwfLine,
+  type SwfMorphLine,
   type SwfMorphDef,
   type SwfMovie,
   type SwfPlacement,
@@ -58,8 +62,21 @@ const bitLen = (v: number): number => {
 const sbits = (v: number): number => (v >= 0 ? bitLen(v) + 1 : bitLen(-v - 1) + 1);
 const ubits = (v: number): number => bitLen(v);
 
+/** Acima disto um corpo entra inteiro, como pedaço, em vez de byte a byte. */
+const PIECE = 4096;
+
 class BitWriter {
-  readonly bytes: number[] = [];
+  bytes: number[] = [];
+  /** Os pedaços já fechados, na ordem; `bytes` é o que vem depois do último. */
+  readonly pieces: Uint8Array[] = [];
+  private closed = 0;
+  get length(): number {
+    return this.closed + this.bytes.length;
+  }
+  private close(piece: Uint8Array): void {
+    this.pieces.push(piece);
+    this.closed += piece.length;
+  }
   private cur = 0;
   private nb = 0;
   ub(n: number, v: number): void {
@@ -123,6 +140,12 @@ class BitWriter {
   }
   raw(b: ArrayLike<number>): void {
     this.align();
+    if (b instanceof Uint8Array && b.length > PIECE) {
+      if (this.bytes.length) this.close(Uint8Array.from(this.bytes));
+      this.bytes = [];
+      this.close(b);
+      return;
+    }
     for (let i = 0; i < b.length; i++) this.bytes.push(b[i]!);
   }
   rect(x0: number, x1: number, y0: number, y1: number): void {
@@ -184,7 +207,15 @@ class BitWriter {
 
 const bytesOf = (w: BitWriter): Uint8Array => {
   w.align();
-  return Uint8Array.from(w.bytes);
+  if (!w.pieces.length) return Uint8Array.from(w.bytes);
+  const out = new Uint8Array(w.length);
+  let at = 0;
+  for (const piece of w.pieces) {
+    out.set(piece, at);
+    at += piece.length;
+  }
+  out.set(w.bytes, at);
+  return out;
 };
 
 /** Uma tag: cabeçalho curto (comprimento < 63) ou longo. */
@@ -202,6 +233,7 @@ const TAG = {
   End: 0, ShowFrame: 1, DefineShape: 2, DefineShape2: 22, DefineShape3: 32, DefineShape4: 83, Protect: 24, PlaceObject2: 26, PlaceObject3: 70, RemoveObject2: 28,
   DefineButton2: 34, DefineSprite: 39, FrameLabel: 43, DefineMorphShape: 46, DefineMorphShape2: 84, SetBackgroundColor: 9, FileAttributes: 69, Metadata: 77,
   ScriptLimits: 65, DefineSceneAndFrameLabelData: 86,
+  DefineSound: 14, StartSound: 15, DefineButtonSound: 17, SoundStreamHead: 18, SoundStreamBlock: 19, SoundStreamHead2: 45,
   DefineText: 11, DefineText2: 33, DefineEditText: 37, DefineFont2: 48, DefineFontAlignZones: 73, CSMTextSettings: 74, DefineFont3: 75, DefineFontName: 88,
   DefineBits: 6, JPEGTables: 8, DefineBitsLossless: 20, DefineBitsJPEG2: 21, DefineBitsJPEG3: 35, DefineBitsLossless2: 36,
 } as const;
@@ -246,10 +278,10 @@ function fillStyle(w: BitWriter, f: SwfFill, version: number, ids?: CharIds): vo
 const CAP = { round: 0, none: 1, square: 2 } as const;
 const JOIN = { round: 0, bevel: 1, miter: 2 } as const;
 
-function lineStyle(w: BitWriter, l: SwfLine, version: number): void {
+function lineStyle(w: BitWriter, l: SwfLine, version: number, ids?: CharIds): void {
   w.u16(Math.max(1, tw(l.width)));
   if (version === 4) {
-    const hasFill = l.paint.kind === 'gradient';
+    const hasFill = l.paint.kind !== 'solid';
     w.ub(2, CAP[l.cap]);
     w.ub(2, JOIN[l.join]);
     w.ub(1, hasFill ? 1 : 0);
@@ -260,10 +292,11 @@ function lineStyle(w: BitWriter, l: SwfLine, version: number): void {
     w.ub(1, 0);
     w.ub(2, CAP[l.cap]);
     if (l.join === 'miter') w.u16(Math.round(l.miter * 256));
-    if (l.paint.kind === 'gradient') fillStyle(w, l.paint, 4);
+    if (l.paint.kind !== 'solid') fillStyle(w, l.paint, 4, ids);
     else w.color(l.paint.color, true);
   } else {
-    const paint = l.paint.kind === 'solid' ? l.paint.color : l.paint.gradient.stops[0]!.color;
+    // Sem LINESTYLE2 (Player abaixo de 8) a linha não leva bitmap: vai em vermelho.
+    const paint = l.paint.kind === 'solid' ? l.paint.color : l.paint.kind === 'gradient' ? l.paint.gradient.stops[0]!.color : '#ff0000';
     w.color(paint, version >= 3);
   }
 }
@@ -415,7 +448,7 @@ function writeShapeBody(def: SwfShapeDef, id: number, version: number, ids: Char
     count(w, g.fills.length, version);
     g.fills.forEach((f) => fillStyle(w, f, version, ids));
     count(w, g.lines.length, version);
-    g.lines.forEach((l) => lineStyle(w, l, version));
+    g.lines.forEach((l) => lineStyle(w, l, version, ids));
   };
   styles(first);
   let fillBits = ubits(first.fills.length), lineBits = ubits(first.lines.length);
@@ -482,7 +515,7 @@ function morphFill(w: BitWriter, a: SwfPaint, b: SwfPaint): void {
   });
 }
 
-function morphLine(w: BitWriter, a: SwfLine, b: SwfLine, v2: boolean): void {
+function morphLine(w: BitWriter, a: SwfMorphLine, b: SwfMorphLine, v2: boolean): void {
   w.u16(Math.max(1, tw(a.width)));
   w.u16(Math.max(1, tw(b.width)));
   if (v2) {
@@ -921,6 +954,43 @@ function frameOps(out: BitWriter, state: Map<number, Shown>, frame: SwfFrame, de
   }
 }
 
+// ---------- Som ----------
+
+/** SOUNDINFO. */
+function soundInfo(w: BitWriter, s: SwfStartSound): void {
+  w.u8((s.stop ? 0x20 : 0) | (s.noMultiple ? 0x10 : 0) | (s.points ? 0x08 : 0) | (s.loops !== undefined ? 0x04 : 0) | (s.outPoint !== undefined ? 0x02 : 0) | (s.inPoint !== undefined ? 0x01 : 0));
+  if (s.inPoint !== undefined) w.u32(s.inPoint);
+  if (s.outPoint !== undefined) w.u32(s.outPoint);
+  if (s.loops !== undefined) w.u16(s.loops);
+  if (s.points) {
+    w.u8(s.points.length);
+    for (const p of s.points) {
+      w.u32(p.at);
+      w.u16(p.left);
+      w.u16(p.right);
+    }
+  }
+}
+
+/** O byte de formato do SWF: 0 = PCM na ordem da máquina (o 8 bits), 1 = ADPCM, 2 = MP3, 3 = PCM little-endian; depois taxa, 16 bits e estéreo. */
+function formatByte(f: SwfSoundFormat): number {
+  const bits = f.kind === 'raw' ? f.bits : 16;
+  const code = f.kind === 'adpcm' ? 1 : f.kind !== 'raw' ? 2 : bits === 8 ? 0 : 3;
+  return (code << 4) | (f.rate << 2) | (bits === 16 ? 2 : 0) | (f.channels === 2 ? 1 : 0);
+}
+
+function streamHead(out: BitWriter, head: SwfStreamHead): void {
+  const w = new BitWriter();
+  const p = head.playback;
+  w.u8((p.rate << 2) | (p.bits === 16 ? 2 : 0) | (p.channels === 2 ? 1 : 0));
+  w.u8(head.format ? formatByte(head.format) : 0);
+  w.u16(head.samples);
+  const format = head.format;
+  // Em MP3, a latência do codificador e do decodificador.
+  if (format?.kind === 'mp3') w.u16(mp3SeekOf(format, format.quality, false));
+  tag(out, format?.kind === 'adpcm' || format?.kind === 'mp3' ? TAG.SoundStreamHead : TAG.SoundStreamHead2, bytesOf(w));
+}
+
 // ---------- O arquivo ----------
 
 /**
@@ -928,7 +998,7 @@ function frameOps(out: BitWriter, state: Map<number, Shown>, frame: SwfFrame, de
  * As mesmas partes do swfParts com um yield depois de cada quadro da raiz (definições, rótulo, operações e ShowFrame daquele quadro; os sprites são escritos dentro
  * do passo do quadro que os usa). O valor é quantos quadros da raiz já foram escritos. Puro.
  */
-export function* swfPartsSteps(movie: SwfMovie, s: PublishSettings, bitmaps?: ReadonlyMap<string, SwfBitmapData>): Generator<number, SwfParts, void> {
+export function* swfPartsSteps(movie: SwfMovie, s: PublishSettings, bitmaps?: ReadonlyMap<string, SwfBitmapData>, sounds?: ReadonlyMap<string, SwfSoundData>): Generator<number, SwfParts, void> {
   const version = s.player;
   const body = new BitWriter();
   body.rect(0, tw(movie.width), 0, tw(movie.height));
@@ -979,7 +1049,10 @@ export function* swfPartsSteps(movie: SwfMovie, s: PublishSettings, bitmaps?: Re
 
   const depsOf = (def: SwfDefinition): string[] => {
     // Os bitmaps dos preenchimentos são definidos antes da forma.
-    if (def.kind === 'shape') return def.groups.flatMap((g) => g.fills.flatMap((f) => (f.kind === 'bitmap' && f.character !== null ? [f.character] : [])));
+    if (def.kind === 'shape') {
+      const paints = def.groups.flatMap((g) => [...g.fills, ...g.lines.map((l) => l.paint)]);
+      return paints.flatMap((f) => (f.kind === 'bitmap' && f.character !== null ? [f.character] : []));
+    }
     if (def.kind === 'sprite') return def.frames.flatMap((f) => f.placements.map((p) => p.character));
     if (def.kind === 'button') return def.records.map((r) => r.character);
     // A fonte é definida antes do primeiro texto que a cita.
@@ -1013,10 +1086,34 @@ export function* swfPartsSteps(movie: SwfMovie, s: PublishSettings, bitmaps?: Re
     tag(out, TAG[d.tag], bytesOf(w), true);
   };
 
-  const emitDefinition = (out: BitWriter, key: string): void => {
+  const soundIds = new Map<string, number>();
+  /** O DefineSound, sempre na raiz, antes do primeiro uso. */
+  const emitSound = (out: BitWriter, mediaId: string): void => {
+    if (soundIds.has(mediaId)) return;
+    const def = movie.sound!.defines.get(mediaId)!;
+    const data = sounds?.get(mediaId);
+    if (!data) throw new Error(`swfParts: faltam os dados do som ${mediaId}`);
+    const id = nextId++;
+    soundIds.set(mediaId, id);
+    const w = new BitWriter();
+    w.u16(id);
+    w.u8(formatByte(def.format));
+    w.u32(data.sampleCount);
+    for (const piece of data.body) w.raw(piece);
+    tag(out, TAG.DefineSound, bytesOf(w), true);
+  };
+  /** Os quadros da raiz já escritos: o que os passos de dentro de um sprite repetem, para o Cancel responder num Stream longo. */
+  let rootDone = 0;
+
+  const emitDefinition = function* (out: BitWriter, key: string): Generator<number, void, void> {
     if (charIds.has(key)) return;
     const def = movie.definitions.get(key)!;
-    for (const d of depsOf(def)) emitDefinition(out, d);
+    for (const d of depsOf(def)) yield* emitDefinition(out, d);
+    // Os sons do sprite e do Button são definidos antes deles.
+    const timeline = def.kind === 'sprite' ? movie.sound?.timelines.get(key) : undefined;
+    if (timeline) for (const list of timeline.starts.values()) for (const start of list) emitSound(out, start.mediaId);
+    const buttonSounds = def.kind === 'button' ? movie.sound?.buttons.get(key) : undefined;
+    for (const start of buttonSounds ?? []) if (start) emitSound(out, start.mediaId);
     const id = nextId++;
     charIds.set(key, id);
     if (def.kind === 'bitmap') {
@@ -1031,9 +1128,8 @@ export function* swfPartsSteps(movie: SwfMovie, s: PublishSettings, bitmaps?: Re
       const sp = new BitWriter();
       sp.u16(id);
       sp.u16(def.frames.length);
-      // O sprite é escrito inteiro dentro do passo do quadro da raiz que o usa: os passos dele são drenados.
-      const inner = writeTimeline(sp, def.frames, false);
-      while (!inner.next().done);
+      // O sprite é escrito inteiro dentro do passo do quadro da raiz que o usa.
+      yield* writeTimeline(sp, def.frames, key);
       tag(out, TAG.DefineSprite, bytesOf(sp), true);
     } else if (def.kind === 'font') writeFont(out, def, id, version);
     else if (def.kind === 'text') {
@@ -1044,7 +1140,18 @@ export function* swfPartsSteps(movie: SwfMovie, s: PublishSettings, bitmaps?: Re
       };
       writeText(out, def, id, fontOf, version);
     } else if (def.kind === 'editText') writeEditText(out, def, id, charIds.get(def.font)!, version);
-    else tag(out, TAG.DefineButton2, writeButtonBody(def, id), true);
+    else {
+      tag(out, TAG.DefineButton2, writeButtonBody(def, id), true);
+      if (buttonSounds) {
+        const w = new BitWriter();
+        w.u16(id);
+        for (const start of buttonSounds) {
+          w.u16(start ? soundIds.get(start.mediaId)! : 0);
+          if (start) soundInfo(w, start);
+        }
+        tag(out, TAG.DefineButtonSound, bytesOf(w));
+      }
+    }
   };
 
   const writeButtonBody = (def: SwfButtonDef, id: number): Uint8Array => {
@@ -1069,14 +1176,21 @@ export function* swfPartsSteps(movie: SwfMovie, s: PublishSettings, bitmaps?: Re
     return bytesOf(w);
   };
 
-  const writeTimeline = function* (out: BitWriter, frames: readonly SwfFrame[], isRoot: boolean): Generator<number, void, void> {
+  /** `key`: '' na raiz (com as cenas e os rótulos), a chave da definição no sprite. */
+  const writeTimeline = function* (out: BitWriter, frames: readonly SwfFrame[], key: string): Generator<number, void, void> {
+    const isRoot = key === '';
+    const sound = movie.sound?.timelines.get(key);
+    const block = sound?.stream ? streamBlockSteps(sound.stream, movie.frameRate) : null;
+    let encoded = 0;
+    // No sprite o cabeçalho é a primeira tag; na raiz vem depois das tags de controle.
+    if (sound?.head) streamHead(out, sound.head);
     const depths = assignDepths(frames);
     const clips = clipDepths(frames, depths);
     const state = new Map<number, Shown>();
     // Só a raiz tem cenas: o quadro de começo de cada uma depois da primeira.
     const sceneStarts = new Set(isRoot ? movie.scenes.slice(1).map((sc) => sc.start) : []);
     for (const [index, frame] of frames.entries()) {
-      for (const p of frame.placements) emitDefinition(out, p.character);
+      for (const p of frame.placements) yield* emitDefinition(out, p.character);
       if (isRoot && frame.label) {
         const l = new BitWriter();
         l.string(frame.label.name);
@@ -1084,13 +1198,35 @@ export function* swfPartsSteps(movie: SwfMovie, s: PublishSettings, bitmaps?: Re
         tag(out, TAG.FrameLabel, bytesOf(l));
       }
       frameOps(out, state, frame, depths, clips, tl, kindOf, sceneStarts.has(index) ? index : undefined);
+      for (const start of sound?.starts.get(index) ?? []) {
+        emitSound(isRoot ? out : body, start.mediaId);
+        const w = new BitWriter();
+        w.u16(soundIds.get(start.mediaId)!);
+        soundInfo(w, start);
+        tag(out, TAG.StartSound, bytesOf(w));
+      }
+      let data: Uint8Array | null = null;
+      // Um quadro longo em MP3 para no meio do bloco.
+      for (const steps = block?.(index); steps; ) {
+        const step = steps.next();
+        if (step.done) {
+          data = step.value;
+          break;
+        }
+        yield rootDone;
+      }
+      if (data) tag(out, TAG.SoundStreamBlock, data);
       tag(out, TAG.ShowFrame, new Uint8Array(0));
-      yield index + 1;
+      if (isRoot) yield (rootDone = index + 1);
+      else if (data && sound!.stream!.format.kind !== 'mp3' && (encoded += sound!.head!.samples) >= 1 << 20) {
+        encoded = 0;
+        yield rootDone;
+      }
     }
     tag(out, TAG.End, new Uint8Array(0));
   };
 
-  yield* writeTimeline(body, movie.frames, true);
+  yield* writeTimeline(body, movie.frames, '');
   const bodyBytes = bytesOf(body);
   const header = new Uint8Array(8);
   header.set([s.compress ? 0x43 : 0x46, 0x57, 0x53, version]);
@@ -1099,8 +1235,8 @@ export function* swfPartsSteps(movie: SwfMovie, s: PublishSettings, bitmaps?: Re
 }
 
 /** As partes do arquivo: o dreno do swfPartsSteps (a mesma assinatura e as mesmas partes). */
-export function swfParts(movie: SwfMovie, s: PublishSettings, bitmaps?: ReadonlyMap<string, SwfBitmapData>): SwfParts {
-  const steps = swfPartsSteps(movie, s, bitmaps);
+export function swfParts(movie: SwfMovie, s: PublishSettings, bitmaps?: ReadonlyMap<string, SwfBitmapData>, sounds?: ReadonlyMap<string, SwfSoundData>): SwfParts {
+  const steps = swfPartsSteps(movie, s, bitmaps, sounds);
   for (;;) {
     const step = steps.next();
     if (step.done) return step.value;
@@ -1133,10 +1269,25 @@ export function swfBitmapDataOf(
   return out;
 }
 
+/** Os dados de cada DefineSound do filme, de uma vez (o par do swfBitmapDataOf). */
+export function swfSoundDataOf(movie: SwfMovie): ReadonlyMap<string, SwfSoundData> {
+  const out = new Map<string, SwfSoundData>();
+  for (const [id, def] of movie.sound?.defines ?? []) {
+    const steps = encodeSoundSteps(def);
+    for (;;) {
+      const step = steps.next();
+      if (!step.done) continue;
+      out.set(id, step.value);
+      break;
+    }
+  }
+  return out;
+}
+
 /** buildSwfMovie + swfParts + deflate (formato zlib) + assembleSwf: testes e o modo swf-check do main. O renderer usa swfBytes. `pixels` só é preciso com bitmaps no filme. */
 export function encodeSwf(doc: Doc, s: PublishSettings, deflate: (raw: Uint8Array) => Uint8Array, pixels?: (item: BitmapItem) => RgbaImage, fonts?: FontEnvironment): Uint8Array {
-  const movie = buildSwfMovie(doc, { includeHiddenLayers: s.includeHiddenLayers, player: s.player, script: s.script, ...(fonts ? { fonts } : {}) });
+  const movie = buildSwfMovie(doc, { includeHiddenLayers: s.includeHiddenLayers, player: s.player, script: s.script, sound: swfSoundSettingsOf(s), ...(fonts ? { fonts } : {}) });
   const bitmaps = swfMovieBitmaps(movie).length ? swfBitmapDataOf(doc, movie, s, pixels ?? (() => { throw new Error('encodeSwf: faltam os pixels dos bitmaps'); }), deflate) : undefined;
-  const parts = swfParts(movie, s, bitmaps);
+  const parts = swfParts(movie, s, bitmaps, swfSoundDataOf(movie));
   return assembleSwf(parts, parts.compress ? deflate(parts.body) : null);
 }

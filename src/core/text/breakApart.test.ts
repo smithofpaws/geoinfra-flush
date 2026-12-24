@@ -4,8 +4,8 @@ import { breakApartSelection } from '../group';
 import { groupsOnly } from '../group';
 import { commitSelection } from '../selection';
 import { emptyShape } from '../shape';
-import { isBlankGlyph, letterCount, textLetters, textOutline, breakApartTexts } from './breakApart';
-import { fakeEnvironment, sampleField, sampleRun, textElement } from './fixtures';
+import { isBlankGlyph, letterCount, textLetters, textOutline, breakApartTexts, letterColorAt } from './breakApart';
+import { fakeEnvironment, fakeFont, sampleField, sampleRun, textElement } from './fixtures';
 import { textOf } from './field';
 
 const env = fakeEnvironment();
@@ -74,5 +74,27 @@ describe('breakApart: textOutline e breakApartTexts', () => {
     const sel = groupsOnly(content.shape, [0]);
     expect(breakApartSelection(content, sel)).toBeNull();
     expect(breakApartSelection(content, sel, env)!.content.elements).toHaveLength(2);
+  });
+});
+
+describe('letterColorAt', () => {
+  it('a cor da letra só dentro do contorno', () => {
+    // A haste de um T: a letra ocupa 60 px de avanço e o contorno só o terço do meio.
+    const stem = fakeEnvironment(fakeFont({ boxes: { 84: [200, 0, 400, 700] } }));
+    const e = field('TT', { runs: [run('T', { fillColor: '#ff000080' }), run('T', { fillColor: '#00ff00' })] });
+    const { edges } = textOutline(e, stem);
+    const ys = edges.flatMap((s) => [s.seg.a[1], s.seg.b[1]]);
+    const y = (Math.min(...ys) + Math.max(...ys)) / 2;
+    expect(letterColorAt(e, [132, y], stem)).toBe('#ff000080');
+    expect(letterColorAt(e, [192, y], stem)).toBe('#00ff00');
+    // Ao lado da haste, ainda dentro da caixa do campo, e acima dela.
+    expect(letterColorAt(e, [145, y], stem)).toBeNull();
+    expect(letterColorAt(e, [132, Math.min(...ys) - 1], stem)).toBeNull();
+    // Campo longo: a última letra é achada.
+    const long = field('T'.repeat(500));
+    expect(letterColorAt(long, [132 + 499 * 60, y], stem)).toBe('#000000');
+    // Sem o arquivo da fonte e sem texto, nada.
+    expect(letterColorAt(e, [132, y], { ...stem, files: new Map() })).toBeNull();
+    expect(letterColorAt({ kind: 'group', shape: emptyShape(), elements: [] }, [132, y], stem)).toBeNull();
   });
 });

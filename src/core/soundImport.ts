@@ -57,12 +57,25 @@ function afterId3(b: Uint8Array): number {
   return 0;
 }
 
+export interface Mp3Info {
+  readonly rateHz: number;
+  readonly channels: 1 | 2;
+  readonly frames: number;
+  readonly sampleCount: number;
+  /** O byte em que o primeiro quadro começa, depois do ID3v2. */
+  readonly start: number;
+  /** A média dos quadros (num VBR cada um tem o seu). */
+  readonly kbps: number;
+}
+
 /**
  * Pula o ID3v2 e percorre os quadros MPEG 1, 2 e 2.5 camada III: taxa e canais do primeiro, quadros e amostras = quadros × (1152 ou 576).
  * Para no primeiro byte que não começa um quadro (tag ID3v1 e lixo do fim não contam). null se nenhum quadro.
  */
-export function mp3Info(bytes: Uint8Array): { readonly rateHz: number; readonly channels: 1 | 2; readonly frames: number; readonly sampleCount: number } | null {
-  let at = afterId3(bytes);
+export function mp3Info(bytes: Uint8Array): Mp3Info | null {
+  const start = afterId3(bytes);
+  let at = start;
+  let total = 0;
   let rateHz = 0;
   let channels: 1 | 2 = 1;
   let perFrame = 0;
@@ -76,7 +89,9 @@ export function mp3Info(bytes: Uint8Array): { readonly rateHz: number; readonly 
     const rateIndex = (h >>> 10) & 3;
     if (version === 1 || layer !== 1 || kbps === 0 || kbps === 15 || rateIndex === 3) break;
     const rate = MP3_RATES[version === 3 ? '1' : version === 2 ? '2' : '2.5'][rateIndex]!;
-    const rateBytes = (version === 3 ? 144 : 72) * 1000 * (version === 3 ? MP3_KBPS_V1 : MP3_KBPS_V2)[kbps]!;
+    const speed = (version === 3 ? MP3_KBPS_V1 : MP3_KBPS_V2)[kbps]!;
+    total += speed;
+    const rateBytes = (version === 3 ? 144 : 72) * 1000 * speed;
     const length = Math.floor(rateBytes / rate) + ((h >>> 9) & 1);
     if (frames === 0) {
       rateHz = rate;
@@ -86,7 +101,7 @@ export function mp3Info(bytes: Uint8Array): { readonly rateHz: number; readonly 
     frames++;
     at += length;
   }
-  return frames === 0 ? null : { rateHz, channels, frames, sampleCount: frames * perFrame };
+  return frames === 0 ? null : { rateHz, channels, frames, sampleCount: frames * perFrame, start, kbps: total / frames };
 }
 
 export function soundFromWav(bytes: Uint8Array): SoundData | null {
@@ -95,8 +110,35 @@ export function soundFromWav(bytes: Uint8Array): SoundData | null {
   return { rate: soundRateCode(w.rateHz), bits: w.bits, stereo: w.channels === 2, sampleCount: w.samples.length / ((w.bits / 8) * w.channels), samples: w.samples };
 }
 
+/**
+ * O WAV do PCM de um som da Library, par do parseWav. A taxa do cabeçalho é inteira (5512,5 vira 5512): quem precisa da exata usa o código `rate`.
+ */
+export function wavFile(item: Pick<SoundItem, 'rate' | 'bits' | 'stereo' | 'samples'>): Uint8Array {
+  const channels = item.stereo ? 2 : 1;
+  const frameBytes = (item.bits / 8) * channels;
+  const rateHz = Math.floor(SOUND_RATE_HZ[item.rate]);
+  const size = item.samples.length;
+  const out = new Uint8Array(44 + size + (size & 1));
+  const v = new DataView(out.buffer);
+  const write = (at: number, text: string): void => out.set([...text].map((c) => c.charCodeAt(0)), at);
+  write(0, 'RIFF');
+  v.setUint32(4, out.length - 8, true);
+  write(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, channels, true);
+  v.setUint32(24, rateHz, true);
+  v.setUint32(28, rateHz * frameBytes, true);
+  v.setUint16(32, frameBytes, true);
+  v.setUint16(34, item.bits, true);
+  write(36, 'data');
+  v.setUint32(40, size, true);
+  out.set(item.samples, 44);
+  return out;
+}
+
 /** O PCM decodificado (um Float32Array por canal) em 16 bits little-endian intercalado, cortado ou completado com zero até `sampleCount`. */
-function pcmSamples(pcm: readonly Float32Array[], channels: 1 | 2, sampleCount: number): Uint8Array {
+export function pcmSamples(pcm: readonly Float32Array[], channels: 1 | 2, sampleCount: number): Uint8Array {
   const samples = new Uint8Array(sampleCount * channels * 2);
   const view = new DataView(samples.buffer);
   for (let ch = 0; ch < channels; ch++) {

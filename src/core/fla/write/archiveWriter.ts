@@ -1,5 +1,6 @@
 // O espelho do ArchiveReader: primitivos little-endian, CString, cor, matriz e as marcas de objeto do CArchive do MFC.
 // O formato vem; nada aqui conhece o modelo do documento.
+import { LONG_INDEX_MARK } from '../archive';
 import type { FlaMatrix } from '../elements';
 
 /** O que o gravador não consegue escrever: stream grande demais, nome repetido, coordenada fora de int32, elemento que este não grava. */
@@ -124,13 +125,18 @@ export class ArchiveWriter {
   }
 
   /**
-   * Marca de objeto novo: classe nova = `ffff`, schema, tamanho e nome (a classe e o objeto ocupam dois índices); classe já vista = `8000 | índice`.
+   * Marca de objeto novo: classe nova = `ffff`, schema, tamanho e nome (a classe e o objeto ocupam dois índices); classe já vista = `8000 | índice`,
+   * ou `7fff` + u32 (`0x80000000 + índice`) a partir do índice 0x7FFF.
    * Devolve o índice do objeto (o que uma referência posterior usa).
    */
   newObject(className: string, schema: 0 | 1 = 1): number {
     const seen = this.classes.get(className);
     if (seen !== undefined) {
-      this.u16(0x8000 | seen);
+      if (seen < LONG_INDEX_MARK) this.u16(0x8000 | seen);
+      else {
+        this.u16(LONG_INDEX_MARK);
+        this.u32(0x80000000 + seen); // o `|` do JS daria negativo
+      }
       return this.counter++;
     }
     this.u16(0xffff);
@@ -140,10 +146,15 @@ export class ArchiveWriter {
     this.classes.set(className, this.counter++);
     return this.counter++;
   }
-  /** Referência a um objeto já escrito. */
+  /** Referência a um objeto já escrito: u16 até 0x7FFE, `7fff` + u32 daí em diante. */
   ref(index: number): void {
-    if (!Number.isInteger(index) || index < 1 || index >= 0x7fff) throw new FlaWriteError(`Índice de referência ${index} inválido.`);
-    this.u16(index);
+    if (!Number.isInteger(index) || index < 1 || index > 0x7fffffff) throw new FlaWriteError(`Índice de referência ${index} inválido.`);
+    if (index >= this.counter) throw new FlaWriteError(`Referência ${index} a objeto ainda não escrito.`);
+    if (index < LONG_INDEX_MARK) this.u16(index);
+    else {
+      this.u16(LONG_INDEX_MARK);
+      this.u32(index);
+    }
   }
   nullObject(): void {
     this.u16(0);

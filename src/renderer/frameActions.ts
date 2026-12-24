@@ -7,6 +7,7 @@
 import { useRef, useState } from 'react';
 import { contextPressCell, planClipboardCommand, planFrameLabel, selectAllFrames, type ClipboardCommand, type FramesClipboard, type FrameMenuItem, type LabelEdit } from '../core/frameClipboard';
 import { endScrub, rulerPress, scrubTo } from '../core/playback';
+import type { SoundActions } from './soundActions';
 import { planResizeSpan } from '../core/resizeSpan';
 import { planSoundEdit, soundField, type SoundEdit } from '../core/frameSound';
 import { keyframeForDrag, planTweenCommand, planTweenEdit, tweenField, type TweenCommand, type TweenEdit } from '../core/tweenFrames';
@@ -42,8 +43,9 @@ export type FrameAction =
   | { kind: 'resizePress'; at: Cell } // Ctrl apertado numa alça de trecho (resizeHandleAt): seleciona só a célula e guarda o estado de antes
   | { kind: 'resize'; from: Cell; to: Cell } // soltou noutra célula: Resize Span
   | { kind: 'resizeCancel' } // soltou na mesma célula ou o ponteiro foi cancelado: fica o que o aperto selecionou
-  | { kind: 'ruler'; frame: number } // aperto na régua (quadro do mouse, sem limite): rulerPress decide se agarrou a marca
-  | { kind: 'rulerDrag'; frame: number } // o mouse passou para outro quadro da régua com o botão apertado
+  | { kind: 'ruler'; frame: number; shift: boolean } // aperto na régua (quadro do mouse, sem limite): rulerPress decide se agarrou a marca
+  | { kind: 'rulerDrag'; frame: number; shift: boolean } // o mouse passou para outro quadro da régua com o botão apertado
+  | { kind: 'rulerShift'; shift: boolean } // o Shift mudou no meio do arraste da régua
   | { kind: 'rulerRelease' }
   | { kind: 'context'; at: Cell } // botão direito numa célula (contextPressCell), antes do menu
   | { kind: 'menu'; item: FrameMenuItem }; // item do menu da célula
@@ -67,6 +69,8 @@ interface Args {
   spanBased?: () => boolean;
   /** O documento da frente (o id de sessão): o clipboard de quadros guarda o documento de onde saiu e só cola nele. */
   documentId: number;
+  /** O som do arraste da régua: o quadro em que o cursor entrou e o quadro segurado (o Shift o repete). */
+  sounds?: Pick<SoundActions, 'scrubEnter' | 'scrubHold'>;
 }
 
 export interface FrameActions {
@@ -195,11 +199,21 @@ export function useFrameActions(args: Args): FrameActions {
         // Fora da marca a régua move o cursor (até o último quadro) e tira a seleção de quadros e a do palco; na marca só a agarra.
         const press = rulerPress(s, action.frame);
         held.current = press.held;
-        return put(press.state);
+        put(press.state);
+        // O aperto em cima da marca não toca nada; com Shift o pedaço do quadro começa a repetir.
+        if (action.frame === s.frame) latest.current.sounds?.scrubHold({ frame: s.frame, shift: action.shift });
+        return;
       }
-      case 'rulerDrag':
-        return put(scrubTo(s, held.current, action.frame));
+      case 'rulerDrag': {
+        const next = scrubTo(s, held.current, action.frame);
+        put(next);
+        if (next.frame !== s.frame) latest.current.sounds?.scrubEnter(next.frame);
+        return latest.current.sounds?.scrubHold({ frame: next.frame, shift: action.shift });
+      }
+      case 'rulerShift':
+        return latest.current.sounds?.scrubHold({ frame: s.frame, shift: action.shift });
       case 'rulerRelease': {
+        latest.current.sounds?.scrubHold(null);
         const next = endScrub(s, held.current);
         held.current = null;
         return put(next);

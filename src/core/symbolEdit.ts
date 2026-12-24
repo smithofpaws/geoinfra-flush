@@ -41,6 +41,7 @@ import { quantize, type Box, type Point } from './geometry';
 import { groupsOnly, hasShapeParts, placeFrameSelection, transformElement, type FrameSelection } from './group';
 import { dropTargetBlocked, isFolder, singleLayer } from './layers';
 import { placeSoundOnKeyframe } from './frameSound';
+import { keepSoundsMuted } from './soundMute';
 import { compareLibraryNames, centerPivot, findSymbol, libraryOf, resolveInstances, selectionAfterSymbolDelete, symbolBox, symbolContent, symbolKindOf, type SymbolKind } from './symbol';
 import { commitStageSelection, selectAllOnLayers, stageHoldsEdits } from './multiLayer';
 import { documentForSave } from './nfl';
@@ -236,7 +237,7 @@ export function unSymbolView(root: Doc, levels: readonly SymbolLevel[], view: Do
   const library = view.library;
   const item = library?.find((i) => i.id === inner.symbolId);
   // Import to Library / Import to Stage com o símbolo aberto escrevem o bitmap ou som em `media` da vista; ele volta ao root.
-  const sameMeta = view.screens === root.screens && view.library === root.library && view.libraryFolders === root.libraryFolders && view.media === root.media && view.loopPlayback === root.loopPlayback && view.playAllScenes === root.playAllScenes && view.simpleButtons === root.simpleButtons && view.publish === root.publish
+  const sameMeta = view.screens === root.screens && view.library === root.library && view.libraryFolders === root.libraryFolders && view.media === root.media && view.loopPlayback === root.loopPlayback && view.playAllScenes === root.playAllScenes && view.simpleButtons === root.simpleButtons && view.soundsMuted === root.soundsMuted && view.publish === root.publish
     // Page Setup e File Info também valem com o símbolo aberto.
     && view.pageSetup === root.pageSetup && view.fileInfo === root.fileInfo
     // View > Preview Mode e Pasteboard são do documento e valem com o símbolo aberto.
@@ -277,7 +278,7 @@ export function unSymbolView(root: Doc, levels: readonly SymbolLevel[], view: Do
   next.backgroundColor = view.backgroundColor;
   if (view.rulerUnits !== undefined) next.rulerUnits = view.rulerUnits;
   else delete next.rulerUnits;
-  return resolveInstances(next);
+  return resolveInstances(keepSoundsMuted(view, next));
 }
 
 /** Escreve `next` (o estado já na vista) no root e devolve a sessão com a vista nova. É o `setDoc` do App. */

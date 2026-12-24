@@ -311,3 +311,49 @@ describe('o Eyedropper com bitmap', () => {
     expect(symbol.fillHatch).toBeUndefined();
   });
 });
+
+describe('o bitmap no traço', () => {
+  const tile = (mediaId: string): Stroke => ({ color: '#00000000', thickness: 8, bitmap: { mediaId, matrix: M(1, 0, 0, 1, 5, 6) } });
+  const stroke: PaintChange = { kind: 'strokeBitmap', bitmap: AZULEJO };
+
+  it('o traço em bitmap: o que tem bitmap mantém a matriz, os outros centram na forma inteira', () => {
+    const solid = repaintShape(scene(), stroke);
+    expect(strokesOf(solid)[0]!.bitmap!.mediaId).toBe('media-1');
+    const tiled = repaintShape(scene(tile('media-2')), stroke);
+    expect(strokesOf(tiled)[0]!.bitmap).toEqual({ mediaId: 'media-1', matrix: M(1, 0, 0, 1, 5, 6) });
+    const same = scene(tile('media-1'));
+    expect(repaintShape(same, stroke)).toBe(same);
+  });
+
+  it('sem seleção só a barra muda', () => {
+    const bar = toolbarAfter(DEFAULT_TOOLBAR, stroke);
+    expect(bar.strokeBitmap).toEqual(AZULEJO);
+    expect(bar.lastBitmap).toBe('media-1');
+    expect(bar.noStroke).toBe(false);
+    expect(toolbarStyle(bar, 'line').stroke!.bitmap!.mediaId).toBe('media-1');
+    expect(toolbarAfter(bar, { kind: 'strokeColor', color: '#ff0000' }).strokeBitmap).toBeUndefined();
+  });
+
+  it('um grupo comum fica como está', () => {
+    const shape = scene();
+    const group: GroupElement = { kind: 'group', shape, elements: [] };
+    const edit = repaintFrameSelection({ shape: { edges: [] }, elements: [group] }, { lifted: selectAll({ edges: [] }), groups: [0] }, stroke);
+    expect(edit).toBeNull();
+  });
+
+  it('a barra do traço volta ao preto quando o item sai ou o documento muda', () => {
+    const bar = toolbarAfter(DEFAULT_TOOLBAR, stroke);
+    for (const after of [toolbarAfterBitmapDelete(bar, []), toolbarAfterDocumentSwitch(bar)]) {
+      expect(after.strokeBitmap).toBeUndefined();
+      expect(after.strokeColor).toBe('#000000');
+    }
+  });
+
+  it('trocar as cores leva o bitmap para a outra caixa', () => {
+    const bar = toolbarAfter(DEFAULT_TOOLBAR, stroke);
+    const swapped = toolbarAfterSwap(bar);
+    expect(swapped.fillBitmap).toEqual(AZULEJO);
+    expect(swapped.strokeBitmap).toBeUndefined();
+    expect(toolbarAfterSwap(swapped).strokeBitmap).toEqual(AZULEJO);
+  });
+});

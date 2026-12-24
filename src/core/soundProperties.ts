@@ -2,6 +2,7 @@
 // Regra do original. Código puro e imutável; `null`/mesmo doc = nada mudou.
 import type { Doc, SoundCompression, SoundItem } from './document';
 import { checkLibraryName } from './library';
+import { FACTORY_PUBLISH_SOUND, publishSoundText, type PublishSound } from './publishSound';
 import { SOUND_RATE_HZ, soundChannels } from './sound';
 import type { SoundData } from './soundImport';
 
@@ -28,9 +29,12 @@ export interface SoundDialogControls {
   readonly useImportedMp3: boolean;
 }
 
-const importedOf = (item: SoundItem, c: SoundCompression): boolean => c.useImportedMp3 && !!item.mp3;
-
 export function soundDialogControls(item: SoundItem, c: SoundCompression): SoundDialogControls {
+  return soundControlsFor(!!item.mp3, c);
+}
+
+/** O estado dos controles da compressão; `fromMp3`: há Use imported MP3 quality. */
+export function soundControlsFor(fromMp3: boolean, c: SoundCompression): SoundDialogControls {
   const none: SoundDialogControls = { convert: 'hidden', sampleRate: false, adpcmBits: false, bitRate: false, mp3Quality: false, useImportedMp3: false };
   switch (c.kind) {
     case 'default':
@@ -42,8 +46,8 @@ export function soundDialogControls(item: SoundItem, c: SoundCompression): Sound
     case 'speech':
       return { ...none, convert: 'forced', sampleRate: true };
     case 'mp3':
-      if (importedOf(item, c)) return { ...none, useImportedMp3: true };
-      return { ...none, convert: c.kbps <= 16 ? 'forced' : 'enabled', bitRate: true, mp3Quality: true, useImportedMp3: !!item.mp3 };
+      if (c.useImportedMp3 && fromMp3) return { ...none, useImportedMp3: true };
+      return { ...none, convert: c.kbps <= 16 ? 'forced' : 'enabled', bitRate: true, mp3Quality: true, useImportedMp3: fromMp3 };
   }
 }
 
@@ -58,9 +62,9 @@ function outChannels(item: SoundItem, c: SoundCompression): 1 | 2 {
 
 const kb = (bytes: number): string => (bytes / 1000).toFixed(1);
 
-/** "Publish Settings apply: MP3, 16 kbps, Mono" ou "<kbps> kbps <Mono|Stereo>: <n> kB, <p>% of source". */
-export function soundCompressionText(item: SoundItem, c: SoundCompression): string {
-  if (c.kind === 'default') return 'Publish Settings apply: MP3, 16 kbps, Mono';
+/** "Publish Settings apply: <o Audio event do documento>" ou "<kbps> kbps <Mono|Stereo>: <n> kB, <p>% of source". */
+export function soundCompressionText(item: SoundItem, c: SoundCompression, audioEvent: PublishSound = FACTORY_PUBLISH_SOUND): string {
+  if (c.kind === 'default') return `Publish Settings apply: ${publishSoundText('event', audioEvent)}`;
   const channels = outChannels(item, c);
   const seconds = item.sampleCount / SOUND_RATE_HZ[item.rate];
   const original = item.mp3 ? item.mp3.length : item.sampleCount * soundChannels(item) * (item.bits / 8);
@@ -95,6 +99,14 @@ export const soundPropertiesForm = (item: SoundItem): SoundPropertiesForm => ({ 
 const sameCompression = (a: SoundCompression, b: SoundCompression): boolean =>
   a.kind === b.kind && a.mono === b.mono && a.rate === b.rate && a.adpcmBits === b.adpcmBits && a.kbps === b.kbps && a.mp3Quality === b.mp3Quality && a.useImportedMp3 === b.useImportedMp3;
 
+/** O item com a compressão dada: igual à de fábrica dele, a chave some; igual à de hoje, o mesmo item. */
+export function withSoundCompression(item: SoundItem, c: SoundCompression): SoundItem {
+  const { compression: _old, ...rest } = item;
+  const result: SoundItem = sameCompression(c, defaultFor(item)) ? rest : { ...rest, compression: c };
+  const unchanged = sameCompression(soundCompressionOf(result), soundCompressionOf(item)) && (result.compression === undefined) === (item.compression === undefined);
+  return unchanged ? item : result;
+}
+
 /** Nome como na Bitmap Properties; a compressão normalizada (igual à de fábrica do item → ausente); a origem nova. Nada mudou → o mesmo doc. */
 export function applySoundProperties(
   doc: Doc,
@@ -123,7 +135,7 @@ export function applySoundProperties(
     ...(from.modified !== undefined ? { modified: from.modified } : {}),
     ...(from.mp3 ? { mp3: from.mp3 } : {}),
   };
-  const result: SoundItem = sameCompression(form.compression, defaultFor(clean)) ? clean : { ...clean, compression: form.compression };
+  const result = withSoundCompression(clean, form.compression);
   const unchanged = !s && name === item.name && sameCompression(soundCompressionOf(result), soundCompressionOf(item)) && (result.compression === undefined) === (item.compression === undefined);
   if (unchanged) return { doc };
   return { doc: { ...doc, media: doc.media!.map((m) => (m.id === id ? result : m)) } };

@@ -180,7 +180,7 @@ describe('.nfl com preenchimento de bitmap', () => {
     expect(f).toEqual({ color: BITMAP_FILL_SAMPLE, bitmap: { mediaId: 'media-1', matrix: M(0.5, 0, 0, 0.5, 3, 4), clipped: true } });
   });
 
-  it('parseDocument recusa fill.bitmap com mediaId vazio, matriz de 5 números ou NaN, clipped false e bitmap em traço; sem a chave é o arquivo de antes', () => {
+  it('parseDocument recusa fill.bitmap com mediaId vazio, matriz de 5 números ou NaN, clipped false e bitmap com gradiente no traço; sem a chave é o arquivo de antes', () => {
     const mutate = (change: (b: Record<string, unknown>) => void) => {
       const root = json(fill());
       change(find(root, 'bitmap')[0]!.bitmap as Record<string, unknown>);
@@ -197,10 +197,10 @@ describe('.nfl com preenchimento de bitmap', () => {
     const both = json(fill());
     find(both, 'bitmap')[0]!.gradient = { type: 'linear' };
     expect(reopen(both).ok).toBe(false);
-    // Bitmap num traço.
+    // Bitmap junto de um gradiente num traço.
     const stroked = json({ color: '#ff0000' });
     const edge = find(stroked, 'stroke').find((e) => 'seg' in e || 'a' in e) ?? find(stroked, 'stroke')[0]!;
-    edge.stroke = { color: '#000000', thickness: 1, bitmap: { mediaId: 'media-1', matrix: [1, 0, 0, 1, 0, 0] } };
+    edge.stroke = { color: '#000000', thickness: 1, bitmap: { mediaId: 'media-1', matrix: [1, 0, 0, 1, 0, 0] }, gradient: { type: 'linear' } };
     expect(reopen(stroked).ok).toBe(false);
     // Arquivo de antes: nenhuma chave `bitmap`.
     expect(serializeDocument(docWith(rect({ color: '#ff0000' })))).not.toContain('bitmap');

@@ -1,7 +1,8 @@
 // Export HTML Canvas: o player. O que a página faz entre um quadro e outro, sem DOM: o estado (cena, quadro, tocando, playhead de cada Movie Clip, Button sob o ponteiro e apertado), o
 // tique do relógio, o ponteiro, a área de Hit dos Buttons e o quadro que o pintor desenha (um ExportFrame, o mesmo tipo que o Export Image pinta). Os quadros já vieram prontos da exportação
 // (build.ts); aqui só se escolhe o quadro de cada timeline e se remonta o conteúdo a partir das tabelas (os estáticos montados uma vez). (D2 a D4).
-// Numa apresentação (`movie.slides`) as timelines são as das telas: todas tocam ao mesmo tempo, em loop desde o tique 0, também as que não estão na tela; a parada escolhe quais aparecem.
+// Numa apresentação (`movie.slides`) as timelines são as das telas: cada uma espera no segundo quadro até aparecer pela primeira vez e daí toca em loop, também fora da tela; a parada escolhe
+// quais aparecem.
 // Puro e imutável: cada função devolve um estado novo; os memos são do `PlayerMovie`.
 
 import { applyMatrix, compose, IDENTITY, invert, translation, type Matrix } from '../affine';
@@ -12,12 +13,23 @@ import { curveSeg, lineSeg, type Point, type Segment } from '../geometry';
 import { hitsGroup, isLoopBlank, markLoopBlank } from '../group';
 import { buttonStateFrame, type ButtonState } from '../looping';
 import { shownClip, type MaskClip, type MaskRole } from '../mask';
-import type { Edge, Fill, Shape, Stroke } from '../shape';
+import type { BitmapFill, Edge, Fill, Shape, Stroke } from '../shape';
 import type { TweenFill, TweenFrame } from '../shapeTween';
-import { fromCoord, fromHtmlMatrix, HTML_EXACT_LINE, htmlPathAt, type HtmlBirths, type HtmlElement, type HtmlGradient, type HtmlMovie, type HtmlSlides } from './movie';
+import { fromCoord, fromHtmlMatrix, HTML_EXACT_LINE, htmlInstanceKey, htmlPathAt, type HtmlBirths, type HtmlBitmapPaint, type HtmlElement, type HtmlFillRecord, type HtmlGradient, type HtmlMovie, type HtmlSlides, type HtmlStrokeRecord } from './movie';
 import { slideGo, slideScreenFrame, type SlideCommand, type SlideExportFrame, type SlideScreenFrame } from './slides';
 
+/** O que o player lembra das paradas de uma apresentação. */
+export interface SlideShowState {
+  /** A parada na tela desde o último tique (`PlayerState.stop` é a pedida) e o tique em que ela entrou. */
+  readonly stop: number;
+  readonly since: number;
+  /** Por tela: o tique em que apareceu pela primeira vez, ou -1. */
+  readonly first: readonly number[];
+}
+
 export interface PlayerState {
+  /** null fora de uma apresentação. */
+  readonly show: SlideShowState | null;
   /** A cena (índice) e o quadro dela, a partir de 0. Numa apresentação não são usados (cada tela toca a própria timeline pelo tique). */
   readonly scene: number;
   readonly frame: number;
@@ -165,11 +177,22 @@ function segmentsOf(path: readonly number[]): Segment[][] {
 
 const gradientOf = (g: HtmlGradient) => ({ ...g, matrix: fromHtmlMatrix(g.matrix) });
 
+const bitmapOf = (m: PlayerMovie, { b, m: [a, sb, c, d, tx, ty], clipped }: HtmlBitmapPaint): BitmapFill => ({
+  mediaId: m.movie.bitmaps[b]!.id,
+  matrix: { a, b: sb, c, d, tx, ty },
+  ...(clipped ? { clipped } : {}),
+});
+
 function fillOf(m: PlayerMovie, paint: number): Fill {
   let fill = m.memo.fills[paint];
   if (!fill) {
-    const record = (m.movie.paints[paint] as { fill: { color: string; gradient?: HtmlGradient; hatch?: Fill['hatch'] } }).fill;
-    fill = { color: record.color, ...(record.gradient ? { gradient: gradientOf(record.gradient) } : {}), ...(record.hatch ? { hatch: record.hatch } : {}) };
+    const record = (m.movie.paints[paint] as { fill: HtmlFillRecord }).fill;
+    fill = {
+      color: record.color,
+      ...(record.gradient ? { gradient: gradientOf(record.gradient) } : {}),
+      ...(record.hatch ? { hatch: record.hatch } : {}),
+      ...(record.bitmap ? { bitmap: bitmapOf(m, record.bitmap) } : {}),
+    };
     m.memo.fills[paint] = fill;
   }
   return fill;
@@ -178,8 +201,8 @@ function fillOf(m: PlayerMovie, paint: number): Fill {
 function strokeOf(m: PlayerMovie, paint: number): Stroke {
   let stroke = m.memo.strokes[paint];
   if (!stroke) {
-    const { gradient, ...rest } = (m.movie.paints[paint] as { stroke: Omit<Stroke, 'gradient'> & { gradient?: HtmlGradient } }).stroke;
-    stroke = { ...rest, ...(gradient ? { gradient: gradientOf(gradient) } : {}) } as Stroke;
+    const { gradient, bitmap, ...rest } = (m.movie.paints[paint] as { stroke: HtmlStrokeRecord }).stroke;
+    stroke = { ...rest, ...(gradient ? { gradient: gradientOf(gradient) } : {}), ...(bitmap ? { bitmap: bitmapOf(m, bitmap) } : {}) };
     m.memo.strokes[paint] = stroke;
   }
   return stroke;
@@ -277,16 +300,17 @@ function contentOf(b: Build, index: number): FrameContent {
 }
 
 /** O estado que um Button mostra: pelo aperto e o ponteiro (nenhum aperto: Over sob o ponteiro; apertado nele e ainda sobre ele: Down; o resto Up). */
-export function buttonStateIn(s: PlayerState, key: string): ButtonState {
+export function buttonStateIn(s: Pick<PlayerState, 'over' | 'down'>, key: string): ButtonState {
   if (s.down !== null) return s.down === key && s.over === key ? 'down' : 'up';
   return s.over === key ? 'over' : 'up';
 }
 
-const tabledKey = (scope: Scope, path: string, symbol: string): string => `${scope.prefix}${path}@${symbol}`;
-
 /** A chave de um Movie Clip (o nascimento entra: outro nascimento é outro clipe) ou de um Button (sem nascimento). */
+/** O símbolo de um Button a partir da chave dele (a parte depois do último `@`). */
+export const buttonSymbolOf = (key: string): string => key.slice(key.lastIndexOf('@') + 1);
+
 function tabledKeyOf(scope: Scope, path: string, symbol: string, clip: boolean): string {
-  return clip ? `${tabledKey(scope, path, symbol)}@${scope.births?.[path] ?? 0}` : tabledKey(scope, path, symbol);
+  return htmlInstanceKey(scope.prefix, path, symbol, clip ? (scope.births?.[path] ?? 0) : undefined);
 }
 
 /** O elemento `ei` na posição `j` da lista de `b.scope`. `override`: o Button no estado dado (a área de Hit). */
@@ -377,11 +401,11 @@ function liveClips(m: PlayerMovie, scene: number, frame: number, s: PlayerState,
   return out;
 }
 
-/** Os Movie Clips vivos de todas as telas da apresentação no tique `tick`: cada tela no quadro dela, sem importar se aparece (todas tocam desde o começo). */
+/** Os Movie Clips vivos de todas as telas da apresentação no tique `tick`: cada tela no quadro dela, sem importar se aparece. */
 function slideClips(m: PlayerMovie, s: PlayerState, tick: number, pOf: (key: string, frames: number) => number): Map<string, number> {
   const out = new Map<string, number>();
   m.slides!.screens.forEach((screen, i) => {
-    for (const [key, at] of liveClips(m, screen.scene, slideScreenFrame(m.lengths[screen.scene]!, tick), s, pOf, screenPrefix(i))) out.set(key, at);
+    for (const [key, at] of liveClips(m, screen.scene, playerScreenFrame(m, s, i, tick), s, pOf, screenPrefix(i))) out.set(key, at);
   });
   return out;
 }
@@ -403,9 +427,28 @@ function refreshed(m: PlayerMovie, s: PlayerState): PlayerState {
   return over === s.over ? s : { ...s, over };
 }
 
+/** A parada que entra na tela no tique `tick`: as telas dela que nunca tinham aparecido anotam o tique. O mesmo objeto se a parada é a de antes. */
+function showAt(m: PlayerMovie, show: SlideShowState, stop: number, tick: number): SlideShowState {
+  if (stop === show.stop) return show;
+  const first = [...show.first];
+  for (const i of stopOf(m, { stop }).shown) if (first[i]! < 0) first[i] = tick;
+  return { stop, since: tick, first };
+}
+
+function firstShow(m: PlayerMovie, stop: number): SlideShowState {
+  const shown = new Set(stopOf(m, { stop }).shown);
+  return { stop, since: 0, first: m.slides!.screens.map((_, i) => (shown.has(i) ? 0 : -1)) };
+}
+
+/** O quadro (a partir de 0) da tela `i` no tique `tick`. Exportado: o som da página anda pelo mesmo quadro que o desenho. */
+export function playerScreenFrame(m: PlayerMovie, s: Pick<PlayerState, 'show'>, i: number, tick: number): number {
+  return slideScreenFrame(m.lengths[m.slides!.screens[i]!.scene]!, tick, s.show!.first[i]!);
+}
+
 /** Cena 0, quadro 0, tique 0, tocando, Movie Clips no quadro 0 (numa apresentação, os de todas as telas), sem ponteiro; a parada é a dos dados (slides.start; a primeira se ausente), 0 sem apresentação. */
 export function initialPlayerState(m: PlayerMovie): PlayerState {
-  const base: PlayerState = { scene: 0, frame: 0, stop: m.slides?.start ?? 0, tick: 0, playing: true, clips: new Map(), pointer: null, over: null, down: null };
+  const stop = m.slides?.start ?? 0;
+  const base: PlayerState = { show: m.slides ? firstShow(m, stop) : null, scene: 0, frame: 0, stop, tick: 0, playing: true, clips: new Map(), pointer: null, over: null, down: null };
   return { ...base, clips: m.slides ? slideClips(m, base, 0, () => 0) : liveClips(m, 0, 0, base, () => 0) };
 }
 
@@ -416,9 +459,10 @@ export function initialPlayerState(m: PlayerMovie): PlayerState {
 export function playerTick(m: PlayerMovie, s: PlayerState): PlayerState {
   if (!s.playing) return s;
   if (m.slides) {
-    // Todas as telas, também as escondidas, seguem em loop: o Movie Clip que continua vivo anda um (mod N) e o que nasce começa em 0.
+    // As telas já vistas, também as escondidas, seguem em loop: o Movie Clip que continua vivo anda um (mod N) e o que nasce começa em 0.
     const tick = s.tick + 1;
-    return refreshed(m, { ...s, tick, clips: slideClips(m, s, tick, (key, n) => (s.clips.has(key) ? (s.clips.get(key)! + 1) % n : 0)) });
+    const next: PlayerState = { ...s, tick, show: showAt(m, s.show!, s.stop, tick) };
+    return refreshed(m, { ...next, clips: slideClips(m, next, tick, (key, n) => (s.clips.has(key) ? (s.clips.get(key)! + 1) % n : 0)) });
   }
   let scene = s.scene;
   let frame = s.frame + 1;
@@ -462,7 +506,7 @@ export function playerButtonAt(m: PlayerMovie, s: PlayerState, p: Point): string
   const shown = stopOf(m, s).shown;
   for (let k = shown.length - 1; k >= 0; k--) {
     const screen = m.slides.screens[shown[k]!]!;
-    const found = buttonInScene(m, s, p, screen.scene, slideScreenFrame(m.lengths[screen.scene]!, s.tick), screenPrefix(shown[k]!), screen.matrix);
+    const found = buttonInScene(m, s, p, screen.scene, playerScreenFrame(m, s, shown[k]!, s.tick), screenPrefix(shown[k]!), screen.matrix);
     if (found) return found;
   }
   return null;
@@ -523,7 +567,7 @@ function rolesOf(m: PlayerMovie, scene: number): readonly MaskRole[] {
 }
 
 /** A parada do estado (o índice fica dentro das paradas, mesmo com um estado montado à mão). */
-function stopOf(m: PlayerMovie, s: PlayerState): PlayerSlides['stops'][number] {
+function stopOf(m: PlayerMovie, s: Pick<PlayerState, 'stop'>): PlayerSlides['stops'][number] {
   const stops = m.slides!.stops;
   return stops[Math.min(Math.max(0, s.stop), stops.length - 1)]!;
 }
@@ -591,7 +635,7 @@ export function playerSlideFrame(m: PlayerMovie, s: PlayerState): SlideExportFra
   if (!m.slides) return { screens: [] };
   const screens = stopOf(m, s).shown.map((i): SlideScreenFrame => {
     const screen = m.slides!.screens[i]!;
-    const frame = frameOf(m, s, screen.scene, slideScreenFrame(m.lengths[screen.scene]!, s.tick), screenPrefix(i));
+    const frame = frameOf(m, s, screen.scene, playerScreenFrame(m, s, i, s.tick), screenPrefix(i));
     return { frame: { ...frame, screens: screen.chain }, matrix: screen.matrix };
   });
   return { screens };
@@ -605,7 +649,8 @@ export function playerSeekSlide(m: PlayerMovie, s: PlayerState, stop: number, ti
   if (!m.slides) return s;
   const at = Math.min(Math.max(0, Math.trunc(stop)), m.slides.stops.length - 1);
   const t = Math.max(0, Math.trunc(tick));
-  const next: PlayerState = { ...s, stop: at, tick: t };
+  // Todas as telas como vistas desde o começo: o quadro de cada uma é o tique mod os quadros dela, o mesmo de slideExportFrame.
+  const next: PlayerState = { ...s, stop: at, tick: t, show: { stop: at, since: t, first: m.slides.screens.map(() => 0) } };
   const live = slideClips(m, next, t, (key) => (clips === 'first' ? 0 : (s.clips.get(key) ?? 0)));
   return refreshed(m, { ...next, clips: live });
 }

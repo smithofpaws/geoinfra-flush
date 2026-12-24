@@ -6,6 +6,7 @@ import type { FlaItemId, FlaMediaEntry } from '../contents';
 import { bitmapFieldBytes, soundFieldBytes } from '../mediaRecord';
 import { writeFontList } from '../fontRecord';
 import { id8, writePlace } from '../placeRecord';
+import { MEDIA_VIDEO_CLASS } from '../recordVersions';
 import type { FlaTree } from '../tree';
 import { ArchiveWriter, FlaWriteError } from './archiveWriter';
 import {
@@ -61,7 +62,7 @@ function swatches(index: number): Uint8Array {
   return out;
 }
 
-/** O registro de um bitmap ou som da Library (do u8 07 em diante): nome da stream, nome, n, origem, data, lugar, o trecho fixo e os campos próprios. */
+/** O registro de um bitmap, som ou vídeo da Library (do u8 07 em diante): nome da stream, nome, n, origem, data, lugar, o trecho fixo e os campos próprios. */
 function writeMediaRecord(w: ArchiveWriter, e: FlaMediaEntry): void {
   w.u8(0x07);
   w.streamName(e.stream);
@@ -72,6 +73,8 @@ function writeMediaRecord(w: ArchiveWriter, e: FlaMediaEntry): void {
   w.u32(e.modified);
   writePlace(w, e.folder, e.id);
   w.bytes(FLA_MEDIA_MIDDLE);
+  // O vídeo não tem campos depois da marca: o objeto seguinte começa ali.
+  if (e.info.kind === 'video') return;
   w.bytes(e.info.kind === 'bitmap' ? bitmapFieldBytes(e.info) : soundFieldBytes(e.info));
 }
 
@@ -120,6 +123,8 @@ function documentFields(tree: FlaTree): Uint8Array {
     f.set(rgba(grid.color, 'da grade'), 74);
   }
   f[38] = tree.view.rulers ? 1 : 0;
+  // O bit 0x80 do byte de opções aceso é som ligado.
+  if (tree.view.soundsMuted) f[40]! &= 0x7f;
   const [r, g, b] = rgba(d.backgroundColor, 'de fundo');
   f.set([r, g, b, 255], 70);
   v.setUint16(79, Math.round(d.frameRate * 256), true);
@@ -168,6 +173,18 @@ function publishPair(tree: FlaTree, docName: string, [key, value]: readonly [str
   if (/::Width$/.test(key) && value === '550') return [key, String(Math.round(tree.document.width))];
   if (/::Height$/.test(key) && value === '400') return [key, String(Math.round(tree.document.height))];
   if (key === 'Vector::ActionScriptVersion') return [key, String(tree.actionScript ?? 3)];
+  const sound = tree.publishSound;
+  if (sound) {
+    const codes: Readonly<Record<string, number>> = {
+      'Vector::Stream Format': sound.stream.format,
+      'Vector::Stream Compress': sound.stream.compress,
+      'Vector::Event Format': sound.event.format,
+      'Vector::Event Compress': sound.event.compress,
+      'Vector::Override Sounds': sound.override ? 1 : 0,
+      'Vector::StreamUse8kSampleRate': sound.stream.use8k ? 1 : 0,
+    };
+    if (key in codes) return [key, String(codes[key])];
+  }
   return [key, value];
 }
 
@@ -205,7 +222,7 @@ export function writeContents(tree: FlaTree, docName: string): Uint8Array {
   let counter = tree.scenes.length + tree.symbols.length + 2;
   const mediaClasses = new Map<string, number>();
   for (const m of tree.media) {
-    const className = m.entry.info.kind === 'bitmap' ? 'CMediaBits' : 'CMediaSound';
+    const className = m.entry.info.kind === 'bitmap' ? 'CMediaBits' : m.entry.info.kind === 'video' ? MEDIA_VIDEO_CLASS : 'CMediaSound';
     const seen = mediaClasses.get(className);
     if (seen === undefined) {
       w.u16(0xffff);

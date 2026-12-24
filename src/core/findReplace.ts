@@ -224,9 +224,9 @@ export function usedSymbols(doc: Doc): ReadonlySet<string> {
   return used;
 }
 
-const solidColor = (paint: { readonly color: string; readonly gradient?: unknown } | null, color: string): boolean => !!paint && !paint.gradient && paint.color === color;
+const solidColor = (paint: { readonly color: string; readonly gradient?: unknown; readonly bitmap?: unknown } | null, color: string): boolean => !!paint && !paint.gradient && !paint.bitmap && paint.color === color;
 
-/** O desenho solto tem lado de aresta com preenchimento sólido da cor / traço sólido da cor (gradiente nunca casa). */
+/** O desenho solto tem lado de aresta com preenchimento sólido da cor / traço sólido da cor (gradiente e bitmap nunca casam). */
 const shapeHasFill = (shape: Shape, color: string): boolean => shape.edges.some((e) => solidColor(e.left, color) || solidColor(e.right, color));
 const shapeHasStroke = (shape: Shape, color: string): boolean => shape.edges.some((e) => solidColor(e.stroke, color));
 

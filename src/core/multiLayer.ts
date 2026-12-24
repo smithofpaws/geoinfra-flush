@@ -2,18 +2,27 @@
 // camadas visíveis e destravadas do quadro; a seleção é uma só, anda junta, apaga e repinta em cada camada, e cada pedaço funde só na camada
 // dele. Como o original. Puro e imutável.
 
-import { applyMatrix } from './affine';
+import { applyMatrix, scaleAbout } from './affine';
+import { bitmapBreakShape } from './bitmap';
 import { frameContentAt, pickableLayers, setFrameContent, setLayerShape, type Doc, type FrameContent } from './document';
 import { distortQuad, isStrictlyConvex, projectiveFromQuads, quadOrientation, applyProjective } from './distort';
 import { boxEnvelope, coonsPoint, sessionHolds } from './envelope';
 import { ctrlDistortZone, envelopeAfterDrag, zoneAt, zoneMatrix, type EnvelopeView, type TransformModifiers, type TransformView, type TransformZone } from './freeTransform';
-import { distortFrameSelectionBy, envelopeFrameSelectionBy, envelopeObjects, twipTranslation } from './groupTransform';
+import { distortFrameSelectionBy, envelopeFrameSelectionBy, envelopeObjects, looseTransformed, removeSelectionTransform, removeTransformEnabled, scaleElementFixed, transformCommandOnFrame, twipTranslation, type SizeAxis } from './groupTransform';
+import { transformCommandMatrix, transformSelection, type TransformCommand } from './freeTransform';
+import type { FontEnvironment } from './text/fonts';
+import { setTextFieldWidth } from './text/textTool';
 import type { StageKey } from './multiFrame';
 import { quantize, type Point } from './geometry';
 import type { FreeTransformMode } from './toolOptions';
 import { applyStageDelta } from './transformPanel';
 import {
+  bottomLooseLayer,
+  stageCommandCenter,
+  breakApartSelection,
   deleteFrameSelection,
+  groupSelection,
+  groupBounds,
   groupsOnly,
   groupsInsideRect,
   groupsTouchedBy,
@@ -21,10 +30,12 @@ import {
   loneInstanceRegistration,
   moveFrameSelection,
   pickableGroupAt,
+  placeFrameSelection,
   selectAllContent,
   selectionHit,
   stageSelectionBox,
   toggleGroup,
+  ungroupFrameSelection,
   type FrameEdit,
   type FrameSelection,
 } from './group';
@@ -35,7 +46,7 @@ import { adjustFrameSelection, type AdjustMode } from './smoothStraighten';
 import { addTotals, NO_TOTALS, optimizeFrameSelection, type OptimizeTotals } from './optimizeCurves';
 import { convertFrameSelection } from './strokeToFill';
 import { isDrawingObject } from './drawingObject';
-import { repaintFrameSelection, toggleSelectedParts, isClearChange, type PaintChange } from './repaint';
+import { repaintFrameSelection, toggleSelectedParts, isClearChange, type PaintChange, type RepaintTarget } from './repaint';
 import {
   commitSelection,
   hitsFloating,
@@ -262,9 +273,9 @@ const withContent = (doc: Doc, layer: number, frame: number, from: FrameContent,
 
 /**
  * Setas e arraste: moveFrameSelection(conteúdo da camada, parte, dx, dy) em cada parte (deslocamento no twip; grupos
- * transladados no conteúdo, `pivot` da seleção de um elemento só junto). current = a camada de maior índice entre as partes (a
- * mais de baixo) e ela vira a principal. Uma camada só: o mesmo conteúdo e a mesma seleção que moveFrameSelection +
- * placeFrameSelection de hoje, current = sel.layer.
+ * transladados no conteúdo, `pivot` da seleção de um elemento só junto). Várias camadas: current = a mais de baixo com forma solta
+ * (bottomLooseLayer) e ela vira a principal; sem forma solta current null e a principal continua. Uma camada só: o mesmo conteúdo e
+ * a mesma seleção que moveFrameSelection + placeFrameSelection de hoje, current = sel.layer.
  */
 export function moveStageSelection(doc: Doc, sel: PlacedSelection, dx: number, dy: number): StageEdit {
   let out = doc;
@@ -280,8 +291,8 @@ export function moveStageSelection(doc: Doc, sel: PlacedSelection, dx: number, d
     out = withContent(out, part.layer, at, content, edit.content);
     parts.push({ ...part, selection: edit.selection! });
   }
-  const current = Math.max(...parts.map((p) => p.layer));
-  return { doc: out, selection: placeStageSelection(sel.frame, parts, current), current };
+  const current = new Set(parts.map((p) => p.layer)).size > 1 ? bottomLooseLayer(sel) : sel.layer;
+  return { doc: out, selection: placeWith(sel.frame, parts, current, sel.layer), current };
 }
 
 /** Properties X/Y: desloca tudo para a caixa (stageSelectionBox) começar em (x, y); undefined = eixo parado. null = já está lá. */
@@ -327,10 +338,10 @@ export function deleteStageSelection(doc: Doc, sel: PlacedSelection): Doc {
  * estavam; a principal não muda. isClearChange que mudou algo: toda a seleção é solta (as partes sem mudança por
  * commitSelection) e selection = null. current sempre null. Uma camada só: o mesmo que repaintFrameSelection de hoje.
  */
-export function repaintStageSelection(doc: Doc, sel: PlacedSelection, change: PaintChange): StageEdit | null {
+export function repaintStageSelection(doc: Doc, sel: PlacedSelection, change: PaintChange, only?: RepaintTarget): StageEdit | null {
   const edits = stageParts(sel).map((part) => {
     const content = frameContentAt(doc, part.layer, stagePartFrame(sel, part));
-    return { part, content, edit: content ? repaintFrameSelection(content, part.selection, change) : null };
+    return { part, content, edit: content ? repaintFrameSelection(content, part.selection, change, only) : null };
   });
   if (edits.every((e) => !e.edit)) return null;
   let out = doc;
@@ -350,6 +361,20 @@ export function repaintStageSelection(doc: Doc, sel: PlacedSelection, change: Pa
   return { doc: out, selection: placeStageSelection(sel.frame, parts, sel.layer), current: null };
 }
 
+
+/**
+ * Alguma parte, em qualquer camada, tem um traço selecionado (aresta solta ou Drawing Object com traço) ou um campo de texto. Não usa
+ * stagePaintShapes para isto: ele devolve [] quando há um grupo entre os Drawing Objects.
+ */
+export function stageSelectionHas(doc: Doc, sel: PlacedSelection, what: 'stroke' | 'text'): boolean {
+  return stageParts(sel).some((part) => {
+    const content = frameContentAt(doc, part.layer, stagePartFrame(sel, part));
+    if (!content) return false;
+    const picked = part.selection.groups.map((i) => content.elements[i]);
+    if (what === 'text') return picked.some((e) => !!e?.text);
+    return part.selection.lifted.parts.strokes.size > 0 || picked.some((e) => !!e && isDrawingObject(e) && e.shape.edges.some((edge) => edge.stroke));
+  });
+}
 
 /**
  * Alguma parte da seleção (qualquer camada) tem forma solta ou Drawing Object (selectionHasShape): habilita Smooth, Straighten e os seis
@@ -590,4 +615,271 @@ export function stageGestureAt(g: StageGesture, p: Point, mods: TransformModifie
   const done = applyStageDelta(doc, sel, twipTranslation(m), null);
   const box = view.box.map((c) => applyMatrix(m, c)) as unknown as Quad;
   return { ...done, selection: done.selection && { ...done.selection, box } };
+}
+
+// ---------- Group, Ungroup, Break Apart e W/H com a seleção em várias camadas ----------
+
+/** Resultado de Break Apart no palco: o StageEdit e, com forma solta em alguma parte, o que o Refazer do original deixa. */
+export interface StageCommandEdit extends StageEdit {
+  /**
+   * O Refazer do original: cada parte com tudo o que saiu e a forma solta de antes selecionados (breakApartSelection com keepLoose; parte só com forma
+   * solta: ela levantada de novo no desenho solto), no MESMO documento `doc`; current = a camada de menor índice cuja parte tinha forma solta. Ausente
+   * = nenhuma parte tinha forma solta (o Refazer devolve o estado do comando).
+   */
+  redo?: StagePick;
+}
+
+/** A camada de maior índice entre as pegas (a de baixo), ou null. */
+const bottommost = (layers: readonly number[]): number | null => (layers.length ? Math.max(...layers) : null);
+
+/** A seleção das partes com a principal na camada `current` (ou a de `fallback`). */
+const placeWith = (frame: number, parts: readonly StagePart[], current: number | null, fallback: number): PlacedSelection | null => placeStageSelection(frame, parts, current ?? fallback);
+
+/**
+ * Modify > Group com a seleção do palco: groupSelection em cada parte, na camada e no quadro dela (um grupo novo por camada, no topo da pilha). null
+ * = vários quadros ou nenhuma parte agrupou. A seleção são os grupos novos; current = a menor camada entre as partes (a de cima).
+ */
+export function groupStageSelection(doc: Doc, sel: PlacedSelection): StageEdit | null {
+  if (isMultiFrame(sel)) return null;
+  let out = doc;
+  const parts: StagePart[] = [];
+  let changed = false;
+  for (const part of stageParts(sel)) {
+    const content = frameContentAt(out, part.layer, sel.frame);
+    const edit = content && groupSelection(content, part.selection);
+    if (!edit) {
+      parts.push(part);
+      continue;
+    }
+    changed = true;
+    out = withContent(out, part.layer, sel.frame, content, edit.content);
+    parts.push({ ...part, selection: edit.selection! });
+  }
+  if (!changed) return null;
+  const current = topmost(parts.map((p) => p.layer));
+  return { doc: out, selection: placeWith(sel.frame, parts, current, sel.layer), current };
+}
+
+/**
+ * Modify > Ungroup. Várias camadas: ungroupFrameSelection em cada parte (as sem grupo nem Drawing Object ficam como estão, selecionadas); null se nenhuma
+ * desagrupou. Uma parte só: breakApartSelection (a regra de hoje). A atual não muda (current null); null com vários quadros.
+ */
+export function ungroupStageSelection(doc: Doc, sel: PlacedSelection, env?: FontEnvironment): StageEdit | null {
+  if (isMultiFrame(sel)) return null;
+  const list = stageParts(sel);
+  let out = doc;
+  const parts: StagePart[] = [];
+  let changed = false;
+  for (const part of list) {
+    const content = frameContentAt(out, part.layer, sel.frame);
+    const edit = content && (list.length === 1 ? breakApartSelection(content, part.selection, env) : ungroupFrameSelection(content, part.selection, env));
+    if (!edit) {
+      parts.push(part);
+      continue;
+    }
+    changed = true;
+    out = withContent(out, part.layer, sel.frame, content, edit.content);
+    if (edit.selection) parts.push({ ...part, selection: edit.selection });
+  }
+  if (!changed) return null;
+  return { doc: out, selection: placeWith(sel.frame, parts, null, sel.layer), current: null };
+}
+
+/** O bitmap selecionado que vira forma (o que a parte solta acompanha como seleção, como o original). */
+const separatesBitmap = (content: FrameContent, part: FrameSelection): boolean => part.groups.some((i) => !!content.elements[i]?.bitmap && !!bitmapBreakShape(content.elements[i]!));
+
+/**
+ * Modify > Break Apart (Ctrl+B, menu e menu de contexto), qualquer seleção do palco. Em cada parte:
+ * - breakApartSelection mudou algo: o conteúdo novo; a seleção da parte é a do edit, MAS se a parte tinha forma solta e nenhum bitmap separado, nada: o
+ *   que o edit deixou levantado é solto (commitSelection) e a parte sai (vale também com uma parte só: o original não deixa a letra virada forma selecionada);
+ * - não mudou e a parte tem forma solta: a forma é solta e a parte sai da seleção;
+ * - não mudou e sem forma solta: a parte fica como está.
+ * null = vários quadros ou nenhuma parte mudou pelo breakApartSelection. current = a MAIOR camada entre as partes que tinham forma solta (a de baixo),
+ * ou null. `redo` como em StageCommandEdit. Não muta.
+ */
+export function breakApartStageSelection(doc: Doc, sel: PlacedSelection, env?: FontEnvironment): StageCommandEdit | null {
+  if (isMultiFrame(sel)) return null;
+  const list = stageParts(sel);
+  let out = doc;
+  const parts: StagePart[] = [];
+  const redoParts: StagePart[] = [];
+  const looseLayers: number[] = [];
+  let changed = false;
+  for (const part of list) {
+    const content = frameContentAt(out, part.layer, sel.frame);
+    if (!content) {
+      parts.push(part);
+      redoParts.push(part);
+      continue;
+    }
+    const loose = hasShapeParts(part.selection);
+    if (loose) looseLayers.push(part.layer);
+    const edit = breakApartSelection(content, part.selection, env);
+    if (!edit) {
+      if (!loose) {
+        parts.push(part);
+        redoParts.push(part);
+        continue;
+      }
+      // Só forma solta: solta-se, a parte sai da seleção; o Refazer levanta a forma de novo.
+      const again = breakApartSelection(content, part.selection, env, { keepLoose: true });
+      if (!again) {
+        // Forma solta mais só vídeo/bitmap achatado: nada muda, a parte fica como estava.
+        looseLayers.pop();
+        parts.push(part);
+        redoParts.push(part);
+        continue;
+      }
+      out = setLayerShape(out, part.layer, sel.frame, again.content.shape);
+      redoParts.push({ ...part, selection: again.selection! });
+      continue;
+    }
+    changed = true;
+    let next = edit.content;
+    let selection = edit.selection;
+    if (loose && !separatesBitmap(content, part.selection)) {
+      if (selection && hasShapeParts(selection)) next = { shape: commitSelection(selection.lifted), elements: next.elements };
+      selection = null;
+    }
+    out = withContent(out, part.layer, sel.frame, content, next);
+    if (selection) parts.push({ ...part, selection });
+    // O Refazer: tudo o que saiu e a forma solta de antes selecionados.
+    const kept = loose ? breakApartSelection(content, part.selection, env, { keepLoose: true }) : edit;
+    redoParts.push({ ...part, selection: kept?.selection ?? edit.selection ?? part.selection });
+  }
+  if (!changed) return null;
+  const current = bottommost(looseLayers);
+  const result: StageCommandEdit = { doc: out, selection: placeWith(sel.frame, parts, current, sel.layer), current };
+  if (looseLayers.length === 0) return result;
+  const redoCurrent = topmost(looseLayers);
+  return { ...result, redo: { selection: placeWith(sel.frame, redoParts.filter((p) => !emptyOf(p.selection)), redoCurrent, sel.layer), current: redoCurrent } };
+}
+
+const emptyOf = (f: FrameSelection): boolean => !hasShapeParts(f) && f.groups.length === 0;
+
+/**
+ * Properties W/H com a seleção em várias camadas, ou numa camada só com forma solta E elemento. A caixa é stageSelectionBox (sem traço); L, T, W, H em
+ * twips (meio para cima); V = Math.round(value·20); o cadeado leva a outra medida a Math.floor(outra·V/atual + 1e-9). null = vários quadros, sem caixa,
+ * !(value > 0), medida atual 0 ou V igual à atual. Em cada parte, em volta de (L/20, T/20): forma solta pela geometria (transformSelection, razão
+ * exata); grupo, Drawing Object, instância, bitmap e vídeo pela matriz 16.16 (scaleElementFixed, o ponto de registro não fica); campo de texto só muda de
+ * largura (setTextFieldWidth) e não anda. current = a MAIOR camada entre as partes com forma solta, ou null. Não muta.
+ */
+export function resizeStageSelection(doc: Doc, sel: PlacedSelection, axis: SizeAxis, value: number, keepRatio: boolean, env?: FontEnvironment): StageEdit | null {
+  if (isMultiFrame(sel) || !(value > 0)) return null;
+  const box = stageSelectionBox(doc, sel);
+  if (!box) return null;
+  const roundHalfUp = (v: number): number => Math.floor(v + 0.5 + 1e-7);
+  const left = roundHalfUp(box.minX * 20);
+  const top = roundHalfUp(box.minY * 20);
+  const w = roundHalfUp(box.maxX * 20) - left;
+  const h = roundHalfUp(box.maxY * 20) - top;
+  const cur = axis === 'w' ? w : h;
+  const v = Math.round(value * 20);
+  if (cur <= 0 || v === cur) return null;
+  const other = keepRatio ? Math.floor(((axis === 'w' ? h : w) * v) / cur + 1e-9) : axis === 'w' ? h : w;
+  const [tw, th] = axis === 'w' ? [v, other] : [other, v];
+  const fx = w > 0 && tw !== w ? roundHalfUp((65536 * tw) / w) : null;
+  const fy = h > 0 && th !== h ? roundHalfUp((65536 * th) / h) : null;
+  if (fx === null && fy === null) return null;
+  const about = scaleAbout([left / 20, top / 20], (fx ?? 65536) / 65536, (fy ?? 65536) / 65536);
+  const loose = scaleAbout([left / 20, top / 20], w > 0 ? tw / w : 1, h > 0 ? th / h : 1);
+  let out = doc;
+  const parts: StagePart[] = [];
+  const looseLayers: number[] = [];
+  for (const part of stageParts(sel)) {
+    const at = stagePartFrame(sel, part);
+    const content = frameContentAt(out, part.layer, at);
+    if (!content) {
+      parts.push(part);
+      continue;
+    }
+    const lifted = hasShapeParts(part.selection) ? transformSelection(part.selection.lifted, twipTranslation(loose)) : part.selection.lifted;
+    if (lifted !== part.selection.lifted) looseLayers.push(part.layer);
+    const picked = new Set(part.selection.groups);
+    const elements = content.elements.map((e, i) => {
+      if (!picked.has(i)) return e;
+      if (e.text) {
+        const width = groupBounds(e);
+        if (fx === null || !env || !width) return e;
+        return setTextFieldWidth(e, quantize([((width.maxX - width.minX) * fx) / 65536, 0])[0], env);
+      }
+      return scaleElementFixed(e, fx, fy, left, top);
+    });
+    out = withContent(out, part.layer, at, content, { shape: content.shape, elements });
+    parts.push({ ...part, selection: { lifted, groups: part.selection.groups } });
+  }
+  const current = bottommost(looseLayers);
+  const placed = placeWith(sel.frame, parts, current, sel.layer);
+  const pivot = sel.pivot && quantize(applyMatrix(about, sel.pivot));
+  const selBox = sel.box && (sel.box.map((c) => applyMatrix(about, c)) as unknown as Quad);
+  return { doc: out, selection: placed && { ...placed, ...(pivot ? { pivot } : {}), ...(selBox ? { box: selBox } : {}) }, current };
+}
+
+/**
+ * O que o passo de Desfazer de um comando do palco grava além do nome. `now` = a camada atual antes do comando. Com isMultiLayer(sel) ou com
+ * edit.current !== null && edit.current !== now: restoresLayers (o Desfazer devolve a atual de antes e o Refazer a de depois, não a da seleção) e, se
+ * edit.redo existe, `redo` (o Refazer do original). Senão {} (o Desfazer de sempre).
+ */
+export function stageStepExtras(sel: PlacedSelection, edit: StageCommandEdit, now: number): { restoresLayers?: true; redo?: StagePick } {
+  if (!isMultiLayer(sel) && !(edit.current !== null && edit.current !== now)) return {};
+  return { restoresLayers: true, ...(edit.redo ? { redo: edit.redo } : {}) };
+}
+
+// ---------- Flip, Rotate 90° e Remove Transform com a seleção em várias camadas ----------
+
+/**
+ * Modify > Transform > Flip e Rotate 90° com a seleção do palco. Uma parte: transformCommandOnFrame (com o ponto movido), current null.
+ * Várias: uma matriz só em volta do centro da caixa de toda a seleção (stageCommandCenter), cada parte na própria camada; o ponto movido
+ * não vale e sai da seleção; a caixa da Free Transform, se há, vai pela mesma matriz; current = a mais de baixo com forma solta.
+ */
+export function transformStageCommand(doc: Doc, sel: PlacedSelection, cmd: TransformCommand): StageEdit | null {
+  if (isMultiFrame(sel)) return null;
+  const list = stageParts(sel);
+  if (list.length === 1) {
+    const { layer } = list[0]!;
+    const content = frameContentAt(doc, layer, sel.frame);
+    const edit = content && transformCommandOnFrame(content, list[0]!.selection, cmd);
+    if (!edit) return null;
+    return { doc: withContent(doc, layer, sel.frame, content!, edit.content), selection: edit.selection && placeFrameSelection({ layer, frame: sel.frame }, edit.selection), current: null };
+  }
+  const center = stageCommandCenter(doc, sel);
+  if (!center) return null;
+  const m = transformCommandMatrix(cmd, center);
+  const { pivot: _pivot, ...base } = sel;
+  const current = bottomLooseLayer(sel);
+  // A principal acompanha a atual nova: desfazer um comando seguinte volta a ela.
+  const edit = applyStageDelta(doc, base, m, null, current ?? sel.layer);
+  const box = sel.box && (sel.box.map((c) => applyMatrix(m, c)) as unknown as Quad);
+  return { doc: edit.doc, selection: edit.selection && { ...edit.selection, ...(box ? { box } : {}) }, current };
+}
+
+/** Remove Transform: um quadro só, com algum elemento na seleção ou forma solta transformada em alguma camada. */
+export function removeTransformStageEnabled(sel: PlacedSelection | null): boolean {
+  return !!sel && !isMultiFrame(sel) && stageParts(sel).some((p) => removeTransformEnabled(p.selection) || looseTransformed(p.selection));
+}
+
+/**
+ * removeSelectionTransform em cada parte; as sem nada a desfazer ficam como estão. current sempre null. Nada mudou: o mesmo documento e
+ * a mesma seleção, e o passo entra mesmo assim (como no original). null = desabilitado.
+ */
+export function removeTransformStage(doc: Doc, sel: PlacedSelection): StageEdit | null {
+  if (!removeTransformStageEnabled(sel)) return null;
+  const list = stageParts(sel);
+  let out = doc;
+  let changed = false;
+  const parts: StagePart[] = [];
+  for (const part of list) {
+    const content = frameContentAt(out, part.layer, sel.frame);
+    const edit = content && removeSelectionTransform(content, part.selection);
+    if (!edit) {
+      parts.push(part);
+      continue;
+    }
+    if (edit.content !== content || edit.selection !== part.selection) changed = true;
+    out = withContent(out, part.layer, sel.frame, content, edit.content);
+    parts.push({ ...part, selection: edit.selection! });
+  }
+  if (!changed) return { doc, selection: sel, current: null };
+  if (list.length === 1) return { doc: out, selection: placeFrameSelection({ layer: parts[0]!.layer, frame: sel.frame }, parts[0]!.selection), current: null };
+  return { doc: out, selection: placeStageSelection(sel.frame, parts, sel.layer), current: null };
 }

@@ -5,10 +5,12 @@
 
 import type { Doc } from './document';
 import type { ExportPlan } from './exportImage';
+import { MIX_HZ, movieMixer, movieSampleAt, type MovieSound } from './movieSound';
 import { muxMp4 } from './mp4';
 import { sceneLengths } from './scenePlay';
 import type { RgbaImage } from './png';
 import type { VideoColor } from './videoFile';
+import { encodedSoundOf, SOUND_PADDING, type SoundEncoderOutput } from './videoSound';
 import { muxWebm } from './webm';
 
 export type VideoFormat = 'mp4' | 'webm';
@@ -127,6 +129,14 @@ export interface VideoEncoderOutput {
   readonly color: VideoColor | null;
 }
 
+/** O som do filme e o encoder de áudio. */
+export interface VideoSoundDeps {
+  readonly sound: MovieSound;
+  /** PCM planar em sequência, no máximo MIX_HZ amostras; resolve quando o encoder pode receber mais. */
+  encode(pcm: readonly Float32Array[]): Promise<void>;
+  finish(): Promise<SoundEncoderOutput>;
+}
+
 /** O que o exportVideo usa de fora: o desenho, o encoder e a pergunta do Cancel (o renderer liga ao Chromium; os testes, a falsos). */
 export interface VideoExportDeps {
   /** O quadro k desenhado, opaco, movie.width × movie.height (outro tamanho: erro). */
@@ -139,6 +149,8 @@ export interface VideoExportDeps {
   gate(): 'go' | 'stop' | Promise<'go' | 'stop'>;
   /** Depois de cada quadro entregue (1..total). */
   progress(done: number, total: number): void;
+  /** Ausente = vídeo sem faixa de som. */
+  readonly sound?: VideoSoundDeps;
 }
 
 export interface VideoExportResult {
@@ -153,21 +165,37 @@ export interface VideoExportResult {
  * Para k = 0..frameCount−1: gate (stop encerra) → render(k) → encode(image, k, isVideoKeyFrame(k)) → progress(k+1, N). Depois finish(); o número de amostras tem de ser
  * o de quadros entregues e a primeira tem de ser chave (senão erro). Com 1 quadro ou mais: muxMp4 ou muxWebm com movie.width × movie.height, movie.fps, o description e a
  * cor do encoder. Rejeita com o erro de render, encode ou finish (sem bytes).
+ *
+ * Com `deps.sound`, depois de cada imagem vai o som do quadro dela (quem entregou a imagem entrega o som até o fim), com o silêncio de SOUND_PADDING antes do
+ * primeiro e depois do último quadro entregue: o som de um vídeo parado no meio acaba onde a imagem acaba.
  */
 export async function exportVideo(movie: VideoMovie, deps: VideoExportDeps): Promise<VideoExportResult> {
   let frames = 0;
+  const sound = deps.sound;
+  const mixer = sound && movieMixer(sound.sound);
+  const padding = SOUND_PADDING[movie.format];
+  const silence = (count: number) => Array.from({ length: sound!.sound.channels }, () => new Float32Array(count));
   for (let k = 0; k < movie.frameCount; k++) {
     if ((await deps.gate()) === 'stop') break;
     const image = deps.render(k);
     if (image.width !== movie.width || image.height !== movie.height) throw new Error(`Quadro ${k + 1} do vídeo com ${image.width}x${image.height} (esperado ${movie.width}x${movie.height})`);
     await deps.encode(image, k, isVideoKeyFrame(k));
+    if (sound) {
+      if (k === 0 && padding.lead) await sound.encode(silence(padding.lead));
+      for (let at = movieSampleAt(k, movie.fps), end = movieSampleAt(k + 1, movie.fps); at < end; at += MIX_HZ) {
+        await sound.encode(mixer!.next(Math.min(MIX_HZ, end - at)));
+      }
+    }
     frames++;
     deps.progress(frames, movie.frameCount);
   }
+  if (sound && frames > 0) await sound.encode(silence(padding.tail));
   const output = await deps.finish();
+  const audio = await sound?.finish();
   if (frames === 0) return { bytes: null, frames: 0, complete: false };
   if (output.samples.length !== frames) throw new Error(`O encoder devolveu ${output.samples.length} amostras para ${frames} quadros`);
   if (!output.samples[0]!.key) throw new Error('A primeira amostra do encoder não é um quadro-chave');
   const video = { width: movie.width, height: movie.height, fps: movie.fps, description: output.description, color: output.color, samples: output.samples };
-  return { bytes: movie.format === 'mp4' ? muxMp4(video) : muxWebm(video, 'V_VP9'), frames, complete: frames === movie.frameCount };
+  const track = audio && encodedSoundOf(movie.format, sound!.sound.channels, movieSampleAt(frames, movie.fps), audio);
+  return { bytes: movie.format === 'mp4' ? muxMp4(video, track) : muxWebm(video, 'V_VP9', track), frames, complete: frames === movie.frameCount };
 }

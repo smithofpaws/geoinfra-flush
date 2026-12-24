@@ -18,6 +18,34 @@ export type ObjectTag =
 
 const hex2 = (n: number) => n.toString(16).padStart(2, '0');
 
+/** u16 que anuncia o índice de 32 bits (classe já vista com o bit 31 ligado, senão referência). */
+export const LONG_INDEX_MARK = 0x7fff;
+
+export type RawObjectTag =
+  | { readonly kind: 'null'; readonly size: 2 }
+  | { readonly kind: 'newClass'; readonly size: 2 } // só os 2 bytes ff ff; schema, tamanho e nome vêm depois
+  | { readonly kind: 'class'; readonly classIndex: number; readonly size: 2 | 6 }
+  | { readonly kind: 'ref'; readonly index: number; readonly size: 2 | 6 };
+
+/**
+ * A marca de objeto em `at`, sem consumir nem registrar; null = os bytes acabam antes da marca inteira (2 ou 6 bytes).
+ * Índice até 0x7FFE em 16 bits (bit 15 = objeto de classe já vista); de 0x7FFF em diante, `7fff` + u32 (bit 31 = classe).
+ * `ff ff` é sempre classe nova, nunca a classe 0x7FFF.
+ */
+export function rawObjectTag(data: Uint8Array, at: number): RawObjectTag | null {
+  if (at + 2 > data.length) return null;
+  const w = data[at]! | (data[at + 1]! << 8);
+  if (w === 0) return { kind: 'null', size: 2 };
+  if (w === 0xffff) return { kind: 'newClass', size: 2 };
+  if (w === LONG_INDEX_MARK) {
+    if (at + 6 > data.length) return null;
+    const v = (data[at + 2]! | (data[at + 3]! << 8) | (data[at + 4]! << 16) | (data[at + 5]! << 24)) >>> 0;
+    return v >= 0x80000000 ? { kind: 'class', classIndex: v - 0x80000000, size: 6 } : { kind: 'ref', index: v, size: 6 };
+  }
+  if (w & 0x8000) return { kind: 'class', classIndex: w & 0x7fff, size: 2 };
+  return { kind: 'ref', index: w, size: 2 };
+}
+
 export class ArchiveReader {
   pos = 0;
   readonly length: number;
@@ -145,9 +173,14 @@ export class ArchiveReader {
   /** Lê a marca de objeto e registra classe nova e objeto novo no contador da stream; `bind` associa o objeto lido ao índice. */
   objectTag(): ObjectTag {
     const at = this.pos;
-    const w = this.u16();
-    if (w === 0) return { kind: 'null' };
-    if (w === 0xffff) {
+    const t = rawObjectTag(this.data, at);
+    if (t === null) throw new FlaReadError(`Fim da stream: faltam ${Math.max(0, this.length - at) < 2 ? 2 : 6} bytes da marca`, at);
+    if (t.kind === 'null') {
+      this.pos += t.size;
+      return { kind: 'null' };
+    }
+    if (t.kind === 'newClass') {
+      this.pos += t.size;
       this.u16(); // schema
       const n = this.u16();
       const name = String.fromCharCode(...this.bytes(n));
@@ -155,13 +188,15 @@ export class ArchiveReader {
       this.classes.set(this.counter++, name);
       return { kind: 'new', className: name, index: this.counter++ };
     }
-    if (w & 0x8000) {
-      const className = this.classes.get(w & 0x7fff);
-      if (className === undefined) throw new FlaReadError(`Marca ${w.toString(16)} fora das classes vistas`, at);
+    if (t.kind === 'class') {
+      const className = this.classes.get(t.classIndex);
+      if (className === undefined) throw new FlaReadError(`Marca ${t.classIndex.toString(16)} fora das classes vistas`, at);
+      this.pos += t.size;
       return { kind: 'new', className, index: this.counter++ };
     }
-    if (!this.objects.has(w)) throw new FlaReadError(`Referência ${w} a objeto não lido`, at);
-    return { kind: 'ref', index: w, target: this.objects.get(w) };
+    if (!this.objects.has(t.index)) throw new FlaReadError(`Referência ${t.index} a objeto não lido`, at);
+    this.pos += t.size;
+    return { kind: 'ref', index: t.index, target: this.objects.get(t.index) };
   }
 
   bind(index: number, target: unknown): void {

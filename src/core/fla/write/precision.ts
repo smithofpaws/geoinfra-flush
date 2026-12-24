@@ -11,10 +11,11 @@ import type { TextField } from '../../text/field';
 import { ArchiveWriter } from './archiveWriter';
 import { IDENTITY_FLA_MATRIX } from './elements';
 import { documentDifference } from '../../documentDiff';
-import { type BitmapItem, type Doc, type GroupElement, type Keyframe, type Layer, type MediaItem, type SoundItem, type SymbolItem, type Timeline, soundWithoutMedia, timelineFrameCount, withFrameSound } from '../../document';
+import { type BitmapItem, type Doc, type GroupElement, type Keyframe, type Layer, type MediaItem, type SoundItem, type SymbolItem, type Timeline, type VideoItem, soundWithoutMedia, timelineFrameCount, withFrameSound } from '../../document';
 import { layerCounters } from '../../layers';
-import { FACTORY_PUBLISH } from '../../publish';
+import { FACTORY_PUBLISH, setPublishSettings } from '../../publish';
 import type { BitmapFill, Edge, Fill, Shape, Stroke } from '../../shape';
+import { strokePaintOf, withStrokePaint } from '../../shape';
 import { MISSING_BITMAP_FILL_COLOR } from '../../bitmapFill';
 import { resolveInstances } from '../../symbol';
 import { flaSoundFieldsOf, previewOf, samplesFromPreview, previewStep, soundCompressionFromFla } from '../mediaRecord';
@@ -56,10 +57,14 @@ const fillOf = (f: Fill | null, ids: Ids): Fill | null => {
 };
 
 /** O arquivo guarda pontas, cantos e limite do canto sempre explícitos: o traço sem valor (os padrões do original) volta com eles. */
-const strokeOf = (s: Stroke | null): Stroke | null => (s ? { ...s, cap: s.cap ?? 'round', join: s.join ?? 'round', miterLimit: s.miterLimit ?? 3 } : s);
+const strokeOf = (s: Stroke | null, ids: Ids): Stroke | null => {
+  if (!s) return s;
+  const styled = { ...s, cap: s.cap ?? 'round', join: s.join ?? 'round', miterLimit: s.miterLimit ?? 3 };
+  return s.bitmap ? withStrokePaint(styled, fillOf(strokePaintOf(s), ids)!) : styled;
+};
 
 function shapeOf(s: Shape, ids: Ids): Shape {
-  return { ...s, edges: s.edges.map((e): Edge => ({ ...e, left: fillOf(e.left, ids), right: fillOf(e.right, ids), stroke: strokeOf(e.stroke) })) };
+  return { ...s, edges: s.edges.map((e): Edge => ({ ...e, left: fillOf(e.left, ids), right: fillOf(e.right, ids), stroke: strokeOf(e.stroke, ids) })) };
 }
 
 interface Ids {
@@ -116,6 +121,14 @@ function elementOf(g: GroupElement, ids: Ids, parent: Matrix): GroupElement | nu
     const { lastSelection: _l, beforeEnvelope: _e, ...plain } = rest;
     return { ...plain, bitmap: { mediaId, width: g.bitmap.width, height: g.bitmap.height }, ...q, ...p } as GroupElement;
   }
+  if (g.video) {
+    // A instância de um vídeo que o arquivo leva volta citando o item pelo id novo, com a caixa no twip; sem item, some (o leitor também a tira).
+    const mediaId = ids.media.get(g.video.mediaId);
+    if (mediaId === undefined) return null;
+    const { lastSelection: _l, beforeEnvelope: _e, ...plain } = rest;
+    const twip = (px: number): number => Math.round(px * 20) / 20;
+    return { ...plain, video: { mediaId, width: twip(g.video.width), height: twip(g.video.height), ...(g.video.name ? { name: g.video.name } : {}) }, ...q, ...p } as GroupElement;
+  }
   if (instance) {
     // Filters, Blending e Cache as bitmap vão no arquivo (só no Movie Clip e no Button: o modelo não os guarda no Graphic); filtros pelo codec, Normal e desligado como ausentes.
     const { filters, blendMode, cacheAsBitmap, ...kept } = instance;
@@ -167,10 +180,11 @@ function timelineOf(t: Timeline, name: string, ids: Ids, nextId: () => string): 
 }
 
 /** O item de Library como o arquivo o guarda e o leitor o devolve: id novo, pasta remapeada, o que o registro não leva (data 0, origem vazia, qualidade fora do Photo) tirado. */
-function mediaOf(m: BitmapItem | SoundItem, id: string, ids: Ids): MediaItem {
+function mediaOf(m: BitmapItem | SoundItem | VideoItem, id: string, ids: Ids): MediaItem {
   const { folder, modified, sourcePath, ...rest } = m;
   const f = folder ? ids.folder.get(folder) : undefined;
   const place = { id, ...(f ? { folder: f } : {}), ...(modified ? { modified } : {}), ...(sourcePath ? { sourcePath } : {}) };
+  if (m.kind === 'video') return { ...(rest as Omit<VideoItem, 'folder' | 'modified' | 'sourcePath'>), ...place } as VideoItem;
   if (m.kind === 'bitmap') {
     const { quality: _q, ...bitmap } = rest as Omit<BitmapItem, 'folder' | 'modified' | 'sourcePath'>;
     return { ...bitmap, ...place, ...(m.compression === 'photo' && m.quality !== undefined ? { quality: m.quality } : {}) } as BitmapItem;
@@ -220,9 +234,9 @@ export function canonicalForFla(doc: Doc, _omissions?: FlaSaveOmissions): Doc {
     ...(folders.length > 0
       ? { libraryFolders: folders.map((f, i) => ({ id: `fld-${i + 1}`, name: f.name, ...(f.folder && ids.folder.get(f.folder) ? { folder: ids.folder.get(f.folder)! } : {}) })) }
       : {}),
-    ...(publish && publish.script !== 3 ? { publish: { ...FACTORY_PUBLISH, script: publish.script } } : {}),
   };
-  return resolveInstances(out);
+  const withPublish = publish ? setPublishSettings(out, { ...FACTORY_PUBLISH, script: publish.script, audioStream: publish.audioStream, audioEvent: publish.audioEvent, overrideSounds: publish.overrideSounds }) : out;
+  return resolveInstances(withPublish);
 }
 
 /** null = iguais: documentDifference exato entre o original canônico e o relido, com as matrizes na grade do arquivo. */

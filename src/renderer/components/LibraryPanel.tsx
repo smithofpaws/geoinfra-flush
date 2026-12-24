@@ -20,7 +20,7 @@ import { libraryPreviewBox, libraryPreviewFit, type SymbolKind } from '../../cor
 import { withHatchLibrary } from '../hatchStore';
 import { symbolFrameContent } from '../../core/looping';
 import { drawElements, drawShape } from '../drawShape';
-import { Icon } from '../icons';
+import { Icon, TOOLBAR_ICONS } from '../icons';
 import { uiColor } from '../uiColor';
 import { UiThemeContext } from '../themeActions';
 
@@ -84,9 +84,9 @@ export function SymbolPreview({ item, library, onPress, onDoubleClick, fitElemen
 
 /**
  * O preview de uma mídia: o bitmap encaixado e centrado, sem ampliar, sobre o fundo branco; o som como a onda azul-clara (estéreo em duas
- * faixas, o esquerdo em cima; mono numa) com os botões de tocar e parar, inertes (nada toca). `height` é a do preview na janela de propriedades; `bare` tira os botões (na janela, Test e Stop ficam na coluna).
+ * faixas, o esquerdo em cima; mono numa) com os botões de parar e tocar (o do estado em que está fica apagado). `height` é a do preview na janela de propriedades; `bare` tira os botões (na janela, Test e Stop ficam na coluna).
  */
-export function MediaPreview({ item, height, bare }: { item: Exclude<MediaItem, FontItem>; height?: number; bare?: boolean }) {
+export function MediaPreview({ item, height, bare, playing, onToggle }: { item: Exclude<MediaItem, FontItem>; height?: number; bare?: boolean; playing?: boolean; onToggle?: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const tick = useBitmapTick();
   // A onda do som lê um token na hora de desenhar, então se repinta quando o tema muda.
@@ -103,6 +103,8 @@ export function MediaPreview({ item, height, bare }: { item: Exclude<MediaItem, 
     canvas.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    // O vídeo embutido não tem prévia (a imagem não é decodificada).
+    if (item.kind === 'video') return;
     if (item.kind === 'bitmap') {
       const image = bitmapStoredImage(activeBitmap(item.id) ?? item);
       if (!image) return;
@@ -128,8 +130,8 @@ export function MediaPreview({ item, height, bare }: { item: Exclude<MediaItem, 
       <canvas ref={ref} className="library-preview" style={{ width: '100%', height: height ?? 36 }} />
       {item.kind === 'sound' && !bare && (
         <div className="library-media-buttons">
-          <button aria-label="Play" title="Play" onClick={() => {}}>{'\u25b6'}</button>
-          <button aria-label="Stop" title="Stop" onClick={() => {}}>{'\u25a0'}</button>
+          <button aria-label="Stop" title="Stop" disabled={!playing} onClick={onToggle}>{TOOLBAR_ICONS.stop}</button>
+          <button aria-label="Play" title="Play" disabled={playing} onClick={onToggle}>{TOOLBAR_ICONS.play}</button>
         </div>
       )}
     </div>
@@ -142,6 +144,7 @@ function rowIcon(row: LibraryRow): ReactNode {
   if (row.kind === 'bitmap') return Icon.bitmap;
   if (row.kind === 'sound') return Icon.sound;
   if (row.kind === 'font') return Icon.font;
+  if (row.kind === 'video') return Icon.video;
   return SYMBOL_ICONS[row.hatch ? 'hatch' : row.symbolType!];
 }
 
@@ -205,6 +208,9 @@ export function LibraryPanel(props: {
   onOpenMedia?: (id: string) => void;
   /** O botão New Symbol (o mesmo do Ctrl+F8). */
   onNewSymbol?: () => void;
+  /** O preview do som mostrado está tocando, e o ▶/■ dele. */
+  soundPlaying?: boolean;
+  onToggleSound?: () => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -363,7 +369,7 @@ export function LibraryPanel(props: {
           onMouseDown={currentEntry.item.kind === 'bitmap' ? (e) => beginPress(e, { id: currentEntry.item.id }, true) : undefined}
           onDoubleClick={() => props.onOpenMedia?.(currentEntry.item.id)}
         >
-          <MediaPreview item={currentEntry.item as Exclude<MediaItem, FontItem>} />
+          <MediaPreview item={currentEntry.item as Exclude<MediaItem, FontItem>} playing={props.soundPlaying} onToggle={props.onToggleSound} />
         </div>
       ) : (
         <SymbolPreview

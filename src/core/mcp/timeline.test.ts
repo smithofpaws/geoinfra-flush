@@ -384,12 +384,47 @@ describe('quadros e keyframes', () => {
     const before = s.now();
     expect(s.err('set_frame_sound', { layer: 0, frame: 1, name: 'nada.wav' })).toBe('Sound "nada.wav" is not in the library of Untitled-1.');
     expect(s.err('set_frame_sound', { layer: 0, frame: 1, loop: true, repeat: 2 })).toMatch(/loop: true cannot be used with repeat/);
-    expect(s.err('set_frame_sound', { layer: 0, frame: 1 })).toMatch(/at least one of name, sync, loop and repeat/);
+    expect(s.err('set_frame_sound', { layer: 0, frame: 1 })).toMatch(/at least one of name, effect, in, out, envelope, sync, loop and repeat/);
     expect(s.err('set_frame_sound', { layer: 0, frame: 1, name: 'alfa.wav' })).toBe('2 library items are named "alfa.wav"; use the id.');
     expect(s.err('set_frame_sound', { layer: 0, frame: 30, sync: 'start' })).toBe('Layer "Top" has no frames in that range.');
     expect(s.now()).toEqual(before);
     // O caminho com a pasta resolve o nome repetido.
     expect(layersOf(s.stateOk('set_frame_sound', { layer: 0, frame: 1, name: 'Pasta/alfa.wav' }).after)[0]!.keyframes[0]!.sound!.mediaId).toBe('media-2');
+  });
+
+  const twoSeconds = (): Doc => ({ ...plain(), media: [{ kind: 'sound', id: 'media-1', name: 'dois.wav', rate: 2, bits: 16, stereo: false, sampleCount: 44100, samples: new Uint8Array(88200) }] });
+
+  it('set_frame_sound define Effect, envelope, In e Out num passo', () => {
+    const s = session(twoSeconds());
+    const soundOf = (st: FramesStageState) => layersOf(st)[0]!.keyframes[0]!.sound!;
+    const fade = s.stateOk('set_frame_sound', { layer: 0, frame: 1, name: 'dois.wav', effect: 'fadeIn' });
+    expect(fade.action).toBe('frames.sound');
+    expect(soundOf(fade.after)).toMatchObject({ effect: 'fadeIn', envelope: [{ at: 0, left: 0, right: 0 }, { at: 22050, left: 32768, right: 32768 }] });
+    const shaped = s.stateOk('set_frame_sound', { layer: 0, frame: 1, in: 0.5, out: 99, envelope: [{ time: 0, left: 100, right: 0 }, { time: 1, left: 50, right: 200 }], sync: 'stream' });
+    expect(soundOf(shaped.after)).toMatchObject({ effect: 'custom', in: 22050, out: 88200, sync: 'stream', envelope: [{ at: 0, left: 32768, right: 0 }, { at: 44100, left: 16384, right: 65536 }] });
+    // Os pontos de um Effect pronto dão o nome dele.
+    expect(soundOf(s.stateOk('set_frame_sound', { layer: 0, frame: 1, envelope: [{ time: 0, left: 100, right: 0 }] }).after).effect).toBe('left');
+    expect(s.err('set_frame_sound', { layer: 0, frame: 1, envelope: [{ time: 0, left: 100, right: 0 }] })).toBe('Nothing changed.');
+  });
+
+  it('recusa envelope inválido com o caminho do campo', () => {
+    const s = session(twoSeconds());
+    s.stateOk('set_frame_sound', { layer: 0, frame: 1, name: 'dois.wav' });
+    const before = s.now();
+    const err = (args: Record<string, unknown>): string => s.err('set_frame_sound', { layer: 0, frame: 1, ...args });
+    const p = { time: 0, left: 1, right: 1 };
+    expect(err({ envelope: [p, p, { ...p, left: 201 }] })).toMatch(/envelope\[2\]\.left must be a number from 0 to 200/);
+    expect(err({ envelope: [{ ...p, time: Infinity }] })).toMatch(/envelope\[0\]\.time/);
+    expect(err({ envelope: [{ ...p, pan: 1 }] })).toMatch(/unknown field envelope\[0\]\.pan/);
+    expect(err({ envelope: [7] })).toMatch(/envelope\[0\] must be an object/);
+    expect(err({ envelope: [{ ...p, time: 1 }, p] })).toMatch(/envelope\[1\]\.time must not be smaller/);
+    expect(err({ envelope: [] })).toMatch(/at least 1 item/);
+    expect(err({ envelope: Array(9).fill(p) })).toMatch(/at most 8 items/);
+    expect(err({ envelope: [p], effect: 'fadeIn' })).toMatch(/other than custom/);
+    expect(err({ in: 1.5, out: 1 })).toMatch(/in must be before out/);
+    expect(err({ in: 5 })).toMatch(/in must be before out/);
+    expect(err({ name: '', effect: 'left' })).toMatch(/need a sound/);
+    expect(s.now()).toEqual(before);
   });
 
   it('set_frame_label: nome, comentário, âncora e tirar; quadro além do fim é erro', () => {

@@ -2,16 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import { checkVideoFields, openVideoFields, setMaintainAspect, typeVideoHeight, typeVideoQuality, typeVideoWidth, type VideoFields } from '../../core/exportDialog';
 import { exportProgressKey } from '../../core/exportJob';
 import { VIDEO_CANCEL_QUESTION, VIDEO_TITLES } from '../../core/videoExport';
+import { VIDEO_SOUND_LABEL, VIDEO_SOUND_LIST, type VideoSound } from '../../core/videoSound';
 import type { ExportProgress } from '../exportProgress';
 import type { ExportVideoRequest } from '../publishActions';
 
 /**
  * A janela Export MP4 Video / Export WebM Video, no estilo da Export Windows AVI do original: Dimensions (Width X Height pixels, rótulos em cima), Maintain aspect ratio
- * e Quality; OK e Cancel empilhados à direita. Os campos andam juntos pelo core (exportDialog.ts); o componente só repassa o que se digita. Enter = OK e Esc = Cancel, menos
+ * e Quality, e por último o Sound format; OK e Cancel empilhados à direita. Os campos andam juntos pelo core (exportDialog.ts); o componente só repassa o que se digita. Enter = OK e Esc = Cancel, menos
  * com um aviso aberto (a janela fica atrás dele).
  */
 export function ExportVideoDialog({ request }: { request: ExportVideoRequest }) {
   const [fields, setFields] = useState<VideoFields>(() => openVideoFields(request.options, request.doc));
+  const [sound, setSound] = useState<VideoSound>(request.sound);
+  const soundNow = useRef(sound);
+  soundNow.current = sound;
   const alertOpen = useRef(false);
   const closed = useRef(false);
   const latest = useRef(fields);
@@ -32,7 +36,7 @@ export function ExportVideoDialog({ request }: { request: ExportVideoRequest }) 
       return;
     }
     closed.current = true;
-    request.answer({ size: checked.size, quality: checked.quality });
+    request.answer({ size: checked.size, quality: checked.quality, sound: soundNow.current });
   };
 
   useEffect(() => {
@@ -85,6 +89,14 @@ export function ExportVideoDialog({ request }: { request: ExportVideoRequest }) 
               <span className="exp-label">Quality:</span>
               {text('quality', fields.qualityText, (v) => setFields((f) => typeVideoQuality(f, v)))}
             </div>
+            <label className="exp-video-sound">
+              <span className="exp-label">{VIDEO_SOUND_LABEL}</span>
+              <select className="exp-select" data-field="sound" value={sound} onChange={(e) => setSound(e.target.value as VideoSound)}>
+                {VIDEO_SOUND_LIST.map((i) => (
+                  <option key={i.value} value={i.value}>{i.label}</option>
+                ))}
+              </select>
+            </label>
           </div>
           <div className="exp-video-buttons">
             <button type="button" className="modal-button default" data-answer="ok" onClick={() => void ok()}>OK</button>

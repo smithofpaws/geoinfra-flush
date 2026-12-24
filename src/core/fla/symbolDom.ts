@@ -5,6 +5,7 @@ import { colorTransformOf } from '../colorEffect';
 import { colorEffectFromRef } from '../colorEffectScenario';
 import { filterFromRef } from '../filterScenario';
 import type { Doc, GroupElement, Keyframe, LibraryFolder, Timeline } from '../document';
+import { videoBox } from '../embeddedVideo';
 
 export interface DomKeyframe {
   readonly start: number; // a partir de 1
@@ -17,7 +18,7 @@ export interface DomLayer {
   readonly keyframes: readonly DomKeyframe[];
 }
 export interface DomInstance {
-  readonly instanceType: 'symbol' | 'bitmap';
+  readonly instanceType: 'symbol' | 'bitmap' | 'embedded video';
   readonly libraryItem: string;
   readonly symbolType?: string;
   readonly element: GroupElement;
@@ -50,7 +51,9 @@ function layersOf(doc: Doc, timeline: Timeline): DomLayer[] {
         ? [{ instanceType: 'symbol', libraryItem: symbolPath.get(e.instance.symbolId) ?? '?', symbolType: SYMBOL_NAMES[e.instance.type], element: e }]
         : e.bitmap
           ? [{ instanceType: 'bitmap', libraryItem: mediaPath.get(e.bitmap.mediaId) ?? '?', element: e }]
-          : [],
+          : e.video
+            ? [{ instanceType: 'embedded video', libraryItem: mediaPath.get(e.video.mediaId) ?? '?', element: e }]
+            : [],
     );
   return timeline.layers.map((l) => ({
     name: l.name,
@@ -100,6 +103,14 @@ function instanceDifferences(ours: DomInstance, e: Json, where: string): string[
   if (el.bitmap) {
     if (e.hPixels !== undefined && el.bitmap.width !== e.hPixels) out.push(`${where}: largura ${el.bitmap.width} em vez de ${e.hPixels}`);
     if (e.vPixels !== undefined && el.bitmap.height !== e.vPixels) out.push(`${where}: altura ${el.bitmap.height} em vez de ${e.vPixels}`);
+    return out;
+  }
+  if (el.video) {
+    // A caixa do original é a do vídeo levada pela matriz: [esquerda, cima, largura, altura] em px.
+    const box = videoBox(el)!;
+    const have = [box.minX, box.minY, box.maxX - box.minX, box.maxY - box.minY];
+    if (Array.isArray(e.box)) e.box.forEach((v: number, i: number) => !near(have[i]!, v, 0.06) && out.push(`${where}: caixa[${i}] ${have[i]} em vez de ${v}`));
+    if ((el.video.name ?? '') !== (e.name ?? '')) out.push(`${where}: nome "${el.video.name ?? ''}" em vez de "${e.name ?? ''}"`);
     return out;
   }
   const inst = el.instance!;

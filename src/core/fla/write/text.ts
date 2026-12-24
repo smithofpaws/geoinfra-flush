@@ -38,10 +38,13 @@ function embeddedMarks(field: TextField): number {
 
 /**
  * O PostScript que o gravador escreve quando o trecho não tem um (texto vindo de um .fla do CS3, cujo registro só guarda a família e os flags):
- * o original deduz Negrito e Itálico do nome PostScript, então "Arial" com Negrito ligado voltaria regular. Estilo normal e fonte de dispositivo gravam a família.
+ * o original deduz Negrito e Itálico do nome PostScript, então "Arial" com Negrito ligado voltaria regular. Estilo normal, fonte de dispositivo e fonte de
+ * bitmap (sem nome PostScript: o original regrava o System negrito de um arquivo antigo como "System", e "System-Bold" abre o Font Mapping) gravam a família.
  */
+const BITMAP_FONTS: ReadonlySet<string> = new Set(['System']);
+
 export function derivedPostScript(face: string, bold: boolean, italic: boolean): string {
-  if (face.startsWith('_') || (!bold && !italic)) return face;
+  if (face.startsWith('_') || (!bold && !italic) || BITMAP_FONTS.has(face)) return face;
   const style = `${bold ? 'Bold' : ''}${italic ? 'Italic' : ''}`;
   if (face === 'Arial') return `Arial-${style}MT`;
   if (face === 'Times New Roman') return `TimesNewRomanPS-${style}MT`;

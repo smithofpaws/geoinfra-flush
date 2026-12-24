@@ -4,7 +4,7 @@
 // symbol.test.ts. Precedente: timelineActions.ts.
 import { useRef, useState } from 'react';
 import { applyBitmapProperties, bitmapPropertiesForm, QUALITY_INTEGER_TEXT, QUALITY_RANGE_TEXT } from '../core/bitmapProperties';
-import type { FontItem, MediaItem } from '../core/document';
+import type { FontItem, MediaItem, VideoItem } from '../core/document';
 import { confirmFontSymbolDialog, openFontItemDialog, openNewFontDialog, type FontSymbolDialog } from '../core/text/fontSymbol';
 import type { FontEnvironment } from '../core/text/fonts';
 import type { TextToolAttributes } from '../core/text/textTool';
@@ -59,6 +59,8 @@ import {
 import { frameContentAt, type Doc } from '../core/document';
 import { publishSettingsOf } from '../core/publish';
 import { applySoundProperties, soundPropertiesForm } from '../core/soundProperties';
+import { multiPropertiesDialog } from './multiPropertiesActions';
+import { multiPropertiesTarget } from '../core/multiProperties';
 import { importBitmap, importSound, inspectBitmap, updateBitmap, updateSound } from './mediaSourceActions';
 import type { CheckpointBefore } from './components/StageArea';
 import type { BitmapDialogState, SoundDialogState } from './components/MediaDialogs';
@@ -72,6 +74,8 @@ interface Args {
   checkpoint: (action: StepAction, before?: CheckpointBefore) => void;
   /** Cancel e Esc da janela descartam os passos desfeitos (discardFuture no histórico do App). */
   discardRedo: () => void;
+  /** Troca o documento de cada passo do Desfazer (mapStates no histórico do App): o OK e o Cancel da janela de vários bitmaps. */
+  rewriteHistory: (f: (doc: Doc) => Doc) => void;
   endNudge: () => void;
   /**
    * Com a edição de símbolo aberta, apagar da Library passa por aqui em vez de `setState`: `next` é o estado já sem os itens, `before` o
@@ -108,7 +112,7 @@ export interface SymbolActions {
   selectUnused: () => void;
   /** Duplicate do menu: a janela Duplicate Symbol do símbolo `id`. */
   openDuplicate: (id: string) => void;
-  /** Symbol Properties: um símbolo abre a janela; pasta, nada ou 2+: nada. */
+  /** Properties: um item abre a janela dele, dois ou mais a de vários; uma pasta só ou nada: nada. */
   openSymbolProperties: (ids: readonly string[]) => void;
   /** Library > New Font...: a janela Font Symbol Properties; o OK grava "Create New Font Symbol". */
   openNewFont: () => void;
@@ -287,7 +291,7 @@ export function useSymbolActions(args: Args): SymbolActions {
   };
 
   /** As janelas Bitmap Properties e Sound Properties: o formulário, o OK (regra do core) e a leitura de arquivo do Update e do Import... (mediaSourceActions). */
-  const openMedia = (media: Exclude<MediaItem, FontItem>) => {
+  const openMedia = (media: Exclude<MediaItem, FontItem | VideoItem>) => {
     const documentQuality = publishSettingsOf(latest.current.state.doc).jpegQuality;
     const deps = (tell: (text: string) => Promise<void>) => ({ documentPath: latest.current.documentPath, tell });
     if (media.kind === 'bitmap') {
@@ -318,6 +322,7 @@ export function useSymbolActions(args: Args): SymbolActions {
       kind: 'media',
       item: media,
       form: soundPropertiesForm(media),
+      audioEvent: publishSettingsOf(latest.current.state.doc).audioEvent,
       ok: (form) => {
         const result = applySoundProperties(latest.current.state.doc, media.id, form);
         if ('refused' in result) return result.refused === 'taken' ? nameTakenText(form.name) : null;
@@ -364,9 +369,26 @@ export function useSymbolActions(args: Args): SymbolActions {
   const openSymbolProperties = (ids: readonly string[]) => {
     const a = latest.current;
     const id = ids[0];
+    // Dois ou mais itens (a pasta conta): a janela de vários.
+    const target = dialog ? null : multiPropertiesTarget(a.state.doc, ids);
+    if (target) {
+      const view = { documentQuality: publishSettingsOf(a.state.doc).jpegQuality, audioEvent: publishSettingsOf(a.state.doc).audioEvent, kinds: symbolKindList(a.hatchOn()) };
+      setDialog(
+        multiPropertiesDialog(target, view, {
+          doc: () => latest.current.state.doc,
+          show: (doc) => latest.current.setState({ ...latest.current.state, doc }),
+          commit,
+          rewriteHistory: (f) => latest.current.rewriteHistory(f),
+          close: () => setDialog(null),
+        }),
+      );
+      return;
+    }
     // Bitmap e som abrem a janela de propriedades dele, editável: o OK grava "Bitmap Properties" ou "Sound Properties"; Cancel, Update, Import... e Test não gravam.
     const media = ids.length === 1 && id !== undefined ? (a.state.doc.media ?? []).find((m) => m.id === id) : undefined;
     if (!dialog && media) {
+      // O vídeo embutido não abre janela: o Properties dele fica inerte até quem o mostra.
+      if (media.kind === 'video') return;
       if (media.kind === 'font') openFontItem(media);
       else openMedia(media);
       return;

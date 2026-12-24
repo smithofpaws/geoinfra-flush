@@ -25,7 +25,9 @@ import { exportTooLarge } from '../core/exportImage';
 import { exportProgressTitle, exportStepsTotal, type ExportJob } from '../core/exportJob';
 import { HTML_PROGRESS_TITLE, htmlStepsTotal, htmlTestMovieLines, testMovieHtmlOptions } from '../core/htmlCanvas/exportHtml';
 import { gifAreas, gifMovieOf } from '../core/gifExport';
-import { hatchOutputLines, type HatchConversionReport } from '../core/hatchConvert';
+import { swfOutputLines } from '../core/swfExport';
+import { proposedVideoSound, type VideoSound } from '../core/videoSound';
+import { hatchOutputLines } from '../core/hatchConvert';
 import {
   ALL_MOVIE_FORMATS,
   exportMovieFilters,
@@ -71,6 +73,8 @@ export interface PublishActionsDeps {
   doc(): Doc;
   /** O documento do Test Scene (testSceneDocument(savedDocument(), cena atual, símbolo em edição)): só a cena atual, ou a Timeline do símbolo aberto. */
   testSceneDoc(): { readonly doc: Doc; readonly name: string };
+  /** O índice da cena aberta (também com um símbolo em edição). */
+  openScene(): number;
   /** OK e Publish de dentro: setDoc(setPublishSettings) + setFile(markChanged) se mudou; nunca checkpoint. */
   apply(s: PublishSettings): void;
   /** Abre a janela File Info (a do File > File Info...). */
@@ -101,13 +105,21 @@ export interface PublishSettingsRequest {
 }
 
 /** A janela Export MP4 Video / Export WebM Video. */
+export interface VideoAnswer {
+  readonly size: VideoSize;
+  readonly quality: number;
+  readonly sound: VideoSound;
+}
+
 export interface ExportVideoRequest {
   readonly format: VideoFormat;
   readonly doc: { readonly width: number; readonly height: number };
   readonly options: VideoExportOptions;
   tell(text: string): Promise<void>;
+  /** O Sound format proposto pelos sons da cena aberta (não é lembrado). */
+  readonly sound: VideoSound;
   /** OK conferido (checkVideoFields) ou null (Cancel, Esc). */
-  answer(result: { size: VideoSize; quality: number } | null): void;
+  answer(result: VideoAnswer | null): void;
 }
 
 export interface PublishActions {
@@ -165,9 +177,10 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
 
   /** A janela Export MP4/WebM Video com a largura e a qualidade lembradas; Cancel = null. */
   const askVideo = (format: VideoFormat, prefs: ExportPrefs, doc: Doc) =>
-    new Promise<{ size: VideoSize; quality: number } | null>((resolve) => {
+    new Promise<VideoAnswer | null>((resolve) => {
       setVideoOptions({
         format,
+        sound: proposedVideoSound(doc, latest.current.openScene()),
         doc: { width: doc.width, height: doc.height },
         options: prefs.video,
         tell: (text) => latest.current.tell(text),
@@ -185,6 +198,12 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
     if (!written.ok) throw new Error(written.message);
   }
 
+  /** As linhas do Output do que foi gravado (a hachura, os sons que saíram em outro formato). */
+  function noteOutput(target: string, made: Parameters<typeof swfOutputLines>[1]): void {
+    const lines = swfOutputLines(fileNameOf(target), made);
+    if (lines.length) latest.current.output?.(lines);
+  }
+
   /**
    * A exportação de um filme (SWF, GIF, MP4 ou WebM) com a janela de progresso: o Worker desenha e codifica; enquanto a pergunta do
    * Cancel está aberta o gate dele fica pendente e nenhum passo novo anda; Yes fecha o arquivo com o que foi feito (o SWF: sem arquivo), No continua. O estado da janela e da
@@ -198,7 +217,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
       if (job.kind === 'gif' && !out?.bytes) throw new Error('A exportação do GIF não devolveu bytes');
       if (out?.bytes) {
         await writeOut(target, out.bytes);
-        if (out.hatch) latest.current.output?.(hatchOutputLines(fileNameOf(target), out.hatch));
+        noteOutput(target, out);
       }
     });
   }
@@ -237,7 +256,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
         api.setExportPrefs(serializeExportPrefs(prefs));
         // Um ciclo de espera para a janela de opções sumir antes do progresso.
         await new Promise((r) => setTimeout(r, 0));
-        await exportFile({ kind: 'video', doc, format: resolved.format, size: answer.size, quality: answer.quality }, target);
+        await exportFile({ kind: 'video', doc, format: resolved.format, size: answer.size, quality: answer.quality, sound: answer.sound }, target);
       } else {
         const options = await askGif(prefs, doc);
         if (!options) return;
@@ -276,7 +295,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
       let bytes: Uint8Array | null = null;
       let htmlText: string | null = null;
       let faces: readonly FontFaceInfo[] | undefined;
-      let hatch: HatchConversionReport | undefined;
+      let notes: Parameters<typeof swfOutputLines>[1] = {};
       // Nada marcado: nada a gravar, sem janela (como hoje).
       if (plan.total === 0) return { swfPath: null, swfBytes: null, htmlText, doc };
       const written = await withExportProgress(setProgress, PUBLISH_PROGRESS_TITLE, plan.total, (r) =>
@@ -286,7 +305,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
             const out = await r.run({ kind: 'swf', doc, settings: s, deviceFaces });
             bytes = out?.bytes ?? null;
             faces = out?.deviceFaces;
-            hatch = out?.hatch;
+            notes = out ?? {};
             return bytes;
           },
           write: async (path, data) => {
@@ -311,7 +330,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
       );
       // Um Yes: o que ficou gravado fica (o .swf novo e o .html antigo, ou nada), e a prévia não abre.
       if (written.length < plan.steps.length) return null;
-      if (hatch && targets.swf) latest.current.output?.(hatchOutputLines(fileNameOf(targets.swf), hatch));
+      if (targets.swf) noteOutput(targets.swf, notes);
       return { swfPath: targets.swf, swfBytes: bytes, htmlText, doc, ...(faces ? { deviceFaces: faces } : {}) };
     } catch (err) {
       await failed(fileNameOf(current), err);
@@ -421,7 +440,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
         const out = await r.run({ kind: 'swf', doc, settings: s, deviceFaces: true });
         if (!out?.bytes) return null;
         await writeOut(target, out.bytes);
-        if (out.hatch) latest.current.output?.(hatchOutputLines(fileNameOf(target), out.hatch));
+        noteOutput(target, out);
         return { bytes: out.bytes, faces: out.deviceFaces };
       });
       if (made) await openMovie(made.bytes, fileNameOf(target), doc, made.faces);
@@ -452,7 +471,7 @@ export function usePublishActions(deps: PublishActionsDeps): PublishActions {
       const tab = latest.current.testMovieTab?.() ?? null;
       const player = await loadPlayerSource();
       const options = testMovieHtmlOptions(title, latest.current.slideNumber?.() ?? false, start);
-      const made = await withExportProgress(setProgress, HTML_PROGRESS_TITLE, htmlStepsTotal(doc), async (r) => {
+      const made = await withExportProgress(setProgress, HTML_PROGRESS_TITLE, htmlStepsTotal(doc, options.includeSound), async (r) => {
         const out = await r.run({ kind: 'html', doc, options, player });
         if (!out?.bytes || !out.html) return null;
         return { page: out.bytes, html: out.html, hatch: out.hatch };

@@ -21,7 +21,7 @@ import {
   clearHistory,
   setLastReplay,
   type History,
-  type StepRecord,
+  type StepRecord, mapStates
 } from './history';
 import type { ReplayOp } from './replayOp';
 
@@ -611,5 +611,42 @@ describe('history: replay e Clear History', () => {
   it('clearHistory já vazio devolve o mesmo objeto', () => {
     const h = emptyHistory<number>();
     expect(clearHistory(h)).toBe(h);
+  });
+});
+
+describe('redoWith: o Refazer com campos trocados', () => {
+  interface S { sel: string; cur: number }
+  it('o Refazer devolve o estado de depois com os campos trocados e o Desfazer seguinte guarda esse estado', () => {
+    const before: S = { sel: 'a', cur: 0 };
+    const after: S = { sel: 'b', cur: 2 };
+    const h = record(emptyHistory<S>(), before, { name: 'Break Apart', redoWith: { sel: 'tudo', cur: 1 } });
+    const u = undo(h, after)!;
+    expect(u.present).toEqual(before);
+    const r = redo(u.history, u.present)!;
+    expect(r.present).toEqual({ sel: 'tudo', cur: 1 });
+    // o passo segue com o estado de antes e o redoWith; desfazer de novo volta ao de antes
+    expect(undo(r.history, r.present)!.present).toEqual(before);
+    expect(crossedStep(r.history, 'redo')!.redoWith).toEqual({ sel: 'tudo', cur: 1 });
+  });
+  it('o travel refaz pelo mesmo caminho e passo sem redoWith devolve o estado de depois', () => {
+    const h0 = record(emptyHistory<S>(), { sel: 'a', cur: 0 }, { name: 'x', redoWith: { cur: 3 } });
+    const h1 = record(h0, { sel: 'b', cur: 3 }, { name: 'y' });
+    const back = travel(h1, { sel: 'c', cur: 4 }, 0)!;
+    const fwd = travel(back.history, back.present, 2)!;
+    expect(fwd.present).toEqual({ sel: 'c', cur: 4 });
+    const mid = travel(back.history, back.present, 1)!;
+    expect(mid.present).toEqual({ sel: 'b', cur: 3 });
+  });
+});
+
+describe('mapStates', () => {
+  it('mapStates troca o estado dos passos feitos e desfeitos e mantém nome, id e soma', () => {
+    let h = record(record(emptyHistory<string>(), 'a', { name: 'um' }), 'b', { name: 'dois', merge: 'n' });
+    h = undo(record(h, 'c', { name: 'tres' }), 'd')!.history;
+    const out = mapStates(h, (s) => s.toUpperCase());
+    expect(out.past.map((p) => [p.id, p.name, p.state])).toEqual([[0, 'um', 'A'], [1, 'dois', 'B']]);
+    expect(out.future.map((p) => [p.id, p.name, p.state])).toEqual([[2, 'tres', 'D']]);
+    expect([out.merge, out.nextId, out.limit]).toEqual([h.merge, h.nextId, h.limit]);
+    expect(mapStates(h, (s) => s)).toBe(h);
   });
 });

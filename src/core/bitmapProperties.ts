@@ -50,16 +50,25 @@ export interface BitmapDialogControls {
 }
 
 export function bitmapDialogControls(item: BitmapItem, form: BitmapPropertiesForm, documentQuality: number): BitmapDialogControls {
-  const data = form.source?.data ?? item.data;
+  return bitmapQualityControls((form.source?.data ?? item.data).format === 'jpeg', form, documentQuality);
+}
+
+/** O estado dos controles da Quality; `fromJpeg`: o rádio de cima fala dos dados importados. */
+export function bitmapQualityControls(fromJpeg: boolean, form: Pick<BitmapPropertiesForm, 'compression' | 'qualityMode'>, documentQuality: number): BitmapDialogControls {
   const qualityVisible = form.compression === 'photo';
   // O campo e o deblocking só com Photo e Custom; a marca do deblocking fica (cinza) fora de Custom e escondida no Lossless.
   const custom = qualityVisible && form.qualityMode === 'custom';
   return {
-    defaultLabel: data.format === 'jpeg' ? 'Use imported JPEG data' : `Use publish setting: ${documentQuality}`,
+    defaultLabel: fromJpeg ? 'Use imported JPEG data' : `Use publish setting: ${documentQuality}`,
     qualityVisible,
     customEnabled: custom,
     deblockingEnabled: custom,
   };
+}
+
+/** Os mesmos ajustes de compressão (compressão, qualidade, smoothing e deblocking). */
+export function sameBitmapSettings(a: BitmapItem, b: BitmapItem): boolean {
+  return a.compression === b.compression && a.quality === b.quality && a.smoothing === b.smoothing && a.deblocking === b.deblocking;
 }
 
 export const QUALITY_RANGE_TEXT = integerRangeAlert('0', '100');
@@ -118,13 +127,7 @@ export function applyBitmapProperties(doc: Doc, id: string, form: BitmapProperti
   if (verdict !== 'ok') return { refused: verdict };
   const name = form.name.toLowerCase() === item.name.toLowerCase() ? item.name : form.name;
   const next = bitmapItemOfForm(item, form, name) as BitmapItem;
-  const unchanged =
-    !form.source &&
-    next.name === item.name &&
-    next.compression === item.compression &&
-    next.quality === item.quality &&
-    next.smoothing === item.smoothing &&
-    next.deblocking === item.deblocking;
+  const unchanged = !form.source && next.name === item.name && sameBitmapSettings(next, item);
   if (unchanged) return { doc };
   return { doc: resolveInstances({ ...doc, media: doc.media!.map((m) => (m.id === id ? next : m)) }) };
 }

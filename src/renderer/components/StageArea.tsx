@@ -22,7 +22,7 @@ import { DRAWING_TOOLS, shapeFromDrag, type DrawStyle } from '../../core/drawing
 import type { OvalOptions } from '../../core/ovalOptions';
 import { arrowRadiusDirection, nudgeCornerRadii, radiusArrowSteps, type RectangleOptions } from '../../core/rectangleOptions';
 import { grayPress, grayReceivesMouse, moveReleaseOffset, onStage, viewToDocument, type PasteboardInput } from '../../core/pasteboard';
-import { copiesOnRelease, copyPreview, duplicateFrameSelection, insertsCornerOnPress, moveRelease, recordsOnDrag } from '../../core/duplicate';
+import { copiesOnRelease, copyPreview, duplicateFrameSelection, duplicateStageSelection, insertsCornerOnPress, moveRelease, recordsOnDrag, stageCopyPreview } from '../../core/duplicate';
 import type { ScreenStage } from '../../core/screens';
 import { fadeColor, fadeContent, type BackdropContent, type EditBackdrop } from '../../core/editInPlace';
 import { faucetClick, type EraserOptions, type EraserTip, type EraseTarget } from '../../core/eraser';
@@ -103,7 +103,7 @@ import {
   type Quad,
 } from '../../core/selection';
 import { selectedPaintSteps } from '../../core/selectionPaint';
-import { eyedropperOnContent, pixelColorSource } from '../../core/eyedropper';
+import { eyedropperOnStage, pixelColorSource } from '../../core/eyedropper';
 import { inkBottle, type PickedStyle } from '../../core/paint';
 import { applyHandleDrag, tiledTargetHandles, gradientHandles, gradientHoverAt, gradientPickAt, gradientTargetNow, isTiledTarget, targetAxes, targetHandleAt, type GradientHandle, type GradientHover, type GradientTarget } from '../../core/gradientTransform';
 import { bitmapSizesOf } from '../../core/bitmapFill';
@@ -181,11 +181,11 @@ import { frameCacheKey, frameCacheable, frameViewKey, objectId, type EditKeyInpu
 import { countFrameCache, frameCacheOn, framePrefetchOn, useFrameCacheTick, useFrameRedrawTick } from '../frameCacheProbe';
 import { dropBelow, frameCache, peekBelow, storeBelow, storeFrame, type BelowRecord, type FrameImage } from '../frameCacheStore';
 import { PrefetchAbort, clearPrefetchSource, inputPending, patchPrefetchGate, setPrefetchSource, type PrefetchPainter } from '../framePrefetch';
-import { beginScreenSampling, beginStageCull, beginStageSampling, beginTextAuthoring, withScreenSampling, drawShown, drawBitmapHighlight, drawTextHighlight, drawTextEditing, drawRegistrationCross, drawInstanceHighlight, drawAlignGuides, drawBrushPreview, drawElements, drawEraserTrail, drawFills, drawFreehandPreview, drawGhost, drawBitmapHandles, drawGradientHandles, drawElementsOutline, drawGroupHighlight, drawHintMarkers, drawLassoPath, drawMarquee, drawOnionFrame, drawOutline, drawOutlineSelection, drawPenPath, drawPreview, drawReshapePreview, drawSelectedShape, drawShape, drawSnapRing, drawStrokes, drawSubselection, drawTransformBox, drawEnvelope, drawTweenFrame, drawTweenOutline } from '../drawShape';
+import { beginScreenSampling, beginStageCull, beginStageSampling, beginTextAuthoring, withScreenSampling, drawShown, drawBitmapHighlight, drawVideoHighlight, drawTextHighlight, drawTextEditing, drawRegistrationCross, drawInstanceHighlight, drawAlignGuides, drawBrushPreview, drawElements, drawEraserTrail, drawFills, drawFreehandPreview, drawGhost, drawBitmapHandles, drawGradientHandles, drawElementsOutline, drawGroupHighlight, drawHintMarkers, drawLassoPath, drawMarquee, drawOnionFrame, drawOutline, drawOutlineSelection, drawPenPath, drawPreview, drawReshapePreview, drawSelectedShape, drawShape, drawSnapRing, drawStrokes, drawSubselection, drawTransformBox, drawEnvelope, drawTweenFrame, drawTweenOutline } from '../drawShape';
 import { guideLayerOf } from '../../core/guidePath';
 import { isTweenFrame, shownFrameAt } from '../../core/shapeTween';
 import { interpolatedElementAt } from '../../core/classicTween';
-import { simpleButtonAt, type ButtonTarget } from '../../core/button';
+import { BUTTON_POINTER_IDLE, buttonPassages, buttonPressOf, simpleButtonAt, type ButtonPassage, type ButtonPointer, type ButtonTarget } from '../../core/button';
 import { stagePressStep, type StagePressInput, type StagePressState } from '../../core/stagePress';
 import { stageShownDoc, type ButtonPress } from '../../core/looping';
 import { HINT_HIT_RADIUS, hintAt, hintDropPoint, hintMarkers, type HintMarker, type HintSite, type HintVisibilityEvent } from '../../core/shapeHints';
@@ -370,6 +370,8 @@ export interface CheckpointBefore {
   frame?: number;
   /** Grava o passo sem parar a reprodução (só o "Modify FLA Document", que o original grava tocando). */
   keepPlaying?: true;
+  /** O passo não liga o asterisco (o OK da janela de vários itens sem caixa marcada). */
+  keepsFile?: true;
   /**
    * O documento real (as cenas na ordem real) gravado como está: o passo grava symbolLevels [], scope null e a cena atual. É o que o Replace All grava
    * nas linhas 2 a N (cada uma com o estado de antes dela, que já não é o do palco).
@@ -377,6 +379,10 @@ export interface CheckpointBefore {
   real?: Doc;
   /** O que o Replay repete deste passo (a cor, o deslocamento, o comando); ausente = o passo não se repete. */
   replay?: readonly ReplayOp[];
+  /** O Desfazer e o Refazer deste passo devolvem a camada atual gravada no estado (Group, Ungroup, Break Apart e W/H com várias camadas). */
+  restoresLayers?: true;
+  /** O Refazer devolve o estado de depois com esta seleção e estas linhas (o Ctrl+Y do Break Apart de várias camadas, que seleciona tudo). */
+  redoWith?: { selection: StageSelection | null; layers: LayerSelection };
 }
 
 interface Props {
@@ -486,6 +492,8 @@ interface Props {
   frameCacheOwner: number; // id do DOCUMENTO (não da vista): vistas do mesmo documento dividem as imagens e o fechamento solta por documento
   /** Tocando com uma ferramenta de desenho: o App abre o aviso (a reprodução continua e nada é desenhado). */
   onPlaybackDraw: () => void;
+  /** Uma passagem do mouse num Button com o Enable Simple Buttons (o som dele). */
+  onButtonPassage: (target: ButtonTarget, passage: ButtonPassage) => void;
   /** Caminhos e pontos mostrados pela Subselection (null = nada). */
   subselection: PlacedSubselection | null;
   onSubselectionChange: (subselection: PlacedSubselection | null) => void;
@@ -810,16 +818,29 @@ export function StageArea(props: Props) {
   // O palco desenha e testa cliques numa vista SÓ PARA LER do documento, com o conteúdo das instâncias no quadro mostrado (Looping, onion, estado do
   // botão sob o mouse). O que grava (arraste, Shift+clique, Free Transform, Subselection) continua no conteúdo guardado.
   const [buttonPress, setButtonPress] = useState<ButtonPress | null>(null);
-  /** O botão apertado com o Enable Simple Buttons (o aperto e o soltar não selecionam nada). */
-  const esbPressed = useRef<ButtonTarget | null>(null);
+  /** O ponteiro sobre os botões com o Enable Simple Buttons (o aperto e o soltar num botão não selecionam nada). */
+  const esbPointer = useRef<ButtonPointer>(BUTTON_POINTER_IDLE);
+  /** Leva o ponteiro a `next`: avisa as passagens (o som) e redesenha o estado do botão. */
+  const moveButtonPointer = (next: ButtonPointer): void => {
+    const passages = buttonPassages(esbPointer.current, next);
+    esbPointer.current = next;
+    for (const { target, passage } of passages) props.onButtonPassage(target, passage);
+    const press = buttonPressOf(next);
+    setButtonPress((old) => (old?.layer === press?.layer && old?.index === press?.index && old?.state === press?.state ? old : press));
+  };
+  /** O botão apertado agora; null = nenhum. */
+  const heldButton = (): ButtonTarget | null => (esbPointer.current.held === 'outside' ? null : esbPointer.current.held);
   const preDoubleClick = useRef<{ at: number; selection: StageSelection | null }>({ at: -Infinity, selection: null });
   const esbActive = props.simpleButtons && activeTool === 'selection' && !props.playing && (!editing || (editing.isolated && editing.layer === null));
   useEffect(() => {
     if (esbActive) return;
-    esbPressed.current = null;
+    esbPointer.current = BUTTON_POINTER_IDLE;
     setButtonPress(null);
   }, [esbActive]);
-  useEffect(() => setButtonPress(null), [currentFrame]);
+  useEffect(() => {
+    esbPointer.current = BUTTON_POINTER_IDLE;
+    setButtonPress(null);
+  }, [currentFrame]);
   // O onion de um quadro qualquer (o adiantamento desenha outro quadro com a mesma fórmula do mostrado).
   const onionFor = (frame: number) =>
     props.onion && (!editing || editing.layer === null) ? onionPlan(props.previewMode === 'outlines' ? outlinesTimeline(scene) : scene, frame, props.onion, library, props.multiFrame?.drawn) : null;
@@ -1440,6 +1461,11 @@ export function StageArea(props: Props) {
         if (activeTool !== 'freeTransform') drawBitmapHighlight(ctx, element, hiColor, pixel);
         return;
       }
+      // O vídeo embutido também: o mesmo retângulo azul de 1 px.
+      if (element.video) {
+        if (activeTool !== 'freeTransform') drawVideoHighlight(ctx, element, hiColor, pixel);
+        return;
+      }
       // O texto também: o retângulo azul de 1 px com um quadrado de 5 × 5 em cada canto (sem destaque com a Free Transform ligada, como o bitmap).
       if (element.text) {
         if (activeTool !== 'freeTransform') drawTextHighlight(ctx, element, hiColor, pixel);
@@ -1506,10 +1532,15 @@ export function StageArea(props: Props) {
         pastedOutline?.();
         return;
       }
+      // Com a seleção em várias camadas cada camada tem a própria prévia, do documento e da seleção do aperto.
       const copying =
-        drag?.mode === 'move' && drag.copy && selection && selection.layer === i && selection.frame === env.frame && at === env.frame
-          ? copyPreview(drag.origin.content, drag.origin.sel, drag.offset[0], drag.offset[1])
-          : null;
+        drag?.mode !== 'move' || !drag.copy || at !== env.frame
+          ? null
+          : drag.multi
+            ? stageCopyPreview(drag.multi.doc, drag.multi.selection, i, env.frame, drag.offset[0], drag.offset[1])
+            : selection && selection.layer === i && selection.frame === env.frame
+              ? copyPreview(drag.origin.content, drag.origin.sel, drag.offset[0], drag.offset[1])
+              : null;
       const afterElements: (() => void)[] = [];
       const piece = (kind: StillPiece['kind'], draw: () => void, index?: number) => gate.piece({ kind, layer: i, at, ...(index !== undefined ? { index } : {}) }, draw);
       const sel = marking(i, at);
@@ -1762,7 +1793,7 @@ export function StageArea(props: Props) {
         const brush = activeTool === 'brush';
         const color = (brush ? drawStyle.fill?.color : drawStyle.stroke?.color) ?? '#000000'; // doc-color: cor de reserva do traço e do preenchimento
         if (brush && props.brushOptions.shape !== 'round') drawBrushPreview(ctx, drag.points, tipPolygon({ shape: props.brushOptions.shape, size: props.brushOptions.size }, 1 / scale), color);
-        else drawFreehandPreview(ctx, drag.points, color, brush ? props.brushOptions.size / scale : Math.max(drawStyle.stroke?.thickness ?? 1, 1 / scale));
+        else drawFreehandPreview(ctx, drag.points, color, brush ? props.brushOptions.size / scale : Math.max(drawStyle.stroke?.thickness ?? 1, 1 / scale), brush ? undefined : drawStyle.stroke?.bitmap);
       }
       // O campo em edição (caixa, alça, trecho e cursor) e a prévia do campo novo que o arraste da Text desenha.
       if (props.text?.session) {
@@ -2237,7 +2268,7 @@ export function StageArea(props: Props) {
       const canvas = canvasRef.current;
       if (!canvas) return;
       if (drag?.mode === 'move') {
-        const copy = activeTool === 'selection' && !drag.multi && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
+        const copy = mayCopy(drag) && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
         continueMove(drag, drag.offset, copy);
         setDragCursor(canvas, copy ? CURSOR_COPY : CURSOR_MOVE);
       } else if (!drag) refreshCursor({ alt: e.altKey, ctrl: e.ctrlKey });
@@ -2353,7 +2384,7 @@ export function StageArea(props: Props) {
   };
   /** Uma ferramenta tem um gesto em curso com o botão apertado: o botão do meio não o interrompe. */
   const pressBusy = (): boolean =>
-    !!drag || !!hintDragRef.current || !!lassoMoveRef.current || !!lassoRef.current?.button || !!guideDrag || !!penRef.current?.path.press || !!esbPressed.current;
+    !!drag || !!hintDragRef.current || !!lassoMoveRef.current || !!lassoRef.current?.button || !!guideDrag || !!penRef.current?.path.press || !!heldButton();
   const endPan = (): void => {
     const pan = panRef.current;
     panRef.current = null;
@@ -2768,6 +2799,11 @@ export function StageArea(props: Props) {
       if (content) props.onContentChange(part.layer, at, content);
     }
   };
+  /** Alt ou Ctrl copia só com a Selection; com a seleção em vários quadros o arraste só move. */
+  const mayCopy = (d: Extract<Drag, { mode: 'move' }>): boolean => activeTool === 'selection' && !(d.multi && isMultiFrame(d.multi.selection));
+  /** Com várias camadas o passo do arraste devolve no Desfazer a camada atual de antes e no Refazer a de depois. */
+  const moveStepExtras = (d: Extract<Drag, { mode: 'move' }>): CheckpointBefore | undefined =>
+    d.multi && !editing && isMultiLayer(d.multi.selection) ? { restoresLayers: true } : undefined;
   const continueMove = (d: Extract<Drag, { mode: 'move' }>, offset: Point, copy: boolean, snapState: { ring: Snapped | null; guides: readonly AlignGuide[] } = d) => {
     if (!selection) return;
     if (offset[0] === d.offset[0] && offset[1] === d.offset[1] && copy === d.copy) return;
@@ -2775,10 +2811,17 @@ export function StageArea(props: Props) {
     if (!d.recorded && offset[0] === 0 && offset[1] === 0) return;
     // O passo só é gravado no primeiro movimento ao vivo; a prévia da cópia espera o soltar (recordsOnDrag).
     const record = recordsOnDrag(d.recorded, offset, copy);
-    if (record) props.onCheckpoint('selection.move');
+    if (record) props.onCheckpoint('selection.move', moveStepExtras(d));
     setDrag({ ...d, offset, copy, recorded: d.recorded || record, ring: snapState.ring, guides: snapState.guides });
     if (d.multi) {
-      // A seleção de várias camadas anda ao vivo, cada parte na própria camada; nunca copia.
+      // A seleção de várias camadas anda ao vivo, cada parte na própria camada. Na cópia o desenho e a seleção ficam como no aperto.
+      if (copy) {
+        if (!d.copy && (d.offset[0] !== 0 || d.offset[1] !== 0)) {
+          changedGroups(d.multi.doc, d.multi.selection);
+          props.onSelectionChange(d.multi.selection);
+        }
+        return;
+      }
       const edit = moveStageSelection(d.multi.doc, d.multi.selection, offset[0], offset[1]);
       changedGroups(edit.doc, d.multi.selection);
       props.onSelectionChange(edit.selection);
@@ -2823,17 +2866,31 @@ export function StageArea(props: Props) {
       return;
     }
     if (d.multi) {
-      // Várias camadas: um passo Move; cada parte funde na própria camada ao soltar e a atual vira a mais de baixo com algo selecionado.
-      const edit = moveStageSelection(d.multi.doc, d.multi.selection, offset[0], offset[1]);
-      if (!d.recorded) props.onCheckpoint('selection.move');
-      props.onStepReplay([{ kind: 'move', dx: offset[0], dy: offset[1] }]);
-      changedGroups(edit.doc, d.multi.selection);
+      // Várias camadas: um passo Move (ou Duplicate, com Alt ou Ctrl); cada parte funde na própria camada e a atual vira a mais de baixo com forma solta.
+      const copies = mayCopy(d) && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
+      const edit = copies
+        ? duplicateStageSelection(d.multi.doc, d.multi.selection, offset[0], offset[1])
+        : moveStageSelection(d.multi.doc, d.multi.selection, offset[0], offset[1]);
+      if (!edit) return;
+      if (release === 'record') props.onCheckpoint(copies ? 'selection.duplicate' : 'selection.move', moveStepExtras(d));
+      else props.onRenameStep(copies ? 'selection.duplicate' : 'selection.move');
+      if (copies) {
+        // A cópia solta funde no desenho: toda camada com parte muda de conteúdo.
+        for (const part of stageParts(d.multi.selection)) {
+          const at = stagePartFrame(d.multi.selection, part);
+          const content = frameContentAt(edit.doc, part.layer, at);
+          if (content) props.onContentChange(part.layer, at, content);
+        }
+      } else {
+        props.onStepReplay([{ kind: 'move', dx: offset[0], dy: offset[1] }]);
+        changedGroups(edit.doc, d.multi.selection);
+      }
       props.onSelectionChange(edit.selection);
       if (!editing && edit.current !== null) props.onSelectLayer(edit.current);
       return;
     }
     const { content, sel } = d.origin;
-    const copies = activeTool === 'selection' && !d.multi && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
+    const copies = mayCopy(d) && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
     const edit: FrameEdit = copies
       ? (duplicateFrameSelection(content, sel, offset[0], offset[1]) ?? { content, selection: sel })
       : moveFrameSelection(content, sel, offset[0], offset[1]);
@@ -3072,17 +3129,19 @@ export function StageArea(props: Props) {
   };
 
   /**
-   * Eyedropper: pega o estilo na camada de cima que tiver algo no ponto (eyedropperOnContent): o desenho solto, ou o pixel de um bitmap não separado; grupo
-   * e instância por cima não pegam nada e o clique para nele. Os pixels vêm do bitmap decodificado (bitmapStoredPixel).
+   * Eyedropper: pega o estilo na camada de cima que tiver algo no ponto (eyedropperOnStage). Com uma seleção também pega o fundo do palco, o Drawing Object
+   * e a letra de um texto. Os pixels dos bitmaps vêm do bitmap decodificado (bitmapStoredPixel).
    */
   const pickAt = (p: Point, shift: boolean) => {
-    const colors = pixelColorSource(doc.media ?? [], bitmapStoredPixel);
-    for (const { i } of selectableLayers(doc)) {
-      const hit = eyedropperOnContent(frameContentAt(doc, i, currentFrame)!, p, tolerance, colors);
-      if (hit.kind === 'none') continue;
-      if (hit.kind === 'picked') props.onPickStyle(hit.picked, shift);
-      return;
-    }
+    const picked = eyedropperOnStage(doc, selection, {
+      frame: currentFrame,
+      p,
+      tolerance,
+      colorOf: pixelColorSource(doc.media ?? [], bitmapStoredPixel),
+      fonts: fontEnvironment(),
+      onStage: pasteboardInput.isolated || onStage(p, { width: doc.width, height: doc.height }, viewOffset),
+    });
+    if (picked) props.onPickStyle(picked, shift);
   };
 
   /** Ferramenta Zoom: clique aproxima (Alt ou Reduce afasta) centrando no ponto; arraste enquadra o retângulo. */
@@ -3735,10 +3794,10 @@ export function StageArea(props: Props) {
       // Com o Enable Simple Buttons o aperto num botão ativo mostra o Down e mais nada (não seleciona, não arrasta, não começa retângulo).
       const target = esbActive ? simpleButtonAt(doc, currentFrame, p) : null;
       if (target) {
-        esbPressed.current = target;
-        setButtonPress({ ...target, state: 'down' });
+        moveButtonPointer({ over: target, held: target });
         return;
       }
+      if (esbActive) moveButtonPointer({ over: null, held: 'outside' });
       startSelectionDrag(e, p);
     } else if (activeTool === 'subselection') {
       capture(e);
@@ -3850,7 +3909,7 @@ export function StageArea(props: Props) {
             props.text?.enterByDoubleClick(i, g, p, wasSelected);
             return;
           }
-          if (content.elements[g]!.bitmap) props.onBitmapDoubleClick?.();
+          if (content.elements[g]!.bitmap || content.elements[g]!.video) props.onBitmapDoubleClick?.();
           else if (isInstance(content.elements[g]!)) props.onEnterInstance?.(i, g);
           else props.onEnterGroup(i, g, at === currentFrame ? undefined : at);
           return;
@@ -4194,19 +4253,13 @@ export function StageArea(props: Props) {
             if (!drag && esbActive) {
               // Com o botão apertado, Down dentro da área e Up fora; sem apertar, Over e a mão sobre a área do Hit.
               const target = simpleButtonAt(doc, currentFrame, p);
-              const held = esbPressed.current;
-              const same = (a: ButtonTarget | null, b: ButtonTarget | null) => (a && b ? a.layer === b.layer && a.index === b.index : a === b);
-              if (held) {
-                const next: ButtonPress | null = same(target, held) ? { ...held, state: 'down' } : null;
-                if (!same(next, buttonPress) || next?.state !== buttonPress?.state) setButtonPress(next);
-                return;
-              }
-              if (target) {
-                if (!buttonPress || buttonPress.state !== 'over' || !same(buttonPress, target)) setButtonPress({ ...target, state: 'over' });
+              const held = e.buttons === 0 ? null : esbPointer.current.held;
+              moveButtonPointer({ over: target, held });
+              if (held && held !== 'outside') return;
+              if (target && !held) {
                 e.currentTarget.style.cursor = 'pointer';
                 return;
               }
-              if (buttonPress) setButtonPress(null);
             }
             if (!drag) return updateCursor(e.currentTarget, p, e.altKey, e.ctrlKey);
             if (drag.mode === 'draw') {
@@ -4248,7 +4301,7 @@ export function StageArea(props: Props) {
             }
             else if (drag.mode === 'move') {
               // O Alt (ou o Ctrl) do último evento decide se este arraste copia; o cursor acompanha.
-              const copy = activeTool === 'selection' && !drag.multi && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
+              const copy = mayCopy(drag) && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
               const snapped = moveSnapAt(drag, p);
               continueMove(drag, snapped?.offset ?? quantize([p[0] - drag.start[0], p[1] - drag.start[1]]), copy, snapped ?? { ring: null, guides: [] });
               setDragCursor(e.currentTarget, copy ? CURSOR_COPY : CURSOR_MOVE);
@@ -4256,12 +4309,10 @@ export function StageArea(props: Props) {
           }}
           onPointerUp={(e) => {
             // Soltar o botão apertado do Enable Simple Buttons: Over se o mouse está em cima, senão Up. Nada é selecionado.
-            if (esbPressed.current) {
-              const held = esbPressed.current;
-              esbPressed.current = null;
-              const over = simpleButtonAt(doc, currentFrame, toStage(e));
-              setButtonPress(over && over.layer === held.layer && over.index === held.index ? { ...held, state: 'over' } : null);
-              return;
+            if (esbPointer.current.held) {
+              const held = heldButton();
+              moveButtonPointer({ over: esbActive ? simpleButtonAt(doc, currentFrame, toStage(e)) : null, held: null });
+              if (held) return;
             }
             if (!drag) return;
             const p = toStage(e);
@@ -4300,15 +4351,13 @@ export function StageArea(props: Props) {
             }
           }}
           onPointerCancel={() => {
-            if (esbPressed.current) {
-              esbPressed.current = null;
-              setButtonPress(null);
-            }
+            esbPointer.current = BUTTON_POINTER_IDLE;
+            setButtonPress(null);
             if (drag?.mode === 'transform' || drag?.mode === 'elementTransform' || drag?.mode === 'stageTransform' || drag?.mode === 'erase') props.onDragActiveChange(false);
             setDrag(null);
           }}
           onPointerLeave={() => {
-            if (!esbPressed.current && buttonPress) setButtonPress(null);
+            if (!esbPointer.current.held && esbPointer.current.over) moveButtonPointer({ over: null, held: null });
           }}
           onDoubleClick={stageDoubleClick}
         />

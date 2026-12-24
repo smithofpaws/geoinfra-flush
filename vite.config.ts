@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import { build as viteBuild } from 'vite';
 import react from '@vitejs/plugin-react';
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -91,6 +91,9 @@ const packageText = readFileSync(fileURLToPath(new URL('./package.json', import.
 // O titular (author do package.json) vai pelo mesmo caminho da versão, para o About Flush.
 const versionDefine = { __APP_VERSION__: JSON.stringify(packageVersion(packageText)), __APP_AUTHOR__: JSON.stringify(packageAuthor(packageText)) };
 
+/** Os testes que medem tempo ou processos: disputando a máquina com a suíte inteira eles passam do limite sem defeito nenhum. */
+const TIMED_TESTS = ['src/**/{clipSoundsHostile,dxfHostile,hostileLines,publicoPublicar,soundPlay,soundPlay.*,svgImport}.test.ts'];
+
 export default defineConfig({
   root: rendererRoot,
   // A versão do About, lida do package.json no build (packageVersion para o build se ela não existir).
@@ -111,11 +114,23 @@ export default defineConfig({
   server: { port: 5173, strictPort: true },
   test: {
     root: fileURLToPath(new URL('.', import.meta.url)),
-    include: ['src/**/*.test.ts'],
-    // As medidas do core rodam só com `vitest bench`; o `npm test` não as pega.
-    benchmark: { include: ['src/**/*.bench.ts'] },
     // com a suíte inteira em paralelo
     // 5 s estoura por carga da máquina, não por defeito (timeouts diferentes a cada corrida).
     testTimeout: 30000,
+    // Dois grupos, um depois do outro no mesmo comando: a suíte e, com a máquina livre, os testes que medem tempo. O include fica em cada grupo porque as listas se somam às daqui.
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'suite',
+          include: ['src/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, ...TIMED_TESTS],
+          // As medidas do core rodam só com `vitest bench`; o `npm test` não as pega.
+          benchmark: { include: ['src/**/*.bench.ts'] },
+          sequence: { groupOrder: 0 },
+        },
+      },
+      { extends: true, test: { name: 'tempo', include: TIMED_TESTS, benchmark: { include: [] }, sequence: { groupOrder: 1 } } },
+    ],
   },
 });

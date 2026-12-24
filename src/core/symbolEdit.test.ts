@@ -1068,3 +1068,13 @@ describe('soltar um som da Library no palco', () => {
     expect(dropLibraryItemsOnStage(beyond, ['media-1'], [10, 10], null)).toEqual({ refused: 'blocked' });
   });
 });
+
+describe('Mute Sounds na vista do símbolo', () => {
+  it('unSymbolView leva o Mute Sounds', () => {
+    const entered = enterSymbolIsolated(oneSymbol(), 'sym-1', 1)!;
+    const root = unSymbolView(entered.root, entered.levels, { ...entered.state.doc, soundsMuted: true });
+    expect(root.soundsMuted).toBe(true);
+    const { soundsMuted: _off, ...without } = symbolView(root, entered.levels);
+    expect('soundsMuted' in unSymbolView(root, entered.levels, without)).toBe(false);
+  });
+});

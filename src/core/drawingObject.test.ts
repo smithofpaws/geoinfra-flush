@@ -1,3 +1,4 @@
+import { combineStageEnabled, combineStageObjects } from './drawingObject';
 import { describe, expect, it } from 'vitest';
 import { scaleAbout } from './affine';
 import { createDocument, frameContentAt, setFrameContent, type Doc, type FrameContent, type GroupElement } from './document';
@@ -33,7 +34,7 @@ import { penInput, penSegmentShape, type PenPath, type PlacedPen } from './pen';
 import { PROPERTIES_TOOLS } from './tools';
 import { cleanupShape, emptyShape, fillAt, mergeShapes, ovalShape, rectangleShape, sameStroke, shapeBounds, type Rect, type Shape, type Stroke } from './shape';
 import { buildFrameScene } from './frameScenario';
-import { marqueeOnLayers, stageElementCount } from './multiLayer';
+import { marqueeOnLayers, selectAllOnLayers, stageElementCount, stageSelectionBox } from './multiLayer';
 import { partOn, stageParts } from './selection';
 import { DEFAULT_ERASER_OPTIONS as ERASER_DEFAULTS } from './eraser';
 import { stagePropertiesTarget, eraseOnLayers as eraseMulti } from './drawingObject';
@@ -890,6 +891,21 @@ describe('seleção de várias camadas', () => {
   });
 });
 
+describe('stagePropertiesTarget com grupos em várias camadas', () => {
+  it('stagePropertiesTarget: grupos comuns em camadas diferentes mostram Group com a caixa de todos', () => {
+    const { doc } = buildFrameScene([
+      ['oval', [330, 40, 430, 120], '#0000ff', '#000000'], ['selectall'], ['group'], ['deselect'],
+      ['layer'],
+      ['oval', [40, 280, 140, 360], '#ffcc00', '#000000'], ['selectall'], ['group'], ['deselect'],
+    ]);
+    const sel = selectAllOnLayers(doc, 0).selection!;
+    expect(stageParts(sel)).toHaveLength(2);
+    const target = stagePropertiesTarget(doc, sel)!;
+    expect(target.kind).toBe('group');
+    expect(target.box).toEqual(stageSelectionBox(doc, sel));
+  });
+});
+
 describe('Delete Envelope', () => {
   const before = rect(50, 50, 250, 150, RED, null);
   const bent = rect(50, 20, 290, 150, RED, null);
@@ -932,5 +948,51 @@ describe('propertiesPanel com tela', () => {
     expect(propertiesPanel(null, 'text', false, true)).toBe('screen');
     expect(propertiesPanel(null, 'selection', true, true)).toBe('frame');
     expect(propertiesPanel(null, 'selection', false, false)).toBe('document');
+  });
+});
+
+describe('Combine Objects com a seleção em várias camadas', () => {
+  const stacked = (...layers: FrameContent[]): Doc => {
+    const base = buildFrameScene(layers.slice(1).map(() => ['layer'])).doc;
+    return layers.reduce((d, c, i) => setFrameContent(d, i, 0, c), base);
+  };
+  const picked = (doc: Doc) => selectAllOnLayers(doc, 0).selection!;
+  const red = () => object(rect(100, 100, 200, 200, RED, null));
+  const blue = () => object(rect(150, 150, 250, 250, BLUE, null));
+  const at = (doc: Doc, i: number) => frameContentAt(doc, i, 0)!;
+
+  it('combineStageEnabled: soma os Drawing Objects de todas as camadas; só grupos desabilita', () => {
+    const two = stacked(content(emptyShape(), [red()]), content(emptyShape(), [blue()]));
+    expect(combineStageEnabled(two, picked(two))).toEqual({ union: true, intersect: true, punch: true, crop: true });
+    const groups = stacked(content(emptyShape(), [group(rect(0, 0, 10, 10))]), content(emptyShape(), [group(rect(20, 0, 30, 10))]));
+    expect(combineStageEnabled(groups, picked(groups))).toEqual({ union: false, intersect: false, punch: false, crop: false });
+  });
+
+  it('combineStageObjects Union: nasce na camada mais de cima com forma solta ou Drawing Object, por cima da pilha; grupos ficam e saem da seleção', () => {
+    const g = group(rect(0, 0, 10, 10));
+    const doc = stacked(content(emptyShape(), [g]), content(emptyShape(), [red()]), content(rect(300, 300, 350, 350, BLUE, null)));
+    const edit = combineStageObjects(doc, picked(doc), 'union')!;
+    expect(at(edit.doc, 0).elements).toEqual([g]);
+    expect(at(edit.doc, 1).elements).toHaveLength(1);
+    expect(at(edit.doc, 2).shape.edges).toHaveLength(0);
+    expect(stageParts(edit.selection).map((p) => p.layer)).toEqual([1]);
+    expect(edit.current).toBe(2);
+  });
+
+  it('combineStageObjects Punch e Crop: só o de cima de todos some e cada um dos outros fica na própria camada', () => {
+    const doc = stacked(content(emptyShape(), [red()]), content(emptyShape(), [blue()]), content(emptyShape(), [object(rect(90, 90, 170, 170, BLUE, null))]));
+    for (const cmd of ['punch', 'crop'] as const) {
+      const edit = combineStageObjects(doc, picked(doc), cmd)!;
+      expect([0, 1, 2].map((i) => at(edit.doc, i).elements.length)).toEqual([0, 1, 1]);
+      expect(stageParts(edit.selection).map((p) => p.layer)).toEqual([1, 2]);
+      expect(edit.current).toBeNull();
+    }
+  });
+
+  it('combineStageObjects Intersect sem área comum: tudo some, seleção vazia e camada com quadro-chave vazio', () => {
+    const doc = stacked(content(emptyShape(), [red()]), content(emptyShape(), [object(rect(400, 100, 450, 150, BLUE, null))]));
+    const edit = combineStageObjects(doc, picked(doc), 'intersect')!;
+    expect(edit.selection).toBeNull();
+    for (const i of [0, 1]) expect(at(edit.doc, i)).toEqual({ shape: at(edit.doc, i).shape, elements: [] });
   });
 });

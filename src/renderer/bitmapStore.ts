@@ -178,13 +178,19 @@ function displayed(item: BitmapItem): Decoded | null {
   return lastShown.get(item.id) ?? null;
 }
 
-/** Decodifica todas as mídias de bitmap do documento e comprime as que o palco mostra como JPEG; resolve quando todas estão prontas. Idempotente. */
-export async function ensureBitmaps(doc: Doc): Promise<void> {
+/**
+ * Decodifica todas as mídias de bitmap do documento e comprime as que o palco mostra como JPEG; resolve quando todas estão prontas. Idempotente.
+ * `onScreen`: o documento é o da tela. O palco já desenhou com os itens anteriores quando isto roda, e voltar a itens prontos (Cancel depois de um
+ * Stage Preview, Desfazer) não decodifica nada: o aviso é a própria troca.
+ */
+export async function ensureBitmaps(doc: Doc, onScreen = false): Promise<void> {
   const items = (doc.media ?? []).filter((m): m is BitmapItem => m.kind === 'bitmap');
+  const replaced = onScreen && (items.length !== active.size || items.some((m) => active.get(m.id) !== m));
   active = new Map(items.map((m) => [m.id, m]));
   const quality = publishSettingsOf(doc).jpegQuality;
   const changed = quality !== documentQuality;
   documentQuality = quality;
+  if (replaced) notify();
   await Promise.all(items.filter((i) => !decoded.has(i) && !failed.has(i)).map(start));
   await Promise.all(
     items.map((i) => {

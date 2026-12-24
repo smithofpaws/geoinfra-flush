@@ -7,6 +7,7 @@ import { FACTORY_GRID_SETTINGS, sameGridSettings } from '../grid';
 import { FACTORY_GUIDE_SETTINGS, sameGuideSettings } from '../guides';
 import { layerCounters } from '../layers';
 import { FACTORY_PUBLISH, setPublishSettings } from '../publish';
+import { publishSoundFromFla } from '../publishSound';
 import { derivedNextSceneNumber } from '../scenes';
 import { resolveInstances } from '../symbol';
 import { type FlaRefs, frameSoundFromFla, keyframeTweenFromFla, libraryFromFla } from './libraryItems';
@@ -101,6 +102,7 @@ export function unresolvedDocumentFromFlaTree(tree: FlaTree, fileName: string): 
     ...(lib.media.length > 0 ? { media: lib.media } : {}),
     ...(screens ? { screens: { sceneName: screens.sceneName, screens: screens.screens } } : {}),
     ...(tree.view.rulers ? { rulers: true as const } : {}),
+    ...(tree.view.soundsMuted ? { soundsMuted: true as const } : {}),
     ...(tree.view.guides && !sameGuideSettings(tree.view.guides, FACTORY_GUIDE_SETTINGS) ? { guideSettings: tree.view.guides } : {}),
     ...(tree.view.grid && !sameGridSettings(tree.view.grid, FACTORY_GRID_SETTINGS) ? { gridSettings: tree.view.grid } : {}),
     ...(tree.view.snapAlign && !sameSnapAlignSettings(tree.view.snapAlign, FACTORY_SNAP_ALIGN_SETTINGS) ? { snapAlignSettings: tree.view.snapAlign } : {}),
@@ -116,7 +118,13 @@ export function unresolvedDocumentFromFlaTree(tree: FlaTree, fileName: string): 
   if (!screens && next !== null && next !== derivedNextSceneNumber(doc)) doc.nextSceneNumber = next;
   // A versão de ActionScript do arquivo (1.0 e 2.0) decide, por exemplo, se o Variable do texto é editável; 3.0 é a fábrica.
   const script = tree.actionScript;
-  const withScript = script !== null && script !== 3 ? setPublishSettings(doc, { ...FACTORY_PUBLISH, script }) : doc;
+  const codes = tree.publishSound;
+  // Igual à fábrica não cria a chave no documento.
+  const withScript = setPublishSettings(doc, {
+    ...FACTORY_PUBLISH,
+    script: script ?? 3,
+    ...(codes ? { audioStream: publishSoundFromFla('stream', codes.stream), audioEvent: publishSoundFromFla('event', codes.event), overrideSounds: codes.override } : {}),
+  });
   if (screens) return { doc: withScript, view: { scene: 0, layer: screens.view.layer, frame: screens.view.frame, sceneViews: [screens.view] } };
   return { doc: withScript, view: { scene, layer: sceneViews[scene]?.layer ?? 0, frame: sceneViews[scene]?.frame ?? 0, sceneViews } };
 }

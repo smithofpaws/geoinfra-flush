@@ -1,5 +1,6 @@
 // O catálogo das ferramentas MCP da Timeline: camadas, quadros e keyframes, rótulo, Classic e Shape Tween, ir para um quadro, tocar e parar e o
 // Document Properties. Textos em inglês (é o que o cliente MCP e a LLM leem). A regra de cada ferramenta está em timeline.ts. Puro.
+import { ENVELOPE_MAX_POINTS } from '../soundEnvelope';
 import type { JsonSchemaProperty, McpToolAnnotations, McpToolDefinition } from './protocol';
 
 export type McpTimelineToolName =
@@ -55,6 +56,9 @@ const TWEEN_FIELDS: Record<string, JsonSchemaProperty> = {
   snap: { type: 'boolean', description: 'Classic tween only: Snap. Default: true.' },
   orient: { type: 'boolean', description: 'Classic tween only: Orient to path. Default: false.' },
 };
+
+/** O maior instante de um som, em segundos: as posições gravadas são de 32 bits a 44,1 kHz. */
+export const MCP_SOUND_SECONDS_MAX = 97391;
 
 /** As 16, nesta ordem. */
 export const MCP_TIMELINE_TOOLS: readonly McpToolDefinition[] = [
@@ -156,13 +160,32 @@ export const MCP_TIMELINE_TOOLS: readonly McpToolDefinition[] = [
   tool(
     'set_frame_sound',
     'Set a frame sound',
-    'Sets the sound of the keyframe that holds the frame, like the Sound section of the Properties panel. name puts a sound of the Library (id, path or name; an empty string is None); sync, loop and repeat change the keyframe also without a sound. A new sound starts with sync event and keeps repeat, loop and effect. Give at least one field. One Undo step (Frame Property).',
+    'Sets the sound of the keyframe that holds the frame, like the Sound section of the Properties panel. name puts a sound of the Library (id, path or name; an empty string is None); sync, loop and repeat change the keyframe also without a sound. A new sound starts with sync event and keeps repeat, loop and effect. effect, in, out and envelope (the Edit Envelope window) need a sound; the effect that results is the one the envelope points make, else custom. Give at least one field. One Undo step (Frame Property).',
     CHANGES,
     {
       document: DOCUMENT,
       layer: LAYER_REF('Layer (Timeline index, 0 = top, or name). Default: the current layer.'),
       frame: frameNumber('Frame number, starting at 1. Default: the current frame.'),
       name: { type: 'string', description: 'A sound of the Library: id, path ("Folder/name") or name. An empty string is None.' },
+      effect: { type: 'string', enum: ['none', 'left', 'right', 'fadeRight', 'fadeLeft', 'fadeIn', 'fadeOut', 'custom'], description: 'The Effect list: sets the envelope points of the effect over the whole sound and keeps in and out; custom keeps the points.' },
+      in: { type: 'number', minimum: 0, maximum: MCP_SOUND_SECONDS_MAX, description: 'Where the sound starts, in seconds from its beginning.' },
+      out: { type: 'number', minimum: 0, maximum: MCP_SOUND_SECONDS_MAX, description: 'Where the sound ends, in seconds from its beginning; past the end means the end.' },
+      envelope: {
+        type: 'array',
+        minItems: 1,
+        maxItems: ENVELOPE_MAX_POINTS,
+        items: {
+          type: 'object',
+          properties: {
+            time: { type: 'number', minimum: 0, maximum: MCP_SOUND_SECONDS_MAX, description: 'Seconds from in.' },
+            left: { type: 'number', minimum: 0, maximum: 200, description: 'Left volume in percent; 100 is the sound as it is.' },
+            right: { type: 'number', minimum: 0, maximum: 200, description: 'Right volume in percent.' },
+          },
+          required: ['time', 'left', 'right'],
+          additionalProperties: false,
+        },
+        description: 'The volume envelope, points in order of time. Only with effect custom or none given.',
+      },
       sync: { type: 'string', enum: ['event', 'start', 'stop', 'stream'], description: 'The Sync list.' },
       loop: { type: 'boolean', description: 'true = Loop, false = Repeat (1 time when it was Loop). Not with repeat when true.' },
       repeat: { type: 'integer', minimum: 0, maximum: 65535, description: 'How many times the sound repeats (32767 is Loop).' },

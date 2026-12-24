@@ -13,15 +13,17 @@ import { emptyAnimatedGif, GIF_PROGRESS_TITLE, gifMovieOf, gifStepsTotal } from 
 import { HTML_PROGRESS_TITLE, htmlStepsTotal, type HtmlExportOptions, type HtmlExportReport } from './htmlCanvas/exportHtml';
 import type { RgbaImage } from './png';
 import type { PublishSettings } from './publish';
+import type { SoundReplacement } from './swfSoundPlan';
 import { SWF_PROGRESS_TITLE, swfStepsTotal } from './swfExport';
 import type { FontMappingPrefs, FontStyleName } from './text/fonts';
 import type { FontFaceInfo } from './text/sfnt';
 import { VIDEO_TITLES, videoMovieOf, type VideoFormat, type VideoSize } from './videoExport';
+import type { VideoSound, VideoSoundLoss } from './videoSound';
 
 /** O que o Worker exporta: o documento como o Save o grava (cópia do postMessage, só leitura) e as opções que a janela de opções confirmou. */
 export type ExportJob =
   | { readonly kind: 'gif'; readonly doc: Doc; readonly options: GifExportOptions }
-  | { readonly kind: 'video'; readonly doc: Doc; readonly format: VideoFormat; readonly size: VideoSize; readonly quality: number }
+  | { readonly kind: 'video'; readonly doc: Doc; readonly format: VideoFormat; readonly size: VideoSize; readonly quality: number; readonly sound: VideoSound }
   /**
    * Export Movie, Publish, Test Movie, Test Scene, Publish Preview e o MCP. `built`: o arquivo que o Worker já montou deste documento (createSwfMemo); o Worker só
    * monta as faces de dispositivo (exportSwf, deps.built).
@@ -45,7 +47,16 @@ export interface FontPayload {
 export type GateState = 'go' | 'pause' | 'stop';
 
 export type ToExportWorker =
-  | { readonly type: 'start'; readonly job: ExportJob; readonly fonts: FontPayload; readonly hashFrames: boolean }
+  | {
+      readonly type: 'start';
+      readonly job: ExportJob;
+      readonly fonts: FontPayload;
+      readonly hashFrames: boolean;
+      /** Export HTML Canvas: os ids dos MP3 que o navegador não decodifica (vão em WAV). */
+      readonly wavSounds?: readonly string[];
+      /** false = como numa máquina sem encoder de áudio (só a sonda do e2e). */
+      readonly audio?: false;
+    }
   | { readonly type: 'gate'; readonly state: GateState };
 
 export type FromExportWorker =
@@ -63,6 +74,10 @@ export type FromExportWorker =
       readonly html?: HtmlExportReport;
       /** O que a conversão da hachura fez (só com hachura no documento): o Output avisa a que passou do teto de densidade. */
       readonly hatch?: HatchConversionReport;
+      /** Os sons que o SWF gravou em outro formato, para o Output. */
+      readonly sounds?: readonly SoundReplacement[];
+      /** O vídeo pedido com som que saiu sem ele, para o Output. */
+      readonly soundLost?: VideoSoundLoss;
       /** Instantes do Worker (ms desde a época: `performance.timeOrigin + performance.now()`), só para a sonda do e2e medir o custo fixo. */
       readonly marks?: Readonly<Record<string, number>>;
     }
@@ -125,7 +140,7 @@ export function exportStepsTotal(job: ExportJob): number {
   if (job.kind === 'gif') return gifStepsTotal(gifMovieOf(job.doc, job.options));
   if (job.kind === 'swf') return swfStepsTotal(job.doc, job.deviceFaces);
   if (job.kind === 'image') return imageStepsTotal(job.request);
-  if (job.kind === 'html') return htmlStepsTotal(job.doc);
+  if (job.kind === 'html') return htmlStepsTotal(job.doc, job.options.includeSound);
   return videoMovieOf(job.doc, job.format, job.size, job.quality).frameCount;
 }
 
@@ -166,18 +181,18 @@ type SwfJob = Extract<ExportJob, { kind: 'swf' }>;
 
 /** O que fazer com um pedido de SWF diante do memo: 'done' = o resultado pronto, sem Worker; 'faces' = o Worker só monta as faces (`built`); 'full' = o Worker monta tudo. */
 export type SwfMemoPlan =
-  | { readonly kind: 'done'; readonly bytes: Uint8Array; readonly frames: number; readonly deviceFaces?: readonly FontFaceInfo[]; readonly hatch?: HatchConversionReport }
-  | { readonly kind: 'faces'; readonly bytes: Uint8Array; readonly hatch?: HatchConversionReport }
+  | { readonly kind: 'done'; readonly bytes: Uint8Array; readonly frames: number; readonly deviceFaces?: readonly FontFaceInfo[]; readonly hatch?: HatchConversionReport; readonly sounds?: readonly SoundReplacement[] }
+  | { readonly kind: 'faces'; readonly bytes: Uint8Array; readonly hatch?: HatchConversionReport; readonly sounds?: readonly SoundReplacement[] }
   | { readonly kind: 'full' };
 
 export interface SwfMemo {
   plan(job: SwfJob, fonts: FontPayload): SwfMemoPlan;
   /** Guarda o resultado completo de um pedido (os bytes pelas Publish Settings; as faces, quando o pedido as trouxe). */
-  store(job: SwfJob, fonts: FontPayload, made: { readonly bytes: Uint8Array; readonly frames: number; readonly deviceFaces?: readonly FontFaceInfo[]; readonly hatch?: HatchConversionReport }): void;
+  store(job: SwfJob, fonts: FontPayload, made: { readonly bytes: Uint8Array; readonly frames: number; readonly deviceFaces?: readonly FontFaceInfo[]; readonly hatch?: HatchConversionReport; readonly sounds?: readonly SoundReplacement[] }): void;
 }
 
 interface SwfMemoEntry {
-  readonly files: Map<string, { readonly bytes: Uint8Array; readonly frames: number; readonly hatch?: HatchConversionReport }>;
+  readonly files: Map<string, { readonly bytes: Uint8Array; readonly frames: number; readonly hatch?: HatchConversionReport; readonly sounds?: readonly SoundReplacement[] }>;
   faces?: readonly FontFaceInfo[];
 }
 
@@ -196,16 +211,16 @@ export function createSwfMemo(): SwfMemo {
       const entry = entryOf(job, fonts);
       const file = entry?.files.get(settingsKey(job.settings));
       if (!file) return { kind: 'full' };
-      const hatch = file.hatch ? { hatch: file.hatch } : {};
-      if (!job.deviceFaces) return { kind: 'done', bytes: file.bytes, frames: file.frames, ...hatch };
-      return entry!.faces ? { kind: 'done', bytes: file.bytes, frames: file.frames, deviceFaces: entry!.faces, ...hatch } : { kind: 'faces', bytes: file.bytes, ...hatch };
+      const notes = { ...(file.hatch ? { hatch: file.hatch } : {}), ...(file.sounds ? { sounds: file.sounds } : {}) };
+      if (!job.deviceFaces) return { kind: 'done', bytes: file.bytes, frames: file.frames, ...notes };
+      return entry!.faces ? { kind: 'done', bytes: file.bytes, frames: file.frames, deviceFaces: entry!.faces, ...notes } : { kind: 'faces', bytes: file.bytes, ...notes };
     },
     store(job, fonts, made) {
       let byFonts = byDoc.get(job.doc);
       if (!byFonts) byDoc.set(job.doc, (byFonts = new WeakMap()));
       let entry = byFonts.get(fonts);
       if (!entry) byFonts.set(fonts, (entry = { files: new Map() }));
-      entry.files.set(settingsKey(job.settings), { bytes: made.bytes, frames: made.frames, ...(made.hatch ? { hatch: made.hatch } : {}) });
+      entry.files.set(settingsKey(job.settings), { bytes: made.bytes, frames: made.frames, ...(made.hatch ? { hatch: made.hatch } : {}), ...(made.sounds ? { sounds: made.sounds } : {}) });
       if (made.deviceFaces) entry.faces = made.deviceFaces;
     },
   };

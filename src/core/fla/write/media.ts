@@ -1,7 +1,8 @@
 // As streams `M n` do .fla no sentido de gravar: o inverso de readBitmapStream e readSoundStream. O JPEG vai como veio com a caixa de 16 bytes, o bitmap sem perda em
 // pedaços zlib de no máximo 2048 bytes, o PCM como está e o MP3 com a prévia. Layout e o que o original exige.
 import { jpegSize } from '../../bitmap';
-import type { BitmapItem, MediaItem, SoundItem } from '../../document';
+import type { BitmapItem, MediaItem, SoundItem, VideoItem } from '../../document';
+import { videoStreamInfo } from '../../embeddedVideo';
 import { soundFormatOf } from '../../sound';
 import { mp3Info } from '../../soundImport';
 import { flaRowBytes, type FlaBitmapStream } from '../media';
@@ -78,6 +79,11 @@ export function mediaStreamBytes(m: FlaMedia): Uint8Array {
     if (!b) throw new FlaWriteError(`O bitmap "${m.entry.name}" não tem dados.`);
     return b.data.format === 'jpeg' ? jpegStream(b.width, b.height, b.data.bytes, b.natural) : losslessStream(b.width, b.height, b.data.hasAlpha, b.data.zlib, b.natural);
   }
+  // O vídeo vai como veio: a stream que o leitor copiou.
+  if (info.kind === 'video') {
+    if (!m.video) throw new FlaWriteError(`O vídeo "${m.entry.name}" não tem dados.`);
+    return m.video;
+  }
   if (!m.samples) throw new FlaWriteError(`O som "${m.entry.name}" não tem dados.`);
   if ((info.format & FLA_MP3_FORMAT) === 0) return m.samples;
   if (!m.mp3) throw new FlaWriteError(`O som "${m.entry.name}" é MP3 sem o arquivo.`);
@@ -94,8 +100,10 @@ export function mediaStreamBytes(m: FlaMedia): Uint8Array {
  * O item tem o que gravar: JPEG com tamanho legível igual ao do item; sem perda com cabeçalho zlib válido (78 xx) e lado de 1 a 8192; som com samples.length = sampleCount ×
  * canais × bytes e, no MP3, mp3Info legível. Fonte = false. Não infla nada (barato no bitmap enorme).
  */
-export function flaMediaWritable(item: MediaItem): item is BitmapItem | SoundItem {
+export function flaMediaWritable(item: MediaItem): item is BitmapItem | SoundItem | VideoItem {
   if (item.kind === 'font') return false;
+  // O vídeo só é gravado se o cabeçalho da stream se lê (senão o original não abriria o item).
+  if (item.kind === 'video') return videoStreamInfo(item.stream) !== null;
   if (item.kind === 'bitmap') {
     if (!Number.isInteger(item.width) || !Number.isInteger(item.height) || item.width < 1 || item.height < 1) return false;
     if (item.data.format === 'jpeg') {

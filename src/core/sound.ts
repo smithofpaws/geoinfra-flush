@@ -1,6 +1,7 @@
-// Som da Library: o formato guardado num byte, o texto do Sound Properties e a onda do preview. Só exibe, nada toca.
+// Som da Library: o formato guardado num byte, o texto do Sound Properties, a onda do preview e o PCM que se toca.
 // Regra do original. Código puro.
 import type { SoundItem } from './document';
+import { ENVELOPE_HZ, envelopeGains, soundSection, type SoundShape } from './soundEnvelope';
 
 export const SOUND_RATE_HZ = [5512.5, 11025, 22050, 44100] as const;
 export const SOUND_RATE_LABEL = ['5 kHz', '11 kHz', '22 kHz', '44 kHz'] as const;
@@ -59,4 +60,43 @@ export function waveform(item: SoundItem, columns: number): readonly (readonly W
       return { min, max };
     }),
   );
+}
+
+/** `count` amostras por canal (-1..1) das passadas emendadas do trecho [from, to) do arquivo a partir de `start`. Bytes que faltam = 0. */
+function sectionPcm(item: SoundItem, from: number, to: number, start: number, count: number): Float32Array[] {
+  const channels = soundChannels(item);
+  const bytes = item.bits / 8;
+  const view = new DataView(item.samples.buffer, item.samples.byteOffset, item.samples.byteLength);
+  const out = Array.from({ length: channels }, () => new Float32Array(count));
+  const length = to - from;
+  if (length <= 0) return out;
+  for (let i = 0; i < count; i++) {
+    const frame = from + ((start + i) % length);
+    for (let ch = 0; ch < channels; ch++) {
+      const at = (frame * channels + ch) * bytes;
+      if (at + bytes > item.samples.length) continue;
+      out[ch]![i] = item.bits === 16 ? view.getInt16(at, true) / 32768 : (item.samples[at]! - 128) / 128;
+    }
+  }
+  return out;
+}
+
+/** `count` amostras por canal das passadas emendadas do som inteiro a partir de `start` (volta ao começo no fim do arquivo). */
+export function soundPassPcm(item: SoundItem, start: number, count: number): readonly Float32Array[] {
+  return sectionPcm(item, 0, item.sampleCount, start, count);
+}
+
+/** `count` amostras das passadas emendadas do trecho de `shape` a partir de `start`, já com o ganho. Com `shape`, sempre dois canais. */
+export function soundCuePcm(item: SoundItem, shape: SoundShape | undefined, start: number, count: number): readonly Float32Array[] {
+  if (!shape) return soundPassPcm(item, start, count);
+  const { from, to } = soundSection(item, shape);
+  const pcm = sectionPcm(item, from, to, start, count);
+  const channels = [pcm[0]!, pcm[1] ?? pcm[0]!.slice()];
+  // O ganho conta a posição sem o resto: o envelope corre uma vez só por todas as repetições.
+  const step = ENVELOPE_HZ / SOUND_RATE_HZ[item.rate];
+  const gains = envelopeGains(shape.points, start * step, step, count);
+  channels.forEach((data, ch) => {
+    for (let i = 0; i < count; i++) data[i]! *= gains[ch]![i]!;
+  });
+  return channels;
 }

@@ -9,6 +9,7 @@ import {
   type Layer,
   type LayerType,
   type SoundItem,
+  type VideoItem,
   type SymbolItem,
   type Timeline,
   classicOptionsOf,
@@ -18,6 +19,7 @@ import { convertHatchDocument, type HatchConversionReport } from '../../hatchCon
 import { layerCounters } from '../../layers';
 import { fontItemsOf } from '../../text/fontSymbol';
 import { publishSettingsOf } from '../../publish';
+import { flaSoundCodes } from '../../publishSound';
 import { derivedNextSceneNumber } from '../../scenes';
 import type { FlaItemId, FlaFolderEntry, FlaMediaEntry } from '../contents';
 import type { FlaColorEffect, FlaElement, FlaMatrix, FlaTwips } from '../elements';
@@ -92,6 +94,8 @@ interface Context {
   readonly bitmaps: FlaBitmapRefs;
   /** Os sons da Library que o arquivo leva, por id: o `n` da stream (o mesmo contador dos bitmaps). */
   readonly sounds: ReadonlyMap<string, number>;
+  /** Os vídeos da Library que o arquivo leva, por id: o `n` da stream. */
+  readonly videos: ReadonlyMap<string, number>;
   readonly counts: Partial<Record<OmittedKind, number>>;
 }
 
@@ -99,10 +103,10 @@ const add = (ctx: Context, kind: OmittedKind, n = 1): void => {
   if (n > 0) ctx.counts[kind] = (ctx.counts[kind] ?? 0) + n;
 };
 
-/** Quantos preenchimentos de bitmap sem item gravado tem a forma (um por objeto de preenchimento, como o aviso de abrir conta): vão em vermelho. */
+/** Quantos preenchimentos e traços de bitmap sem item gravado tem a forma (um por objeto de pintura, como o aviso de abrir conta): vão em vermelho. */
 function countBitmapFills(ctx: Context, shape: GroupElement['shape']): void {
   const seen = new Set<unknown>();
-  for (const e of shape.edges) for (const f of [e.left, e.right]) if (f?.bitmap && !seen.has(f) && !ctx.bitmaps.has(f.bitmap.mediaId)) (seen.add(f), add(ctx, 'bitmapFill'));
+  for (const e of shape.edges) for (const f of [e.left, e.right, e.stroke]) if (f?.bitmap && !seen.has(f) && !ctx.bitmaps.has(f.bitmap.mediaId)) (seen.add(f), add(ctx, 'bitmapFill'));
 }
 
 /** O ponto de transformação do elemento no palco, em twips (null = nunca definido). */
@@ -137,6 +141,12 @@ function elementOf(g: GroupElement, parent: Matrix, ctx: Context): FlaElement | 
     }
     // O bitmap de caixa natural (colado no CS3) entra no modelo com a escala e o canto da caixa dentro da matriz; o arquivo guarda a caixa no item e a matriz sem eles.
     return { kind: 'bitmap', media: ref.n, matrix: ref.natural ? flaMatrixOf(withoutNatural(absolute, ref.natural)) : matrix, point, locked };
+  }
+  if (g.video) {
+    // Sem item gravado a instância fica de fora (o item já conta como vídeo ilegível). A caixa é a da instância, em twips.
+    const n = ctx.videos.get(g.video.mediaId);
+    if (n === undefined) return null;
+    return { kind: 'video', media: n, matrix, box: [0, Math.round(g.video.width * 20), 0, Math.round(g.video.height * 20)], name: g.video.name ?? '', point, locked };
   }
   if (g.instance) {
     const i = g.instance;
@@ -247,7 +257,7 @@ function pageOf(t: Timeline, view: { readonly layer: number; readonly frame: num
 }
 
 /** Um bitmap ou som da Library como a árvore o guarda: o registro (os campos próprios vêm do codec do leitor) e os dados que a stream `M n` leva. */
-function mediaOf(item: BitmapItem | SoundItem, n: number, counter: number, folderIds: ReadonlyMap<string, FlaItemId>): FlaMedia {
+function mediaOf(item: BitmapItem | SoundItem | VideoItem, n: number, counter: number, folderIds: ReadonlyMap<string, FlaItemId>): FlaMedia {
   const entry: Omit<FlaMediaEntry, 'info'> = {
     stream: `M ${n} ${n}`,
     n,
@@ -257,6 +267,7 @@ function mediaOf(item: BitmapItem | SoundItem, n: number, counter: number, folde
     folder: item.folder ? (folderIds.get(item.folder) ?? '') : '',
     id: itemId(item.modified ?? ITEM_TIME, counter),
   };
+  if (item.kind === 'video') return { entry: { ...entry, info: { kind: 'video' } }, video: item.stream };
   if (item.kind === 'bitmap') return { entry: { ...entry, info: { kind: 'bitmap', ...flaBitmapFieldsOf(item) } }, bitmap: { width: item.width, height: item.height, ...(item.natural ? { natural: item.natural } : {}), data: item.data } };
   return { entry: { ...entry, info: { kind: 'sound', ...flaSoundFieldsOf(item) } }, samples: item.samples, ...(item.mp3 ? { mp3: item.mp3 } : {}) };
 }
@@ -280,7 +291,8 @@ export function flaTreeFromDocument(source: Doc, view?: FlaOpenView): { readonly
   const written = (doc.media ?? []).filter(flaMediaWritable);
   const bitmaps = new Map(written.flatMap((m, i) => (m.kind === 'bitmap' ? [[m.id, { n: library.length + i + 1, smoothing: m.smoothing === true, ...(m.natural ? { natural: m.natural } : {}) }] as const] : [])));
   const sounds = new Map(written.flatMap((m, i) => (m.kind === 'sound' ? [[m.id, library.length + i + 1] as const] : [])));
-  const ctx: Context = { symbolN: new Map(library.map((s, i) => [s.id, i + 1])), bitmaps, sounds, counts };
+  const videos = new Map(written.flatMap((m, i) => (m.kind === 'video' ? [[m.id, library.length + i + 1] as const] : [])));
+  const ctx: Context = { symbolN: new Map(library.map((s, i) => [s.id, i + 1])), bitmaps, sounds, videos, counts };
   const sceneViews = doc.timelines.map((_, i) => view?.sceneViews[i] ?? { layer: 0, frame: 0 });
   const folderIds = new Map(folders.map((f, i) => [f.id, itemId(ITEM_TIME, library.length + i + 1)]));
   const scenes: FlaScene[] = doc.timelines.map((t, i) => ({ ...pageOf(t, sceneViews[i]!, ctx), name: t.name, stream: `P ${i + 1} ${i + 1}` }));
@@ -301,7 +313,9 @@ export function flaTreeFromDocument(source: Doc, view?: FlaOpenView): { readonly
   add(ctx, 'hatchTween', hatch.tweens);
   add(ctx, 'hatchDense', hatch.dense);
   // Bitmap ou som que não tem o que gravar (só citado, zlib quebrado, PCM de tamanho errado) conta como mídia ilegível; o símbolo de fonte sempre se grava.
-  add(ctx, 'unreadableMedia', (doc.media ?? []).filter((m) => m.kind !== 'font' && !flaMediaWritable(m)).length);
+  add(ctx, 'unreadableMedia', (doc.media ?? []).filter((m) => m.kind !== 'font' && m.kind !== 'video' && !flaMediaWritable(m)).length);
+  // O vídeo de cabeçalho ilegível não vai ao arquivo (as instâncias dele também ficam de fora).
+  add(ctx, 'unreadableVideo', (doc.media ?? []).filter((m) => m.kind === 'video' && !flaMediaWritable(m)).length);
   const media = written.map((m, i) => mediaOf(m, library.length + i + 1, library.length + folders.length + doc.timelines.length + i + 1, folderIds));
   // Os símbolos de fonte vão em ordem DECRESCENTE de n (o original grava o mais novo primeiro); n = a posição em doc.media + 1, depois das mídias no contador de ids.
   const fontItems = fontItemsOf(doc);
@@ -311,9 +325,14 @@ export function flaTreeFromDocument(source: Doc, view?: FlaOpenView): { readonly
   const current = Math.min(view?.scene ?? 0, doc.timelines.length - 1);
   const tree: FlaTree = {
     document: { width: doc.width, height: doc.height, frameRate: doc.frameRate, backgroundColor: doc.backgroundColor },
-    view: { rulers: doc.rulers === true, guides: doc.guideSettings ?? null, grid: doc.gridSettings ?? null, snapAlign: doc.snapAlignSettings ?? null },
+    view: { rulers: doc.rulers === true, soundsMuted: doc.soundsMuted === true, guides: doc.guideSettings ?? null, grid: doc.gridSettings ?? null, snapAlign: doc.snapAlignSettings ?? null },
     scenesState: { current, next: doc.nextSceneNumber ?? derivedNextSceneNumber(doc) },
     actionScript: publishSettingsOf(doc).script,
+    publishSound: {
+      stream: flaSoundCodes('stream', publishSettingsOf(doc).audioStream),
+      event: flaSoundCodes('event', publishSettingsOf(doc).audioEvent),
+      override: publishSettingsOf(doc).overrideSounds,
+    },
     writtenBy: 'self',
     scenes,
     symbols,

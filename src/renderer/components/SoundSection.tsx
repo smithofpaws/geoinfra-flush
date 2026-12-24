@@ -1,10 +1,10 @@
 // A seção SOUND do Properties de um quadro: Name (None e os sons da Library), Effect com o lápis Edit..., Sync, Repeat/Loop com o número e a linha de
 // informação do som. Só a interface: a regra (listas, texto aceito, conta do arraste, o que cada troca faz no keyframe) vive em src/core/frameSound.ts e
-// o App grava o passo de cada gesto. Effect e Edit... ficam visíveis e sem efeito: o envelope ainda não se edita.
+// o App grava o passo de cada gesto. Custom na lista Effect e o lápis abrem a janela do envelope.
 
 import { useRef } from 'react';
 import { SOUND_EFFECTS, SOUND_SYNCS, parseSoundRepeat, scrubSoundRepeat, type SoundEdit, type SoundField } from '../../core/frameSound';
-import type { SoundSync } from '../../core/document';
+import type { SoundEffect, SoundSync } from '../../core/document';
 import { Icon } from '../icons';
 import { HotText } from './HotText';
 
@@ -16,12 +16,14 @@ interface Props {
   onLive?: (edit: SoundEdit) => void;
   /** Começo e fim do arraste: o passo é gravado ao soltar, só se o valor mudou. */
   onDrag?: (phase: 'begin' | 'end') => void;
+  /** Abre a janela do envelope; `effect` = o nome com que ela abre (escolhido na lista). */
+  onEditEnvelope?: (effect?: SoundEffect) => void;
 }
 
 /** Movimento até esta distância (px) é um clique no número: soltar abre o campo. */
 const CLICK_PX = 2;
 
-export function SoundSection({ field, onChange, onLive, onDrag }: Props) {
+export function SoundSection({ field, onChange, onLive, onDrag, onEditEnvelope }: Props) {
   const off = field.keyframes === 0;
   const scrub = useRef({ start: field.repeat, last: field.repeat });
   return (
@@ -37,13 +39,22 @@ export function SoundSection({ field, onChange, onLive, onDrag }: Props) {
       </div>
       <div className="prop-row">
         <span className="prop-label">Effect:</span>
-        {/* Inerte: o envelope ainda não se edita, o valor volta ao do keyframe. */}
-        <select aria-label="Sound effect" data-sound-field="effect" disabled={off || !field.effectEnabled} value={field.effect} onChange={() => undefined}>
+        <select
+          aria-label="Sound effect"
+          data-sound-field="effect"
+          disabled={off || !field.effectEnabled}
+          value={field.effect}
+          onChange={(e) => {
+            const effect = e.target.value as SoundEffect;
+            if (effect === 'custom') onEditEnvelope?.('custom');
+            else onChange?.({ kind: 'effect', effect });
+          }}
+        >
           {SOUND_EFFECTS.map((x) => (
             <option key={x.effect} value={x.effect}>{x.label}</option>
           ))}
         </select>
-        <button type="button" className="tween-edit" title="Edit..." aria-label="Edit sound envelope" data-sound-field="edit" disabled={off || !field.effectEnabled}>{Icon.editEase}</button>
+        <button type="button" className="tween-edit" title="Edit..." aria-label="Edit sound envelope" data-sound-field="edit" disabled={off || !field.effectEnabled} onClick={() => onEditEnvelope?.()}>{Icon.editEase}</button>
       </div>
       <div className="prop-row">
         <span className="prop-label">Sync:</span>

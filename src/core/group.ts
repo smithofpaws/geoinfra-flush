@@ -6,6 +6,7 @@ import { hasPixelBuffer, type ChainLevel } from './bitmapSampling';
 import { gridApply } from './fixedMatrix';
 import { frameContentAt, type Doc, type FrameContent, type FrameElement, type GroupElement } from './document';
 import { bitmapBox, bitmapBreakShape, bitmapTouchesRect, hitsBitmap } from './bitmap';
+import { hitsVideo, videoBox, videoTouchesRect } from './embeddedVideo';
 import { hitsText, textBox, textTouchesRect } from './text/element';
 import { breakApartTexts } from './text/breakApart';
 import type { FontEnvironment } from './text/fonts';
@@ -124,7 +125,7 @@ export const placedLevels = (of: Shape | FrameElement): readonly ChainLevel[] | 
 function levelOf(e: FrameElement): ChainLevel {
   const matrix = e.matrix ?? IDENTITY;
   if (hasPixelBuffer(e)) return { matrix, snap: true, buffer: bufferCorner(e) };
-  return { matrix, snap: !!e.matrix && !!(e.instance || e.bitmap) };
+  return { matrix, snap: !!e.matrix && !!(e.instance || e.bitmap || e.video) };
 }
 const cornerCache = new WeakMap<object, readonly [number, number]>();
 /** O canto de cima à esquerda da caixa do conteúdo da instância, nas coordenadas do símbolo (sem a matriz dela, sem traço nem margem de filtro); [0, 0] se não há caixa. */
@@ -151,6 +152,12 @@ function paintOf(g: GroupElement): Paint {
     const bitmapPaint = { box: bitmapBox(g), pad: 0 };
     paintCache.set(g, bitmapPaint);
     return bitmapPaint;
+  }
+  // O vídeo também: a caixa do quadrilátero, sem traço.
+  if (g.video) {
+    const videoPaint = { box: videoBox(g), pad: 0 };
+    paintCache.set(g, videoPaint);
+    return videoPaint;
   }
   // O campo de texto também é só a caixa do quadrilátero (a caixa do campo, com a margem de 2 px).
   if (g.text) {
@@ -264,7 +271,7 @@ export function contentBounds(g: GroupElement): Box | null {
   const placed = placedElement(g);
   if (contentBoundsCache.has(placed)) return contentBoundsCache.get(placed)!;
   let box: Box | null;
-  if (placed.bitmap || placed.text) box = paintOf(placed).box;
+  if (placed.bitmap || placed.video || placed.text) box = paintOf(placed).box;
   else {
     box = shapeBounds(placed.shape);
     for (const child of placed.elements) box = unionBox(box, contentBounds(child));
@@ -298,8 +305,8 @@ function hasMatrix(e: GroupElement): boolean {
  */
 export function bakeElement(e: FrameElement): FrameElement {
   const m = e.matrix;
-  // O bitmap nunca é assado (a matriz fica; o conteúdo é a mídia); o campo de texto também não.
-  if (!m || e.bitmap || e.text) return e;
+  // O bitmap nunca é assado (a matriz fica; o conteúdo é a mídia); o vídeo e o campo de texto também não.
+  if (!m || e.bitmap || e.video || e.text) return e;
   return {
     ...withoutMatrix(e),
     // O elemento é posto como o original põe (cada produto da matriz arredondado à parte, fixedMatrix.ts).
@@ -379,10 +386,10 @@ export const isLoopBlank = (e: FrameElement): boolean => loopBlank.has(e);
 export const isInstance = (e: FrameElement): boolean => e.instance !== undefined;
 
 /** Instância de símbolo ou bitmap: só a matriz muda, sem meio traço, escala em volta do ponto, X/Y no registro. */
-export const isSymbolLike = (e: FrameElement): boolean => e.instance !== undefined || e.bitmap !== undefined;
+export const isSymbolLike = (e: FrameElement): boolean => e.instance !== undefined || e.bitmap !== undefined || e.video !== undefined;
 
 /** Instância, bitmap ou texto: o conteúdo nunca é assado nem refeito; só a matriz muda (caixa sem meio traço, escala e inclinação em volta do ponto com o Alt invertido). */
-export const isMatrixOnly = (e: FrameElement): boolean => e.instance !== undefined || e.bitmap !== undefined || e.text !== undefined;
+export const isMatrixOnly = (e: FrameElement): boolean => e.instance !== undefined || e.bitmap !== undefined || e.video !== undefined || e.text !== undefined;
 
 /**
  * Caixa da instância, sem traço: a alinhada aos eixos dos quatro cantos da caixa do símbolo levados pela matriz dela (gridApply);
@@ -427,7 +434,7 @@ export const strokePad = (e: FrameElement): number => paintOf(placedElement(e)).
  */
 export function translateGroup(g: GroupElement, dx: number, dy: number): GroupElement {
   // O conteúdo de uma instância é o do símbolo; ela só anda pela matriz (com ou sem matriz de antes).
-  if (g.matrix || g.instance || g.bitmap || g.text) return transformElement(g, translation(dx, dy));
+  if (g.matrix || g.instance || g.bitmap || g.video || g.text) return transformElement(g, translation(dx, dy));
   // O ponto de transformação do elemento anda junto com o conteúdo (com matriz ele fica, nas coordenadas do conteúdo).
   return { ...g, shape: translateShape(g.shape, dx, dy), elements: g.elements.map((c) => translateGroup(c, dx, dy)), ...(g.pivot ? { pivot: [g.pivot[0] + dx, g.pivot[1] + dy] as Point } : {}),
     // O conteúdo guardado do Envelope anda junto (como o ponto).
@@ -441,6 +448,7 @@ export function hitsGroup(element: GroupElement, p: Point, tolerance: number): b
   // O quadro mostrado da instância está vazio: nada a pegar.
   if (isLoopBlank(element)) return false;
   if (element.bitmap) return hitsBitmap(element, p, tolerance);
+  if (element.video) return hitsVideo(element, p, tolerance);
   if (element.text) return hitsText(element, p, tolerance);
   // Instância de símbolo vazio não tem caixa; ela é clicável no registro.
   if (isEmptyInstance(element)) {
@@ -496,6 +504,7 @@ const inRect = (p: Point, r: Rect) => p[0] >= r.left && p[0] <= r.right && p[1] 
 /** O retângulo (já ampliado por marqueeRect) toca o desenho do grupo: alguma aresta entra ou cruza o retângulo, ou o retângulo está dentro de um preenchimento. Recursivo. */
 export function groupTouchesRect(element: GroupElement, rect: Rect): boolean {
   if (element.bitmap) return bitmapTouchesRect(element, { minX: rect.left, minY: rect.top, maxX: rect.right, maxY: rect.bottom });
+  if (element.video) return videoTouchesRect(element, { minX: rect.left, minY: rect.top, maxX: rect.right, maxY: rect.bottom });
   if (element.text) return textTouchesRect(element, { minX: rect.left, minY: rect.top, maxX: rect.right, maxY: rect.bottom });
   // Instância vazia: o registro dentro do retângulo.
   if (isEmptyInstance(element)) return inRect(instanceRegistration(element), rect);
@@ -633,8 +642,22 @@ function withoutMasking(list: readonly FrameElement[]): FrameElement[] {
   return list.flatMap((child) => (child.masking ? child.elements.map((c) => (child.matrix ? { ...c, matrix: c.matrix ? compose(child.matrix, c.matrix) : child.matrix } : c)) : [child]));
 }
 
+export interface BreakApartOptions {
+  /**
+   * A forma solta selecionada continua selecionada junto com o que saiu (o Refazer do Break Apart e o Ungroup com várias camadas). Só muda a seleção:
+   * o conteúdo é o mesmo sem a opção. Sem elemento a separar e com forma solta: a forma é solta (commitSelection) e levantada de novo, em vez de null.
+   * No caminho do texto a opção só passa adiante para os grupos.
+   */
+  readonly keepLoose?: boolean;
+}
+
 /** Modify > Ungroup (Ctrl+Shift+G) e Break Apart (Ctrl+B) nos grupos selecionados. null = nenhum grupo selecionado. */
-export function breakApartSelection(content: FrameContent, sel: FrameSelection | null, env?: FontEnvironment): FrameEdit | null {
+export function breakApartSelection(content: FrameContent, sel: FrameSelection | null, env?: FontEnvironment, opts?: BreakApartOptions): FrameEdit | null {
+  const keepLoose = opts?.keepLoose === true;
+  if (sel && sel.groups.length === 0 && keepLoose && hasShapeParts(sel)) {
+    const shape = commitSelection(sel.lifted);
+    return { content: { shape, elements: content.elements }, selection: { lifted: liftContent(shape, floatingAtOffset(sel.lifted)), groups: [] } };
+  }
   if (!sel || sel.groups.length === 0) return null;
   // O campo de texto quebra pela regra própria (letras e depois forma); o que sobra da seleção segue pela regra dos grupos.
   if (sel.groups.some((i) => content.elements[i]?.text)) {
@@ -643,9 +666,14 @@ export function breakApartSelection(content: FrameContent, sel: FrameSelection |
     if (!texts) return null;
     const rest = texts.selection;
     if (!rest || rest.groups.every((i) => texts.content.elements[i]?.text)) return texts;
-    // Grupos e campos no mesmo Break Apart (não como o original): os grupos desagrupam depois dos campos, no mesmo passo.
+    // Grupos e campos no mesmo Break Apart: os grupos desagrupam depois dos campos, no mesmo passo, e as letras continuam selecionadas com o que saiu
+    // (achadas por identidade: o Break Apart dos grupos passa adiante os campos como o mesmo objeto).
     const plain = { ...rest, groups: rest.groups.filter((i) => !texts.content.elements[i]?.text) };
-    return breakApartSelection(texts.content, plain, env) ?? texts;
+    const edit = breakApartSelection(texts.content, plain, env, opts);
+    if (!edit) return texts;
+    if (!edit.selection) return edit;
+    const letters = rest.groups.filter((i) => texts.content.elements[i]?.text).map((i) => edit.content.elements.indexOf(texts.content.elements[i]!)).filter((i) => i >= 0);
+    return { content: edit.content, selection: { ...edit.selection, groups: [...edit.selection.groups, ...letters].sort((x, y) => x - y) } };
   }
   const hadParts = hasShapeParts(sel);
   const base = hadParts ? commitSelection(sel.lifted) : content.shape;
@@ -657,15 +685,20 @@ export function breakApartSelection(content: FrameContent, sel: FrameSelection |
     if (piece) bitmapPieces.set(i, piece);
   }
   const withBitmap = bitmapPieces.size > 0;
-  // Só bitmaps que não viram forma: nada muda, sem passo.
-  if (!withBitmap && sel.groups.every((i) => content.elements[i]?.bitmap)) return null;
+  // Só bitmaps (que não viram forma) e vídeos: nada muda, sem passo.
+  if (!withBitmap && sel.groups.every((i) => content.elements[i]?.bitmap || content.elements[i]?.video)) return null;
   let shape = base;
   // Com bitmap na seleção a parte solta selecionada continua selecionada: o original a deixa com o que saiu dos elementos (sem bitmap ela se perde).
-  let contents = hadParts && withBitmap ? floatingAtOffset(sel.lifted) : emptyShape();
+  let contents = hadParts && (withBitmap || keepLoose) ? floatingAtOffset(sel.lifted) : emptyShape();
   const elements: FrameElement[] = [];
   const inner: number[] = [];
   content.elements.forEach((element, i) => {
     if (!chosen.has(i)) {
+      elements.push(element);
+      return;
+    }
+    // O vídeo fica como está (virar forma vazia o faria sumir).
+    if (element.video) {
       elements.push(element);
       return;
     }
@@ -692,9 +725,24 @@ export function breakApartSelection(content: FrameContent, sel: FrameSelection |
     }
   });
   const next: FrameContent = { shape, elements };
-  if (hadParts && !withBitmap) return { content: next, selection: null };
+  if (hadParts && !withBitmap && !keepLoose) return { content: next, selection: null };
   const lifted = liftContent(shape, contents);
   return { content: next, selection: { lifted, groups: inner } };
+}
+
+/**
+ * Ungroup de uma camada com a regra de várias camadas: separa só os grupos e Drawing Objects selecionados (os que não são isMatrixOnly) com
+ * breakApartSelection(..., { keepLoose: true }); os selecionados isMatrixOnly (instância, texto, bitmap, vídeo) ficam no conteúdo e na seleção, com o
+ * índice novo (achados por identidade: o Break Apart os passa adiante como o mesmo objeto). null = nenhum grupo nem Drawing Object selecionado.
+ */
+export function ungroupFrameSelection(content: FrameContent, sel: FrameSelection, env?: FontEnvironment): FrameEdit | null {
+  const split = sel.groups.filter((i) => content.elements[i] && !isMatrixOnly(content.elements[i]!));
+  if (split.length === 0) return null;
+  const stay = sel.groups.filter((i) => content.elements[i] && isMatrixOnly(content.elements[i]!)).map((i) => content.elements[i]!);
+  const edit = breakApartSelection(content, { ...sel, groups: split }, env, { keepLoose: true });
+  if (!edit?.selection) return edit;
+  const kept = stay.map((e) => edit.content.elements.indexOf(e)).filter((i) => i >= 0);
+  return { content: edit.content, selection: { ...edit.selection, groups: [...edit.selection.groups, ...kept].sort((a, b) => a - b) } };
 }
 
 /** Ungroup habilitado: algum elemento selecionado e nenhuma instância entre eles. */
@@ -749,6 +797,23 @@ export const propertyEditText = (v: number): string => String(Math.round(v * 20)
 export function parsePropertyValue(text: string): number | null {
   const t = text.trim();
   return /^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(t) ? Number(t) : null;
+}
+
+/**
+ * Centro da caixa de toda a seleção (stageSelectionBox, sem traço), truncado para baixo ao twip em cada eixo, como o original usa no Flip,
+ * no Rotate 90° e no Scale and Rotate com várias camadas. O epsilon (1e-6 twip) impede que um centro já na grade desça um twip por erro de
+ * ponto flutuante. null = nada selecionado.
+ */
+export function stageCommandCenter(doc: Doc, sel: PlacedSelection): Point | null {
+  const box = stageSelectionBox(doc, sel);
+  const cut = (v: number): number => Math.floor(v * 20 + 1e-6) / 20;
+  return box && [cut((box.minX + box.maxX) / 2), cut((box.minY + box.maxY) / 2)];
+}
+
+/** A camada de maior índice (a mais de baixo) cuja parte tem forma solta: a que vira a atual nos comandos do palco. null = nenhuma (a atual não muda). */
+export function bottomLooseLayer(sel: PlacedSelection): number | null {
+  const layers = stageParts(sel).flatMap((p) => (hasShapeParts(p.selection) ? [p.layer] : []));
+  return layers.length ? Math.max(...layers) : null;
 }
 
 /** Caixa de tudo o que está selecionado no palco (a união de selectionBox de cada camada), sem traço; null se nada. */

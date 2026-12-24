@@ -42,6 +42,8 @@ export interface AcervoCounts {
   readonly instances: number;
   /** Instâncias de bitmap. */
   readonly bitmaps: number;
+  /** Instâncias de vídeo embutido. */
+  readonly videos: number;
   readonly texts: number;
 }
 export interface AcervoLayer {
@@ -54,7 +56,7 @@ export interface AcervoScene {
   readonly counts: AcervoCounts;
   readonly layers: readonly AcervoLayer[];
 }
-export type AcervoLibraryKind = 'movieClip' | 'button' | 'graphic' | 'bitmap' | 'sound' | 'font';
+export type AcervoLibraryKind = 'movieClip' | 'button' | 'graphic' | 'bitmap' | 'sound' | 'font' | 'video';
 export interface AcervoLibraryItem {
   /** As pastas da Library, uma barra e o nome. */
   readonly path: string;
@@ -236,11 +238,11 @@ export function parseAcervoArgs(argv: readonly string[]): AcervoArgs | string {
 
 // ---- Resumo do documento ----
 
-const COUNT_KEYS = ['layers', 'layerFolders', 'frames', 'keyframes', 'tweens', 'shapes', 'edges', 'groups', 'drawingObjects', 'instances', 'bitmaps', 'texts'] as const;
+const COUNT_KEYS = ['layers', 'layerFolders', 'frames', 'keyframes', 'tweens', 'shapes', 'edges', 'groups', 'drawingObjects', 'instances', 'bitmaps', 'videos', 'texts'] as const;
 type CountKey = (typeof COUNT_KEYS)[number];
 type MutableCounts = Record<CountKey, number>;
 
-const zeroCounts = (): MutableCounts => ({ layers: 0, layerFolders: 0, frames: 0, keyframes: 0, tweens: 0, shapes: 0, edges: 0, groups: 0, drawingObjects: 0, instances: 0, bitmaps: 0, texts: 0 });
+const zeroCounts = (): MutableCounts => ({ layers: 0, layerFolders: 0, frames: 0, keyframes: 0, tweens: 0, shapes: 0, edges: 0, groups: 0, drawingObjects: 0, instances: 0, bitmaps: 0, videos: 0, texts: 0 });
 
 function addShape(into: MutableCounts, shape: Shape): void {
   if (shape.edges.length === 0) return;
@@ -256,6 +258,7 @@ function addContent(into: MutableCounts, shape: Shape, elements: readonly GroupE
     // A instância, o bitmap e o texto são GroupElement com o conteúdo de outro lugar: não descem.
     if (e.instance !== undefined) into.instances++;
     else if (e.bitmap !== undefined) into.bitmaps++;
+    else if (e.video !== undefined) into.videos++;
     else if (e.text !== undefined) into.texts++;
     else {
       if (e.drawingObject) into.drawingObjects++;
@@ -360,7 +363,7 @@ const asList = (v: unknown, path: string): unknown[] => (Array.isArray(v) ? v : 
 const asText = (v: unknown, path: string): string => (typeof v === 'string' ? v : fail(path, 'esperava um texto'));
 const asCount = (v: unknown, path: string): number => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : fail(path, 'esperava um inteiro maior ou igual a 0'));
 const asPositive = (v: unknown, path: string): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fail(path, 'esperava um número maior que 0'));
-const LIBRARY_KINDS: readonly AcervoLibraryKind[] = ['movieClip', 'button', 'graphic', 'bitmap', 'sound', 'font'];
+const LIBRARY_KINDS: readonly AcervoLibraryKind[] = ['movieClip', 'button', 'graphic', 'bitmap', 'sound', 'font', 'video'];
 
 function readCounts(v: unknown, path: string): AcervoCounts {
   const o = asObject(v, path);
@@ -550,10 +553,11 @@ const COUNT_LABELS: Readonly<Record<CountKey, string>> = {
   drawingObjects: 'Drawing Objects',
   instances: 'instâncias',
   bitmaps: 'bitmaps',
+  videos: 'vídeos',
   texts: 'textos',
 };
 const FRAME_FIELDS: readonly CountKey[] = ['frames', 'keyframes', 'tweens'];
-const SHAPE_FIELDS: readonly CountKey[] = ['shapes', 'edges', 'groups', 'drawingObjects', 'instances', 'bitmaps', 'texts'];
+const SHAPE_FIELDS: readonly CountKey[] = ['shapes', 'edges', 'groups', 'drawingObjects', 'instances', 'bitmaps', 'videos', 'texts'];
 
 /** "quadros 35 → 34, keyframes 3 → 2" para os campos de `fields` que diferem; '' se nenhum. */
 function countsDiff(before: AcervoCounts, after: AcervoCounts, fields: readonly CountKey[]): string {

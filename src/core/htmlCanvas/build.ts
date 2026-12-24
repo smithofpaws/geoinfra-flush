@@ -4,18 +4,23 @@
 // Puro: não muta o documento; o mesmo documento dá o mesmo JSON (a ordem das tabelas é a do primeiro uso).
 
 import { exportMaskRoles, exportShownLayer, exportTimeline } from '../exportImage';
+import { guideLayerOf } from '../guidePath';
 import { isBlankKeyframe, timelineFrameCount, type Doc, type FrameContent, type FrameElement, type SymbolItem, type Timeline } from '../document';
-import { isLoopBlank } from '../group';
+import { isEmptyInstance, isLoopBlank } from '../group';
 import { convertHatchDocument } from '../hatchConvert';
 import { isFolder } from '../layers';
 import { shownLayerAt, symbolFrameContent, symbolFrameCount } from '../looping';
 import { screenTimeline } from '../screenTree';
 import { isTweenFrame, type TweenFrame } from '../shapeTween';
 import { slideShowNotes, slideShowPlan, type SlideShowPlan } from '../slideshow';
+import { emptyShape } from '../shape';
+import { clipSoundCarriers } from './sounds';
 import type { Gradient } from '../gradient';
 import type { Segment } from '../geometry';
-import type { Fill, Shape, Stroke } from '../shape';
+import { MISSING_BITMAP_FILL_COLOR } from '../bitmapFill';
+import { BITMAP_FILL_SAMPLE, type BitmapFill, type Fill, type Shape, type Stroke } from '../shape';
 import type { TextField } from '../text/field';
+import { withoutVideos } from '../embeddedVideo';
 import {
   HTML_EXACT_CURVE,
   HTML_EXACT_LINE,
@@ -24,7 +29,7 @@ import {
   toCoord,
   toHtmlMatrix,
   type HtmlBirths,
-  type HtmlElement,
+  type HtmlBitmapPaint, type HtmlElement,
   type HtmlFillRecord,
   type HtmlGradient,
   type HtmlMovie,
@@ -37,7 +42,7 @@ import {
  * O que o filme não faz como o palco do original e o Output conta: Input vira texto parado, link não abre, Track as Menu Item age como botão, o tween de dentro de um símbolo mostra o keyframe,
  * o script de uma tela de apresentação não roda e a tela com parâmetros de navegação fora da fábrica toca com os de fábrica.
  */
-export type HtmlApproximation = 'inputText' | 'textLink' | 'menuItem' | 'innerTween' | 'screenScript' | 'screenParams';
+export type HtmlApproximation = 'inputText' | 'textLink' | 'menuItem' | 'innerTween' | 'screenScript' | 'screenParams' | 'streamSound' | 'innerSound' | 'screenSound';
 
 export interface HtmlBuildReport {
   /** Quadros do filme (Σ max(1, quadros) das cenas) e quadros guardados (frames.length). */
@@ -138,21 +143,52 @@ function rowShown(rows: SceneRows, i: number, f: number, library: readonly Symbo
   return rows.maskSource.has(i) && !isFolder(layer) ? shownLayerAt(layer, f, library) : null;
 }
 
+type Carries = ReturnType<typeof clipSoundCarriers>;
+
+/** As instâncias sem desenho no quadro `f` da linha `i` que levam som de Movie Clip: o Export Image as tira, e sem elas o clipe não tocaria. */
+function silentRow(rows: SceneRows, i: number, f: number, library: readonly SymbolItem[], carries: Carries): FrameContent | null {
+  const layer = rows.exported.layers[i]!;
+  const shown = shownLayerAt(layer, f, library, f, guideLayerOf(rows.exported, i));
+  if (!shown || isTweenFrame(shown)) return null;
+  const elements = shown.elements.filter((e) => e.instance && isEmptyInstance(e) && carries(e.instance.symbolId, e.instance.type));
+  return elements.length > 0 ? { shape: emptyShape(), elements } : null;
+}
+
+/** As linhas desenhadas que ganham, no fim, uma linha a mais que não se pinta (a máscara que só corta já guarda as vazias). Sem `carries`, nenhuma. */
+function silentRows(rows: SceneRows, library: readonly SymbolItem[], carries: Carries | null): number[] {
+  if (!carries) return [];
+  return rows.exported.layers.flatMap((layer, i) => {
+    const may = rows.drawn[i] && layer.keyframes.some((k) => k.elements.some((e) => e.instance && carries(e.instance.symbolId, e.instance.type)));
+    if (!may) return [];
+    for (let f = 0; f < rows.count; f++) if (silentRow(rows, i, f, library, carries)) return [i];
+    return [];
+  });
+}
+
+const carriersFor = (doc: Doc, clipSounds: boolean): Carries | null => (clipSounds ? clipSoundCarriers(doc) : null);
+
 /** Quantos passos o buildHtmlMovieSteps dá, por documento: o percurso dos símbolos alcançáveis é o mesmo do build, sem montar as tabelas. */
 const stepsMemo = new WeakMap<Doc, number>();
+const soundStepsMemo = new WeakMap<Doc, number>();
 
 /** Os quadros da raiz + os dos símbolos alcançáveis usados como Movie Clip ou Button. */
-export function htmlBuildSteps(doc: Doc): number {
-  const hit = stepsMemo.get(doc);
+export function htmlBuildSteps(doc: Doc, clipSounds = false): number {
+  const memo = clipSounds ? soundStepsMemo : stepsMemo;
+  const hit = memo.get(doc);
   if (hit !== undefined) return hit;
   const library = doc.library ?? [];
   let steps = 0;
   const seen = new Set<string>();
   const queue: string[] = [];
   const found = new Set<string>();
-  for (const { timeline } of movieTimelines(doc, slideShowPlan(doc))) {
+  const plan = slideShowPlan(doc);
+  const carries = carriersFor(doc, clipSounds);
+  for (const { timeline } of movieTimelines(doc, plan)) {
     const rows = sceneRows(timeline);
     steps += rows.count;
+    for (const i of silentRows(rows, library, carries)) {
+      for (let f = 0; f < rows.count; f++) tabledIn(silentRow(rows, i, f, library, carries!)?.elements ?? [], library, found);
+    }
     for (let f = 0; f < rows.count; f++) {
       for (let i = 0; i < rows.exported.layers.length; i++) {
         const shown = rowShown(rows, i, f, library);
@@ -170,7 +206,7 @@ export function htmlBuildSteps(doc: Doc): number {
     for (const id of found) if (!seen.has(id)) (seen.add(id), queue.push(id));
     found.clear();
   }
-  stepsMemo.set(doc, steps);
+  memo.set(doc, steps);
   return steps;
 }
 
@@ -215,7 +251,10 @@ class Tables {
   private readonly symbolKeys = new Map<string, number>();
   private readonly bitmapKeys = new Map<string, number>();
 
-  constructor(private readonly library: readonly SymbolItem[]) {}
+  constructor(
+    private readonly library: readonly SymbolItem[],
+    private readonly media: ReadonlySet<string>,
+  ) {}
 
   /** Põe `value` na tabela pela chave (a forma arredondada) e devolve o índice. */
   private intern<T>(table: T[], keys: Map<string, number>, key: string, value: () => T): number {
@@ -232,11 +271,19 @@ class Tables {
 
   private fillRecord(f: Fill): HtmlFillRecord {
     // A hachura vai inteira (a página desenha a pronta como o palco); a de símbolo já chegou aqui como forma (buildHtmlMovieSteps).
+    if (f.bitmap) return this.bitmapRecord(f.bitmap);
     return { color: f.color, ...(f.gradient ? { gradient: this.gradient(f.gradient) } : {}), ...(f.hatch ? { hatch: f.hatch } : {}) };
   }
 
+  /** Sem o item na Library a pintura vai em vermelho sólido, como o palco a mostra. */
+  private bitmapRecord({ mediaId, matrix: m, clipped }: BitmapFill): { color: string; bitmap?: HtmlBitmapPaint } {
+    if (!this.media.has(mediaId)) return { color: MISSING_BITMAP_FILL_COLOR };
+    return { color: BITMAP_FILL_SAMPLE, bitmap: { b: this.bitmapIndex(mediaId), m: [m.a, m.b, m.c, m.d, m.tx, m.ty], ...(clipped ? { clipped: true as const } : {}) } };
+  }
+
   private strokeRecord(s: Stroke): HtmlStrokeRecord {
-    const { gradient, ...rest } = s;
+    const { gradient, bitmap, ...rest } = s;
+    if (bitmap) return { ...rest, ...this.bitmapRecord(bitmap) };
     return { ...rest, ...(gradient ? { gradient: this.gradient(gradient) } : {}) };
   }
 
@@ -411,12 +458,14 @@ function slidesOf(plan: SlideShowPlan): Omit<HtmlSlides, 'number'> {
  * JSON. Cada cena: exportTimeline, papéis exportMaskRoles e, por quadro e linha, o que o Export Image pintaria (exportShownLayer); cada símbolo alcançável: symbolFrameContent de 0 a N − 1.
  * `source` é o documento como o Save o grava (savedDoc/documentForSave). Não muta nada.
  */
-export function* buildHtmlMovieSteps(source: Doc): Generator<number, HtmlBuild, void> {
+export function* buildHtmlMovieSteps(source: Doc, clipSounds = false): Generator<number, HtmlBuild, void> {
   // A página desenha as hachuras prontas como o palco; a de símbolo (a página não tem a Library) entra como o vetor recortado.
-  const doc = convertHatchDocument(source, 'symbol').doc;
+  // O vídeo embutido não vai à página: o documento sem ele é o que se exporta.
+  const doc = convertHatchDocument(withoutVideos(source), 'symbol').doc;
   const plan = slideShowPlan(doc);
   const library = doc.library ?? [];
-  const tables = new Tables(library);
+  const tables = new Tables(library, new Set((doc.media ?? []).filter((m) => m.kind === 'bitmap').map((m) => m.id)));
+  const carries = carriersFor(doc, clipSounds);
   let done = 0;
   let movieFrames = 0;
 
@@ -427,6 +476,7 @@ export function* buildHtmlMovieSteps(source: Doc): Generator<number, HtmlBuild, 
   for (const { name, timeline } of movieTimelines(doc, plan)) {
     const rows = sceneRows(timeline);
     movieFrames += rows.count;
+    const silent = silentRows(rows, library, carries);
     const sceneFrames: number[] = [];
     const previous = new Map<string, { sym: string; start: number }>();
     for (let f = 0; f < rows.count; f++) {
@@ -436,6 +486,11 @@ export function* buildHtmlMovieSteps(source: Doc): Generator<number, HtmlBuild, 
         const shown = rowShown(rows, i, f, library);
         l.push(tables.shownValue(shown));
         if (shown && !isTweenFrame(shown)) clipsIn(shown.elements, `L${i}`, library, live);
+      }
+      for (const i of silent) {
+        const shown = silentRow(rows, i, f, library, carries!);
+        if (shown) clipsIn(shown.elements, `L${l.length}`, library, live);
+        l.push(tables.shownValue(shown));
       }
       const births = bornAt(previous, live, f);
       const entry = Object.keys(births).length > 0 ? { l, b: births } : { l };
@@ -449,7 +504,7 @@ export function* buildHtmlMovieSteps(source: Doc): Generator<number, HtmlBuild, 
       sceneFrames.push(at);
       yield ++done;
     }
-    scenes.push({ name, roles: rows.roles, drawn: rows.drawn, frames: sceneFrames });
+    scenes.push({ name, roles: [...rows.roles, ...silent.map(() => -2)], drawn: [...rows.drawn, ...silent.map((): 0 => 0)], frames: sceneFrames });
   }
 
   // Os símbolos alcançáveis, na ordem em que apareceram (a fila cresce enquanto os de dentro são lidos).
@@ -528,8 +583,8 @@ export function* buildHtmlMovieSteps(source: Doc): Generator<number, HtmlBuild, 
 }
 
 /** O filme de uma vez (os testes e quem não precisa de progresso). */
-export function buildHtmlMovie(doc: Doc): HtmlBuild {
-  const steps = buildHtmlMovieSteps(doc);
+export function buildHtmlMovie(doc: Doc, clipSounds = false): HtmlBuild {
+  const steps = buildHtmlMovieSteps(doc, clipSounds);
   for (;;) {
     const next = steps.next();
     if (next.done) return next.value;

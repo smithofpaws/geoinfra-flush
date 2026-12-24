@@ -63,31 +63,28 @@ export function chosenBitmap(t: ToolbarPaint, list: readonly BitmapChoice[]): Bi
   return list.find((b) => b.mediaId === t.lastBitmap) ?? list[0];
 }
 
-const bitmapChange = (b: BarBitmap): PaintChange => ({ kind: 'fillBitmap', bitmap: { mediaId: b.mediaId, width: b.width, height: b.height } });
+const bitmapChange = (target: PaintTarget, b: BarBitmap): PaintChange => ({ kind: target === 'fill' ? 'fillBitmap' : 'strokeBitmap', bitmap: { mediaId: b.mediaId, width: b.width, height: b.height } });
 
 export type BitmapTypeStep = { readonly kind: 'change'; readonly change: PaintChange } | { readonly kind: 'import' };
 
 /**
- * Type > Bitmap: nada (null) na caixa do traço, que ainda não aceita bitmap, ou com o Bitmap já mostrado; com a Library sem
- * bitmaps abre o Import ('import'); senão o bitmap escolhido (o lembrado ou o primeiro) vai para o preenchimento.
+ * Type > Bitmap: nada (null) com o Bitmap já mostrado; com a Library sem bitmaps abre o Import ('import'); senão o bitmap escolhido (o lembrado ou o
+ * primeiro) vai para a caixa `target`.
  */
 export function bitmapTypeStep(target: PaintTarget, shown: Fill | null, t: ToolbarPaint, list: readonly BitmapChoice[]): BitmapTypeStep | null {
-  if (!bitmapTypeEnabled(target) || shown?.bitmap) return null;
+  if (shown?.bitmap) return null;
   const choice = chosenBitmap(t, list);
-  return choice ? { kind: 'change', change: bitmapChange(choice) } : { kind: 'import' };
+  return choice ? { kind: 'change', change: bitmapChange(target, choice) } : { kind: 'import' };
 }
 
-/** Clique numa célula da lista: o preenchimento com aquele bitmap; null na caixa do traço. */
-export const bitmapCellChange = (target: PaintTarget, choice: BitmapChoice): PaintChange | null => (bitmapTypeEnabled(target) ? bitmapChange(choice) : null);
+/** Clique numa célula da lista: a caixa `target` com aquele bitmap. */
+export const bitmapCellChange = (target: PaintTarget, choice: BitmapChoice): PaintChange => bitmapChange(target, choice);
 
-/** Depois do Import to Library aberto pela Library vazia: o primeiro dos itens novos (`added`) na ordem da lista; null se nenhum é bitmap. */
-export function importedBitmapChange(list: readonly BitmapChoice[], added: readonly string[]): PaintChange | null {
+/** Depois do Import to Library aberto pela Library vazia: o primeiro dos itens novos (`added`) na ordem da lista, na caixa em que o Type foi escolhido; null se nenhum é bitmap. */
+export function importedBitmapChange(target: PaintTarget, list: readonly BitmapChoice[], added: readonly string[]): PaintChange | null {
   const first = list.find((b) => added.includes(b.mediaId));
-  return first ? bitmapChange(first) : null;
+  return first ? bitmapChange(target, first) : null;
 }
-
-/** O item Bitmap da lista Type: só na caixa do preenchimento (o traço ainda não guarda bitmap). */
-export const bitmapTypeEnabled = (target: PaintTarget): boolean => target === 'fill';
 
 /** A célula da lista, em px (o original: 28 de lado, miniatura em 26 dentro dela). */
 export const BITMAP_CELL_PX = 28;
@@ -198,12 +195,12 @@ export function colorPanelPaint(target: PaintTarget, selection: FirstPaints | nu
 
 /**
  * A célula marcada da lista do Type Bitmap: mostrando a seleção (o `target` dela tem pintura), o bitmap dela; mostrando a barra em bitmap, o último escolhido na lista
- * (`lastBitmap`), não o bitmap que está na barra (o Eyedropper muda a barra e não a célula marcada); undefined = nenhuma. A caixa do traço não tem bitmap.
+ * (`lastBitmap`), não o bitmap que está na barra (o Eyedropper muda a barra e não a célula marcada); undefined = nenhuma.
  */
 export function markedBitmapCell(target: PaintTarget, selection: FirstPaints | null, t: ToolbarPaint): string | undefined {
   const own = selection ? selection[target] : null;
   if (own) return own.bitmap?.mediaId;
-  return target === 'fill' && t.fillBitmap ? t.lastBitmap : undefined;
+  return (target === 'fill' ? t.fillBitmap : t.strokeBitmap) ? t.lastBitmap : undefined;
 }
 
 // ---------- Modo RGB/HSB, preferência e menu do painel ----------

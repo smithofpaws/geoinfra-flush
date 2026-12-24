@@ -150,14 +150,14 @@ const NO_MEDIA: readonly MediaItem[] = [];
 
 /** Os picos de cada onda, por item (imutável), passada e colunas: o redesenho da Timeline não refaz a conta. */
 const wavePeaks = new WeakMap<SoundItem, Map<string, Float32Array>>();
-function peaksOf(item: SoundItem, passPx: number, columns: number): Float32Array {
+function peaksOf(item: SoundItem, passPx: number, columns: number, from: number, to: number): Float32Array {
   let byKey = wavePeaks.get(item);
   if (!byKey) wavePeaks.set(item, (byKey = new Map()));
-  const key = `${passPx}|${columns}`;
+  const key = `${passPx}|${columns}|${from}|${to}`;
   let peaks = byKey.get(key);
   if (!peaks) {
     if (byKey.size > 24) byKey.clear();
-    byKey.set(key, (peaks = soundWavePeaks(item, passPx, columns)));
+    byKey.set(key, (peaks = soundWavePeaks(item, passPx, columns, from, to)));
   }
   return peaks;
 }
@@ -180,7 +180,7 @@ function SoundWave({ run, layer, media, marks, height, fw }: { run: SoundWaveRun
   if (!item) return null;
   const width = run.frames * fw;
   const columns = Math.ceil(width);
-  const peaks = peaksOf(item, run.passFrames * fw, columns);
+  const peaks = peaksOf(item, run.passFrames * fw, columns, run.from, run.to);
   let d = '';
   for (let c = 0; c < columns; c++) {
     const h = waveColumnHeight(peaks[c]!, height - 1);
@@ -352,6 +352,24 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
   const columnDrag = useRef<{ column: LayerColumn; row: number; on: boolean } | null>(null);
   /** O arraste da régua: o último quadro do mouse com o botão apertado; null fora dele. */
   const rulerDrag = useRef<number | null>(null);
+  // O Shift apertado ou solto no meio do arraste vale na hora, sem o mouse andar.
+  const unwatchShift = useRef<(() => void) | null>(null);
+  const frameActionRef = useRef(onFrameAction);
+  frameActionRef.current = onFrameAction;
+  const watchShift = () => {
+    unwatchShift.current?.();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Shift' && !e.repeat) frameActionRef.current({ kind: 'rulerShift', shift: e.type === 'keydown' });
+    };
+    window.addEventListener('keydown', key);
+    window.addEventListener('keyup', key);
+    unwatchShift.current = () => {
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('keyup', key);
+      unwatchShift.current = null;
+    };
+  };
+  useEffect(() => () => unwatchShift.current?.(), []);
   /** O cursor sobre a grade com o Ctrl apertado e o botão solto: seta dupla com barra no fim de um trecho, seta dupla no keyframe (resizeHandleAt). */
   const [resizeCursor, setResizeCursor] = useState<'end' | 'start' | null>(null);
   /** O arraste do quadro e do tempo da barra de baixo (o quadro de partida) e o da alça. */
@@ -728,7 +746,8 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
                   return;
                 }
                 rulerDrag.current = frameFromMouse(e, fw, gridFrames);
-                onFrameAction({ kind: 'ruler', frame: rulerDrag.current });
+                onFrameAction({ kind: 'ruler', frame: rulerDrag.current, shift: e.shiftKey });
+                watchShift();
               }}
               onPointerMove={(e) => {
                 const held = markerDrag.current;
@@ -743,18 +762,20 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
                 const frame = frameFromMouse(e, fw, gridFrames);
                 if (frame === rulerDrag.current) return;
                 rulerDrag.current = frame;
-                onFrameAction({ kind: 'rulerDrag', frame });
+                onFrameAction({ kind: 'rulerDrag', frame, shift: e.shiftKey });
               }}
               onPointerUp={() => {
                 markerDrag.current = null;
                 if (rulerDrag.current === null) return;
                 rulerDrag.current = null;
+                unwatchShift.current?.();
                 onFrameAction({ kind: 'rulerRelease' });
               }}
               onPointerCancel={() => {
                 markerDrag.current = null;
                 if (rulerDrag.current === null) return;
                 rulerDrag.current = null;
+                unwatchShift.current?.();
                 onFrameAction({ kind: 'rulerRelease' });
               }}
             >

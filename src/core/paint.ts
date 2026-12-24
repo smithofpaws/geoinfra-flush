@@ -7,7 +7,7 @@ import { gapClosures, gapWidth, insertClosures } from './gaps';
 import type { Point, Segment } from './geometry';
 import { withMatrix } from './gradient';
 import { lockedBitmapMatrix } from './bitmapFill';
-import { fitBucketBitmap, fitBucketFill, fitInkStroke } from './gradientPlace';
+import { centeredStrokeBitmap, fitBucketBitmap, fitBucketFill, fitInkStroke } from './gradientPlace';
 import { hitTest } from './selection';
 import {
   cleanupShape,
@@ -226,8 +226,8 @@ export function inkBottle(shape: Shape, p: Point, stroke: Stroke, tolerance: num
   const hit = hitTest(shape, p, tolerance);
   if (!hit) return null;
   const edges = hit.kind === 'stroke' ? strokeChain(shape, hit.edge) : new Set(hit.face.loops.flat().map((es) => es.edge));
-  // O gradiente do traço ganha a matriz das arestas trocadas (caixa + meia espessura).
-  const inked = stroke.gradient ? fitInkStroke(stroke, [...edges].map((i) => shape.edges[i]!.seg)) : stroke;
+  // O gradiente do traço ganha a matriz das arestas trocadas (caixa + meia espessura); o bitmap é centrado na forma inteira.
+  const inked = stroke.gradient ? fitInkStroke(stroke, [...edges].map((i) => shape.edges[i]!.seg)) : centeredStrokeBitmap(stroke, shape);
   if ([...edges].every((i) => sameStroke(shape.edges[i]!.stroke, inked))) return shape;
   return { edges: shape.edges.map((e, i) => (edges.has(i) ? { ...e, stroke: inked } : e)) };
 }
@@ -236,7 +236,9 @@ export type PickedStyle =
   | { kind: 'stroke'; stroke: Stroke }
   | { kind: 'fill'; fill: Fill }
   /** Pixel de um bitmap não separado: a cor guardada, "#rrggbb" ou "#rrggbbaa" canônica (pixelPickColor). */
-  | { kind: 'pixel'; color: string };
+  | { kind: 'pixel'; color: string }
+  /** A letra de um campo de texto: a cor dela, canônica; a ferramenta seguinte é a Text. */
+  | { kind: 'text'; color: string };
 
 /** A cor de um pixel de alfa 0: o original não guarda o RGB dele, e o Eyedropper entrega este. */
 const TRANSPARENT_PIXEL_COLOR = '#01010100'; // doc-color: a cor que o original entrega de um pixel transparente

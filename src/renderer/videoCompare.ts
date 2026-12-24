@@ -7,6 +7,7 @@ import { parseDocument } from '../core/nfl';
 import { readVideoFile, colorSpaceOf, type VideoFileInfo } from '../core/videoFile';
 import { videoMovieOf, type VideoFormat } from '../core/videoExport';
 import { renderExportImage } from './exportImage';
+import { compareSound, type SoundCompareInput, type SoundCompareResult } from './videoSoundCompare';
 
 export interface VideoCompareInput {
   /** O arquivo em base64. */
@@ -21,6 +22,8 @@ export interface VideoCompareInput {
   readonly sample: readonly number[] | null;
   /** O quadro (de 1) do composto e do PNG. */
   readonly frame: number;
+  /** A comparação do som; ausente = o som não é conferido. */
+  readonly sound?: SoundCompareInput;
 }
 
 export interface VideoCompareResult {
@@ -36,6 +39,8 @@ export interface VideoCompareResult {
   readonly composite: string;
   /** O quadro `frame` decodificado, PNG em data URL. */
   readonly framePng: string;
+  /** null sem `sound` no pedido ou sem faixa de som no arquivo. */
+  readonly heard: SoundCompareResult | null;
 }
 
 const bytesOfBase64 = (b64: string): Uint8Array => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -141,6 +146,7 @@ async function runVideoCompare(input: VideoCompareInput): Promise<VideoCompareRe
     means,
     composite: canvas.toDataURL('image/png'),
     framePng: single.toDataURL('image/png'),
+    heard: input.sound && info.sound ? await compareSound(bytes, input.format, doc, file.frames, input.sound) : null,
   };
 }
 

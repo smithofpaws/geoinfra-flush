@@ -1,6 +1,8 @@
 // O OK da Sound Properties, a compressão de fábrica e a troca da origem (Update e Import...).
 import { describe, expect, it } from 'vitest';
-import { createDocument, type BitmapItem, type Doc, type SoundCompression, type SoundItem } from './document';
+import { createDocument, SOUND_OUT_END, type BitmapItem, type Doc, type SoundCompression, type SoundItem } from './document';
+import { encodeSoundSteps } from './swfSound';
+import { soundOutputOf } from './swfSoundPlan';
 import { soundCompressionView } from './sound';
 import { applySoundProperties, FACTORY_SOUND_COMPRESSION, soundCompressionOf, soundCompressionText, soundDialogControls, soundPropertiesForm, type SoundSource } from './soundProperties';
 
@@ -67,5 +69,24 @@ describe('Sound Properties', () => {
     const changed = applySoundProperties(doc, 'media-1', { ...soundPropertiesForm(soundOf(doc)), compression: adpcm });
     expect(must(changed)).not.toBe(doc);
     expect(doc).toEqual(before);
+  });
+});
+
+describe('a linha do MP3 contra o que o SWF leva', () => {
+  it('a linha do MP3 fica até 8% abaixo do que o SWF leva quando o Bit rate cabe na taxa', () => {
+    const item: SoundItem = { kind: 'sound', id: 'media-1', name: 'a.wav', rate: 3, bits: 16, stereo: true, sampleCount: 3 * 44100, samples: new Uint8Array(3 * 44100 * 4) };
+    for (const kbps of [8, 16, 56, 128]) {
+      const c: SoundCompression = { ...FACTORY_SOUND_COMPRESSION, kind: 'mp3', mono: false, kbps };
+      const format = soundOutputOf(c, item)!.format;
+      const steps = encodeSoundSteps({ item, from: 0, to: SOUND_OUT_END, format });
+      let step = steps.next();
+      while (!step.done) step = steps.next();
+      // Sem os 2 bytes do SeekSamples.
+      const written = step.value.body.reduce((n, p) => n + p.length, 0) - 2;
+      const estimated = (kbps * 1000 * 3) / 8;
+      expect(soundCompressionText(item, c)).toContain(`: ${(estimated / 1000).toFixed(1)} kB,`);
+      expect(estimated, String(kbps)).toBeLessThanOrEqual(written);
+      expect(estimated, String(kbps)).toBeGreaterThan(written * 0.92);
+    }
   });
 });

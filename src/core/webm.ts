@@ -1,8 +1,10 @@
 // O contêiner WebM (Matroska/EBML, VP9) do Export Movie, escrito do zero pela especificação do Matroska e pela RFC 8794: o escritor `muxWebm` (cabeçalho
-// EBML, SeekHead, Info, Tracks, Clusters de SimpleBlocks e Cues) e o leitor `readWebm`, que lê o que o escritor faz. Puro e imutável.
+// EBML, SeekHead, Info, Tracks, Clusters de SimpleBlocks e Cues; com som, uma faixa Opus) e o leitor `readWebm`, que lê o que o escritor faz. Puro e
+// imutável.
 
 import type { EncodedVideo } from './mp4';
 import type { VideoColor } from './videoFile';
+import type { EncodedSound } from './videoSound';
 import { APP_NAME } from './packaging';
 
 // ---- Ids (os bytes do próprio id, com o marcador) ----
@@ -51,10 +53,19 @@ const ID = {
   CueTrackPositions: 0xb7,
   CueTrack: 0xf7,
   CueClusterPosition: 0xf1,
+  CodecPrivate: 0x63a2,
+  CodecDelay: 0x56aa,
+  SeekPreRoll: 0x56bb,
+  Audio: 0xe1,
+  SamplingFrequency: 0xb5,
+  Channels: 0x9f,
+  BlockGroup: 0xa0,
+  Block: 0xa1,
+  DiscardPadding: 0x75a2,
 } as const;
 
 const NAMES = new Map<number, string>(Object.entries(ID).map(([k, v]) => [v, k]));
-const MASTERS = new Set<number>([ID.EBML, ID.Segment, ID.SeekHead, ID.Seek, ID.Info, ID.Tracks, ID.TrackEntry, ID.Video, ID.Colour, ID.Cluster, ID.Cues, ID.CuePoint, ID.CueTrackPositions]);
+const MASTERS = new Set<number>([ID.EBML, ID.Segment, ID.SeekHead, ID.Seek, ID.Info, ID.Tracks, ID.TrackEntry, ID.Video, ID.Colour, ID.Cluster, ID.Cues, ID.CuePoint, ID.CueTrackPositions, ID.Audio, ID.BlockGroup]);
 
 // ---- Escrita ----
 
@@ -106,6 +117,12 @@ const float64 = (id: number, value: number): Uint8Array => {
   return element(id, b);
 };
 const str = (id: number, s: string): Uint8Array => element(id, Uint8Array.from(s, (c) => c.charCodeAt(0)));
+/** Inteiro com sinal de 8 bytes. */
+const sint = (id: number, value: number): Uint8Array => {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigInt64(0, BigInt(value));
+  return element(id, b);
+};
 
 /** Largura fixa das posições do SeekHead: o tamanho dele não depende dos valores. */
 const SEEK_WIDTH = 8;
@@ -116,8 +133,9 @@ const MAX_CLUSTER_SPAN_MS = 32767;
 /**
  * EBML (EBMLVersion 1, ReadVersion 1, MaxIDLength 4, MaxSizeLength 8, DocType "webm", DocTypeVersion 4, ReadVersion 2) → Segment de tamanho conhecido: SeekHead
  * → Info → Tracks → Clusters (um novo em cada quadro-chave e quando o tempo relativo passaria de 32767 ms) → Cues (um ponto por cluster que começa num quadro-chave).
+ * Com `sound`, uma segunda faixa (A_OPUS), os blocos das duas em ordem de tempo (o som antes no empate) e o DiscardPadding no último pacote.
  */
-export function muxWebm(video: EncodedVideo, codecId: 'V_VP9'): Uint8Array {
+export function muxWebm(video: EncodedVideo, codecId: 'V_VP9', sound?: EncodedSound): Uint8Array {
   if (video.samples.length === 0) throw new Error('WebM sem amostras');
   if (!video.samples[0]!.key) throw new Error('A primeira amostra do WebM tem de ser um quadro-chave');
   const n = video.samples.length;
@@ -132,6 +150,16 @@ export function muxWebm(video: EncodedVideo, codecId: 'V_VP9'): Uint8Array {
   const colour = c
     ? [element(ID.Colour, uint(ID.MatrixCoefficients, c.matrix), uint(ID.Range, c.fullRange ? 2 : 1), uint(ID.TransferCharacteristics, c.transfer), uint(ID.Primaries, c.primaries))]
     : [];
+  const audioEntry = sound
+    ? [
+        element(
+          ID.TrackEntry,
+          uint(ID.TrackNumber, 2), uint(ID.TrackUID, 2), uint(ID.TrackType, 2), uint(ID.FlagLacing, 0), str(ID.CodecID, 'A_OPUS'), element(ID.CodecPrivate, sound.description),
+          uint(ID.CodecDelay, Math.round((sound.skip * 1e9) / sound.hz)), uint(ID.SeekPreRoll, 80_000_000),
+          element(ID.Audio, float64(ID.SamplingFrequency, sound.hz), uint(ID.Channels, sound.channels)),
+        ),
+      ]
+    : [];
   const tracks = element(
     ID.Tracks,
     element(
@@ -139,20 +167,39 @@ export function muxWebm(video: EncodedVideo, codecId: 'V_VP9'): Uint8Array {
       uint(ID.TrackNumber, 1), uint(ID.TrackUID, 1), uint(ID.TrackType, 1), uint(ID.FlagLacing, 0), str(ID.CodecID, codecId), uint(ID.DefaultDuration, Math.round(1e9 / video.fps)),
       element(ID.Video, uint(ID.PixelWidth, video.width), uint(ID.PixelHeight, video.height), ...colour),
     ),
+    ...audioEntry,
   );
 
-  // Clusters: o tempo de cada quadro em ms; cluster novo no quadro-chave ou quando o tempo relativo estouraria o int16.
+  // Clusters: o tempo de cada bloco em ms; cluster novo no quadro-chave ou quando o tempo relativo estouraria o int16.
   const groups: { time: number; key: boolean; blocks: Uint8Array[] }[] = [];
-  video.samples.forEach((s, k) => {
-    const time = Math.round((k * 1000) / video.fps);
+  const place = (time: number, key: boolean, block: (rel: number) => Uint8Array): void => {
     let g = groups.at(-1);
-    if (!g || s.key || time - g.time > MAX_CLUSTER_SPAN_MS) {
-      g = { time, key: s.key, blocks: [] };
+    if (!g || key || time - g.time > MAX_CLUSTER_SPAN_MS) {
+      g = { time, key, blocks: [] };
       groups.push(g);
     }
-    const rel = time - g.time;
-    g.blocks.push(element(ID.SimpleBlock, Uint8Array.of(0x81, (rel >> 8) & 255, rel & 255, s.key ? 0x80 : 0), s.data));
+    g.blocks.push(block(time - g.time));
+  };
+  const header = (track: number, rel: number, flags: number): Uint8Array => Uint8Array.of(0x80 | track, (rel >> 8) & 255, rel & 255, flags);
+  let packet = 0;
+  const packetTime = (i: number): number => (sound ? Math.round((i * sound.packetSamples * 1000) / sound.hz) : 0);
+  const soundUntil = (time: number): void => {
+    for (; sound && packet < sound.packets.length && packetTime(packet) <= time; packet++) {
+      const data = sound.packets[packet]!;
+      const last = packet === sound.packets.length - 1;
+      // O que passa do fim do som é descartado por quem toca.
+      const excess = Math.round(((sound.packets.length * sound.packetSamples - sound.skip - sound.samples) * 1e9) / sound.hz);
+      place(packetTime(packet), false, (rel) =>
+        last ? element(ID.BlockGroup, element(ID.Block, header(2, rel, 0), data), sint(ID.DiscardPadding, excess)) : element(ID.SimpleBlock, header(2, rel, 0x80), data),
+      );
+    }
+  };
+  video.samples.forEach((s, k) => {
+    const time = Math.round((k * 1000) / video.fps);
+    soundUntil(time);
+    place(time, s.key, (rel) => element(ID.SimpleBlock, header(1, rel, s.key ? 0x80 : 0), s.data));
   });
+  soundUntil(Infinity);
   const clusters = groups.map((g) => element(ID.Cluster, uint(ID.Timestamp, g.time), ...g.blocks));
 
   const seekHeadSize = element(ID.SeekHead, seekEntry(ID.Info, 0), seekEntry(ID.Tracks, 0), seekEntry(ID.Cues, 0)).length;
@@ -193,6 +240,22 @@ export interface WebmInfo {
   readonly cues: readonly { readonly time: number; readonly clusterPosition: number }[];
   /** O SeekHead: nome do elemento → posição (a partir do começo dos dados do Segment). */
   readonly seek: Readonly<Record<string, number>>;
+  /** A faixa de som, se houver. */
+  readonly sound: WebmSound | null;
+}
+
+export interface WebmSound {
+  readonly codecId: string;
+  readonly hz: number;
+  readonly channels: number;
+  /** O OpusHead. */
+  readonly codecPrivate: Uint8Array;
+  /** Em ns. */
+  readonly codecDelay: number;
+  readonly seekPreRoll: number;
+  readonly discardPadding: number;
+  /** Tempo absoluto em ticks, como os de vídeo. */
+  readonly blocks: readonly { readonly time: number; readonly offset: number; readonly size: number }[];
 }
 
 interface Node {
@@ -254,7 +317,14 @@ export function readWebm(bytes: Uint8Array): WebmInfo {
   const timestampScale = uintOf(need(info, ID.TimestampScale));
   const durationNode = need(info, ID.Duration);
   const duration = durationNode.end - durationNode.start === 4 ? view.getFloat32(durationNode.start) : view.getFloat64(durationNode.start);
-  const entry = need(need(seg, ID.Tracks).children, ID.TrackEntry).children;
+  // As faixas pelo tipo, não pela ordem.
+  const entries = need(seg, ID.Tracks).children.filter((e) => e.id === ID.TrackEntry).map((e) => e.children);
+  const ofType = (type: number) => entries.find((e) => uintOf(need(e, ID.TrackType)) === type);
+  const entry = ofType(1);
+  if (!entry) throw new Error('WebM sem a faixa de vídeo');
+  const audio = ofType(2);
+  const videoTrack = uintOf(need(entry, ID.TrackNumber));
+  const audioTrack = audio ? uintOf(need(audio, ID.TrackNumber)) : 0;
   const video = need(entry, ID.Video).children;
   const colourNode = find(video, ID.Colour);
   const color: VideoColor | null = colourNode
@@ -269,12 +339,24 @@ export function readWebm(bytes: Uint8Array): WebmInfo {
 
   const clusters: { position: number; timestamp: number }[] = [];
   const blocks: { time: number; key: boolean; offset: number; size: number }[] = [];
+  const audioBlocks: { time: number; offset: number; size: number }[] = [];
+  let discardPadding = 0;
   for (const cl of seg.filter((e) => e.id === ID.Cluster)) {
     const timestamp = uintOf(need(cl.children, ID.Timestamp));
     clusters.push({ position: cl.from - segment.start, timestamp });
-    for (const b of cl.children.filter((e) => e.id === ID.SimpleBlock)) {
-      const rel = view.getInt16(b.start + 1);
-      blocks.push({ time: timestamp + rel, key: (bytes[b.start + 3]! & 0x80) !== 0, offset: b.start + 4, size: b.end - b.start - 4 });
+    for (const child of cl.children) {
+      const grouped = child.id === ID.BlockGroup;
+      const b = grouped ? need(child.children, ID.Block) : child;
+      if (!grouped && child.id !== ID.SimpleBlock) continue;
+      // O número da faixa é um vint de um byte.
+      const track = bytes[b.start]! & 0x7f;
+      const time = timestamp + view.getInt16(b.start + 1);
+      if (track === videoTrack) blocks.push({ time, key: (bytes[b.start + 3]! & 0x80) !== 0, offset: b.start + 4, size: b.end - b.start - 4 });
+      else if (track === audioTrack) {
+        audioBlocks.push({ time, offset: b.start + 4, size: b.end - b.start - 4 });
+        const padding = grouped ? find(child.children, ID.DiscardPadding) : undefined;
+        if (padding) discardPadding = Number(view.getBigInt64(padding.start));
+      }
     }
   }
   const cues = (find(seg, ID.Cues)?.children ?? []).map((p) => ({
@@ -302,5 +384,22 @@ export function readWebm(bytes: Uint8Array): WebmInfo {
     blocks,
     cues,
     seek,
+    sound: audio ? soundTrackOf(audio) : null,
   };
+
+  function soundTrackOf(track: readonly Node[]): WebmSound {
+    const settings = need(track, ID.Audio).children;
+    const hz = need(settings, ID.SamplingFrequency);
+    const head = need(track, ID.CodecPrivate);
+    return {
+      codecId: textOf(need(track, ID.CodecID)),
+      hz: hz.end - hz.start === 4 ? view.getFloat32(hz.start) : view.getFloat64(hz.start),
+      channels: uintOf(need(settings, ID.Channels)),
+      codecPrivate: bytes.slice(head.start, head.end),
+      codecDelay: uintOf(need(track, ID.CodecDelay)),
+      seekPreRoll: uintOf(need(track, ID.SeekPreRoll)),
+      discardPadding,
+      blocks: audioBlocks,
+    };
+  }
 }

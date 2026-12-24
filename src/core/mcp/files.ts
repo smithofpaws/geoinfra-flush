@@ -39,6 +39,7 @@ import { sceneLengths } from '../scenePlay';
 import { htmlCanvasExportable, slideShowFrames, slideShowPlan } from '../slideshow';
 import { documentPathOf, ensureSaveExtension, fileNameOf, saveFormatOf, type DocumentFile, type SaveFormat } from '../session';
 import { videoMovieOf, type VideoFormat, type VideoSize } from '../videoExport';
+import { proposedVideoSound, VIDEO_SOUND_LIST, type VideoSound } from '../videoSound';
 import { MCP_BUSY_TEXT, type McpBusy } from './edit';
 import { MCP_FILE_TOOLS, isFileTool } from './fileTools';
 import type { McpToolResult } from './protocol';
@@ -76,7 +77,7 @@ export const MCP_FILE_BUSY_TEXT = `${APP_NAME} is busy with a file command (Open
 export type McpMovieRequest =
   | { readonly format: 'swf' }
   | { readonly format: 'gif'; readonly options: GifExportOptions }
-  | { readonly format: VideoFormat; readonly size: VideoSize; readonly quality: number };
+  | { readonly format: VideoFormat; readonly size: VideoSize; readonly quality: number; readonly sound: VideoSound };
 
 export type McpFilePlan =
   /** New: os campos dados, já conferidos (readDocumentChange); o renderer junta com newDocumentDefaults. */
@@ -330,7 +331,8 @@ function exportImage(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<M
 }
 
 const GIF_ONLY = ['resolution', 'colors', 'interlace', 'transparent', 'smooth', 'dither', 'animation'];
-const MOVIE_OPTIONS = ['width', 'height', 'quality', ...GIF_ONLY];
+const VIDEO_ONLY = ['quality', 'sound'];
+const MOVIE_OPTIONS = ['width', 'height', ...VIDEO_ONLY, ...GIF_ONLY];
 const VIDEO_NAMES: Readonly<Record<VideoFormat, string>> = { mp4: 'MP4', webm: 'WebM' };
 
 /** "WebM, GIF or SWF". */
@@ -367,7 +369,7 @@ function exportMovie(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<M
     return done({ format: 'swf' }, doc.width, doc.height, sceneLengths(doc).reduce((a, b) => a + b, 0), {});
   }
   if (format === 'gif') {
-    const foreign = foreignOption(args, ['quality'], 'mp4 and webm');
+    const foreign = foreignOption(args, VIDEO_ONLY, 'mp4 and webm');
     if (!foreign.ok) return foreign;
     if (sizeGiven(args) > 1) return bad(MULTIPLE_SIZES);
     const remembered = env.exportPrefs.gif;
@@ -413,11 +415,14 @@ function exportMovie(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<M
   if (args.quality !== undefined) f = typeVideoQuality(f, String(args.quality));
   const checked = checkVideoFields(f, format);
   if (!checked.ok) return failOutcome(checked.alert);
+  // Sem janela nem cena à vista, a proposta conta os sons de todas as cenas: ninguém recebe um vídeo mudo sem saber.
+  const sound = args.sound === undefined ? proposedVideoSound(doc, null) : VIDEO_SOUND_LIST.find((i) => i.value === args.sound)?.value;
+  if (sound === undefined) return bad('sound must be "disable", "mono" or "stereo"');
   const movie = videoMovieOf(doc, format, checked.size, checked.quality);
-  return done({ format, size: checked.size, quality: checked.quality }, movie.width, movie.height, movie.frameCount, { width: checked.size.width, height: checked.size.height, quality: checked.quality });
+  return done({ format, size: checked.size, quality: checked.quality, sound }, movie.width, movie.height, movie.frameCount, { width: checked.size.width, height: checked.size.height, quality: checked.quality, sound });
 }
 
-/** O caminho .html ou .htm, o título (padrão: o nome do arquivo sem a extensão) e o Fit to window (padrão: o da janela). Sem opções de imagem: a página é do filme todo. */
+/** O caminho .html ou .htm, o título (padrão: o nome do arquivo sem a extensão), o Fit to window e o Include sound (padrão: os da janela). Sem opções de imagem: a página é do filme todo. */
 function exportHtml(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<McpFilePlan> {
   const path = checkPath(args.path as string, env, ['html', 'htm'], '.html or .htm');
   if (!path.ok) return path;
@@ -430,6 +435,7 @@ function exportHtml(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<Mc
     title: typeof args.title === 'string' ? args.title : htmlTitleOf(path.value),
     fitToWindow: typeof args.fitToWindow === 'boolean' ? args.fitToWindow : env.exportPrefs.html.fitToWindow,
     slideNumber: env.slideNumber,
+    includeSound: typeof args.includeSound === 'boolean' ? args.includeSound : env.exportPrefs.html.includeSound,
   };
   const show = slideShowPlan(doc);
   const frames = show ? slideShowFrames(doc, show) : sceneLengths(doc).reduce((a, b) => a + b, 0);
@@ -544,7 +550,7 @@ export interface McpFileDone {
  *  close → { document, name, discarded, front, noDocument } (front: null sem documento)
  *  image → { document, path, format, width, height, options, bytes }
  *  movie → { document, path, format, width, height, frames, options, bytes }
- *  html  → { document, path, format: 'html', width, height, frames, storedFrames, title, fitToWindow, bytes, output } e, numa apresentação, slides (as paradas)
+ *  html  → { document, path, format: 'html', width, height, frames, storedFrames, title, fitToWindow, includeSound, bytes, output } e, numa apresentação, slides (as paradas)
  * O texto é o JSON do structuredContent.
  */
 export function fileDoneResult(plan: McpFilePlan, done: McpOutcome<McpFileDone>, after: McpWorld): McpToolResult {
@@ -600,6 +606,8 @@ export function fileDoneResult(plan: McpFilePlan, done: McpOutcome<McpFileDone>,
         frames: plan.frames,
         options: plan.options,
         bytes: d.bytes ?? 0,
+        // As linhas do Output (o vídeo que saiu sem som, a hachura, os sons trocados).
+        ...(d.output ? { output: d.output } : {}),
       };
       break;
     case 'html':
@@ -613,6 +621,7 @@ export function fileDoneResult(plan: McpFilePlan, done: McpOutcome<McpFileDone>,
         storedFrames: d.storedFrames ?? 0,
         title: plan.options.title,
         fitToWindow: plan.options.fitToWindow,
+        includeSound: plan.options.includeSound,
         ...(plan.slides !== undefined ? { slides: plan.slides } : {}),
         bytes: d.bytes ?? 0,
         output: d.output ?? [],

@@ -26,7 +26,7 @@ import { tidySeparators } from './menuPrune';
 // ---- As listas ----
 
 /** O que está sob o mouse depois do botão direito, pela seleção que ele deixou. */
-export type StageMenuTarget = 'empty' | 'shape' | 'group' | 'drawingObject' | 'mixed' | 'instance' | 'bitmap' | 'staticText' | 'dynamicText' | 'textEdit';
+export type StageMenuTarget = 'empty' | 'shape' | 'group' | 'drawingObject' | 'mixed' | 'instance' | 'bitmap' | 'video' | 'staticText' | 'dynamicText' | 'textEdit';
 
 export type StageSubmenu = 'Grid' | 'Guides' | 'Snapping' | 'Arrange' | 'Motion Path';
 
@@ -128,6 +128,8 @@ export const STAGE_CONTEXT_MENUS: Readonly<Record<StageMenuTarget, readonly Stag
   mixed: DRAWING_OBJECT,
   instance: INSTANCE,
   bitmap: BITMAP,
+  // A lista do bitmap (o que o original mostra para o vídeo não foi conferido).
+  video: BITMAP,
   staticText: STATIC_TEXT,
   dynamicText: DYNAMIC_TEXT,
   textEdit: TEXT_EDIT,
@@ -272,10 +274,12 @@ export function stageMenuEnabled(entries: readonly StageMenuEntry[], target: Sta
   const out = new Set<StageMenuItem>();
   for (const item of leaves(entries)) {
     const route = STAGE_MENU_ROUTES[item];
+    // O Break Apart não faz nada com o vídeo: fica desabilitado quando só há ele.
+    if (target === 'video' && item === 'Break Apart') continue;
     if ('command' in route) {
       if (!mainDisabled.has(route.command)) out.add(item);
     } else if ('own' in route) {
-      const on = { editSymbol: own.editSymbol && target !== 'bitmap' && target !== 'staticText' && target !== 'textEdit', showInLibrary: own.libraryItem, swapBitmap: own.swapBitmap, setTransformPoint: own.transformPoint, resetTransformPoint: own.transformPoint }[route.own];
+      const on = { editSymbol: own.editSymbol && target !== 'bitmap' && target !== 'video' && target !== 'staticText' && target !== 'textEdit', showInLibrary: own.libraryItem, swapBitmap: own.swapBitmap, setTransformPoint: own.transformPoint, resetTransformPoint: own.transformPoint }[route.own];
       if (on) out.add(item);
     } else if ('inert' in route) out.add(item);
   }
@@ -296,7 +300,7 @@ export function stageMenuChecked(entries: readonly StageMenuEntry[], mainChecked
 
 /**
  * O alvo pela seleção que o botão direito deixou: sem seleção 'empty'; só forma solta (uma ou várias camadas) 'shape'; um elemento só e nenhuma forma: grupo
- * comum 'group', `drawingObject` 'drawingObject', `instance` 'instance', `bitmap` 'bitmap'; o resto (dois ou mais elementos, forma + elemento, várias
+ * comum 'group', `drawingObject` 'drawingObject', `instance` 'instance', `bitmap` 'bitmap', `video` 'video'; o resto (dois ou mais elementos, forma + elemento, várias
  * camadas com elemento) 'mixed'.
  */
 export function stageMenuTarget(doc: Doc, sel: PlacedSelection | null): StageMenuTarget {
@@ -315,6 +319,7 @@ export function stageMenuTarget(doc: Doc, sel: PlacedSelection | null): StageMen
   if (elements.length > 1 || shapes > 0) return 'mixed';
   const only = elements[0]!;
   if (only.bitmap) return 'bitmap';
+  if (only.video) return 'video';
   if (only.text) return only.text.textType === 'static' ? 'staticText' : 'dynamicText';
   if (isInstance(only)) return 'instance';
   return isDrawingObject(only) ? 'drawingObject' : 'group';
@@ -408,7 +413,20 @@ export function stageBreakApartAction(content: FrameContent, sel: FrameSelection
   if (sel.groups.some((i) => content.elements[i]?.text)) return 'modify.breakApart';
   const plain = sel.groups.length > 0 && !hasShapeParts(sel) && sel.groups.every((i) => {
     const e = content.elements[i];
-    return !!e && !e.bitmap && !isInstance(e) && !isDrawingObject(e);
+    return !!e && !e.bitmap && !e.video && !isInstance(e) && !isDrawingObject(e);
+  });
+  return plain ? 'modify.ungroup' : 'modify.breakApart';
+}
+
+/**
+ * A linha do Break Apart do menu de contexto para a seleção do palco: 'modify.ungroup' se toda parte é só de grupos comuns (a regra de
+ * stageBreakApartAction em cada uma), senão 'modify.breakApart'. Uma parte só: stageBreakApartAction.
+ */
+export function stageSelectionBreakApartAction(doc: Doc, sel: PlacedSelection): StepAction {
+  const parts = stageParts(sel);
+  const plain = parts.length > 0 && parts.every((part) => {
+    const content = frameContentAt(doc, part.layer, stagePartFrame(sel, part));
+    return !!content && stageBreakApartAction(content, part.selection) === 'modify.ungroup';
   });
   return plain ? 'modify.ungroup' : 'modify.breakApart';
 }

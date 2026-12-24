@@ -1,6 +1,11 @@
+import { setFrameContent } from './document';
+import { duplicateStageSelection, stageCopyPreview } from './duplicate';
+import { buildFrameScene } from './frameScenario';
+import { selectAllOnLayers } from './multiLayer';
+import { stageParts } from './selection';
 import { describe, expect, it } from 'vitest';
 import { quantizeHalfTwip } from './geometry';
-import type { FrameContent, GroupElement } from './document';
+import { frameContentAt, type FrameContent, type GroupElement } from './document';
 import { copiesOnRelease, copyPreview, duplicateFrameSelection, insertsCornerOnPress, moveRelease, recordsOnDrag } from './duplicate';
 import { groupsOnly, hasShapeParts, moveFrameSelection, selectAllContent, selectionBox, translateGroup, type FrameSelection } from './group';
 import { replayGroupScenario, type GroupReplay, type GroupUiScenario } from './groupScenario';
@@ -444,5 +449,30 @@ describe('copyPreview', () => {
     const groupsOnlyPreview = copyPreview(content, groupsOnly(content.shape, [1]), 5, 5);
     expect(groupsOnlyPreview.shape).toBeNull();
     expect(groupsOnlyPreview.elements.map((e) => e.after)).toEqual([1]);
+  });
+});
+
+describe('Alt+arrastar com a seleção em várias camadas', () => {
+  const two = (bottom: FrameContent) => {
+    const doc = buildFrameScene([['layer']]).doc;
+    return setFrameContent(setFrameContent(doc, 0, 0, { shape: { edges: [] }, elements: [group(redRect())] }), 1, 0, bottom);
+  };
+
+  it('duplicateStageSelection: cada cópia na camada do original, só as cópias selecionadas, a atual na mais de baixo com forma solta; sem forma solta não muda', () => {
+    const doc = deepFreeze(two(looseContent(redRect())));
+    const edit = duplicateStageSelection(doc, selectAllOnLayers(doc, 0).selection!, 300, 0)!;
+    expect(frameContentAt(edit.doc, 0, 0)!.elements).toHaveLength(2);
+    expect(stageParts(edit.selection).map((p) => [p.layer, p.selection.groups])).toEqual([[0, [1]], [1, []]]);
+    expect(edit.current).toBe(1);
+    const groups = two({ shape: { edges: [] }, elements: [group(redRect())] });
+    expect(duplicateStageSelection(groups, selectAllOnLayers(groups, 0).selection!, 300, 0)!.current).toBeNull();
+    expect(duplicateStageSelection(groups, selectAllOnLayers(groups, 0).selection!, 0, 0)).toBeNull();
+  });
+
+  it('stageCopyPreview: a parte da camada, null na camada sem parte', () => {
+    const doc = two(looseContent({ edges: [] }));
+    const sel = selectAllOnLayers(doc, 0).selection!;
+    expect(stageCopyPreview(doc, sel, 0, 0, 10, 0)!.elements).toHaveLength(1);
+    expect(stageCopyPreview(doc, sel, 1, 0, 10, 0)).toBeNull();
   });
 });

@@ -10,7 +10,7 @@ import type { Gradient } from '../gradient';
 import { curveSeg, lineSeg, type Point } from '../geometry';
 import { bitmapFill, emptyShape, gradientFill, mergeShapes, transformShape, translateShape, withStrokePaint, withStrokeStyle, type CubicRun, type Edge, type Fill, type FreeHandles, type Shape, type Stroke } from '../shape';
 import type { FlaCubicRun, FlaElement, FlaFill, FlaGradient, FlaMatrix, FlaPrimitive, FlaGeometry, FlaStroke, FlaTwips } from './elements';
-import { bitmapFromFla, instanceFromFla, textFromFla, type FlaRefs } from './libraryItems';
+import { bitmapFromFla, instanceFromFla, textFromFla, videoFromFla, type FlaRefs } from './libraryItems';
 import { flaMatrix, pivotFromFla, relativeMatrix } from './matrices';
 import { primitiveMeasuresShape } from './primitives';
 
@@ -47,7 +47,7 @@ export function fillFromFla(f: FlaFill, refs?: FlaRefs): Fill {
  * { color, thickness: twips / 20, cap, join, miterLimit: max(1, miter) } com withStrokeStyle (padrão em px, Sharp corners, Scale,
  * Hinting) e, com gradiente no preenchimento do traço, withStrokePaint(…, gradientFill(…)). O Flush não aceita Miter abaixo de 1.
  */
-export function strokeFromFla(s: FlaStroke): Stroke {
+export function strokeFromFla(s: FlaStroke, refs?: FlaRefs): Stroke {
   const { pattern } = s.style;
   const base: Stroke = { color: s.color, thickness: s.thickness / 20, cap: s.style.cap, join: s.style.join, miterLimit: Math.max(1, s.style.miter) };
   const styled = withStrokeStyle(base, {
@@ -63,6 +63,7 @@ export function strokeFromFla(s: FlaStroke): Stroke {
     scale: s.style.scale,
     hinting: s.style.hinting,
   });
+  if (s.fill.bitmap) return withStrokePaint(styled, fillFromFla(s.fill, refs));
   return s.fill.gradient ? withStrokePaint(styled, gradientFill(gradientFromFla(s.fill.gradient))) : styled;
 }
 
@@ -115,7 +116,7 @@ function runOfEdge(edge: FlaGeometry['edges'][number], runs: readonly FlaCubicRu
  */
 export function shapeFromFla(data: FlaGeometry, refs?: FlaRefs): Shape {
   const fills = data.fills.map((f) => fillFromFla(f, refs));
-  const strokes = data.strokes.map(strokeFromFla);
+  const strokes = data.strokes.map((s) => strokeFromFla(s, refs));
   const index = data.cubicRuns.length > 0 ? chainIndex(data.cubicRuns) : null;
   const made = new Map<number, CubicRun>();
   const at = (u: readonly [number, number]): Point => [u[0] / FLA_UNITS_PER_PX, u[1] / FLA_UNITS_PER_PX];
@@ -182,6 +183,8 @@ function elementFromFla(el: FlaElement, parent: Matrix, refs: FlaRefs | undefine
       return refs ? instanceFromFla(el, parent, refs) : null;
     case 'bitmap':
       return refs ? bitmapFromFla(el, parent, refs) : null;
+    case 'video':
+      return refs ? videoFromFla(el, parent, refs) : null;
     case 'text':
       return textFromFla(el, parent);
     case 'rectanglePrimitive':
@@ -218,7 +221,7 @@ export function primitiveFromFla(el: FlaPrimitive, parent: Matrix, refs?: FlaRef
   } else {
     const fill = el.data.fills[0];
     const stroke = el.data.strokes[0];
-    const drawn = primitiveMeasuresShape(el.measures, fill ? fillFromFla(fill, refs) : null, stroke ? strokeFromFla(stroke) : null);
+    const drawn = primitiveMeasuresShape(el.measures, fill ? fillFromFla(fill, refs) : null, stroke ? strokeFromFla(stroke, refs) : null);
     const content = drawn ? mergeShapes(emptyShape(), drawn) : emptyShape();
     baked = identity ? content : translation ? onHalfTwips(translateShape(content, m[4] / 20, m[5] / 20)) : transformShape(content, flaMatrix(m), 'products');
   }

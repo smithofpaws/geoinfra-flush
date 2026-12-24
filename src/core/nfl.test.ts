@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { insertLayer, singleLayer } from './layers';
+import { syntheticVideoStream, videoAt, videoDoc, videoItem } from './embeddedVideoScenario';
 import { convertToKeyframes } from './frames';
 import { FACTORY_CLASSIC, createDocument, createLayer, setFrameContent, setLayerShape, type Doc, type GroupElement, type Keyframe, type Timeline } from './document';
 import { enterGroup, focusDocument, unfocusDocument, type EditScope } from './editInPlace';
@@ -106,7 +107,7 @@ describe('formato do arquivo', () => {
     expect(raw.format).toBe('flush-document');
     expect(raw.version).toBe(1);
     expect(NFL_FORMAT).toBe('flush-document');
-    expect(NFL_VERSION).toBe(5);
+    expect(NFL_VERSION).toBe(7);
     expect(raw.name).toBeUndefined();
     expect(raw.timelines[0].layers[0].keyframes[0].edges).toEqual([]);
   });
@@ -186,11 +187,11 @@ describe('arquivos ruins', () => {
   });
 
   it('versão mais nova dá newer-version com as duas versões na mensagem', () => {
-    const r = parseDocument(JSON.stringify({ format: NFL_FORMAT, version: 7 }), 'x');
+    const r = parseDocument(JSON.stringify({ format: NFL_FORMAT, version: 8 }), 'x');
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.error.code).toBe('newer-version');
-      expect(r.error.message).toBe('This document was saved in format version 7, newer than this Flush can read (version 5).');
+      expect(r.error.message).toBe('This document was saved in format version 8, newer than this Flush can read (version 7).');
     }
   });
 
@@ -397,7 +398,7 @@ describe('grupos', () => {
     const json = JSON.parse(text).timelines[0].layers[0].keyframes[0];
     expect(json.elements[0].type).toBe('group');
     expect(json.elements[0].elements[0].elements[0].type).toBe('group');
-    expect(NFL_VERSION).toBe(5);
+    expect(NFL_VERSION).toBe(7);
   });
 
   it('trechos (runs) dentro do grupo: mesmo objeto nas arestas do trecho depois de ler', () => {
@@ -484,7 +485,7 @@ describe('Drawing Objects', () => {
     expect(r.doc).toEqual(doc);
     expect(keyOf(r.doc).elements[1]!.drawingObject).toBe(true);
     expect(keyOf(r.doc).elements[2]).not.toHaveProperty('drawingObject');
-    expect(NFL_VERSION).toBe(5);
+    expect(NFL_VERSION).toBe(7);
   });
 
   it('grupo sem a chave drawingObject continua grupo (arquivo antigo abre igual)', () => {
@@ -537,7 +538,7 @@ describe('matriz de grupos e Drawing Objects', () => {
     expect(keyOf(r.doc).elements[0]!.matrix).toEqual(turn);
     expect('matrix' in keyOf(r.doc).elements[2]!).toBe(false);
     // O formato continua o 1: um Flush anterior ignora a chave e mostra o conteúdo sem a transformação.
-    expect(NFL_VERSION).toBe(5);
+    expect(NFL_VERSION).toBe(7);
   });
 
   it('na matriz vira 0 no arquivo', () => {
@@ -894,7 +895,7 @@ describe('elemento travado', () => {
     expect(r.doc).toEqual(doc);
     expect(keyOf(r.doc).elements[2]!.locked).toBe(true);
     expect('locked' in keyOf(r.doc).elements[3]!).toBe(false);
-    expect(NFL_VERSION).toBe(5);
+    expect(NFL_VERSION).toBe(7);
     for (const g of [{ type: 'group' }, { type: 'group', locked: false }]) {
       const o = parseDocument(file([g]), 'x');
       expect(o.ok && keyOf(o.doc).elements).toEqual([{ kind: 'group', shape: { edges: [] }, elements: [] }]);
@@ -2341,8 +2342,8 @@ describe('item de fonte e fontes embutidas', () => {
     expect(r.ok && r.doc.embeddedFonts?.[0]!.bytes.length).toBe(12 * 1024 * 1024);
   });
 
-  it('arquivo com fontes grava version 2 (o Flush de versão 1 avisa: newer-version; a versão 6 ainda não existe)', () => {
-    const r = parseDocument(JSON.stringify({ format: NFL_FORMAT, version: 6 }), 'x');
+  it('arquivo com fontes grava version 2 (o Flush de versão 1 avisa: newer-version; a versão 8 ainda não existe)', () => {
+    const r = parseDocument(JSON.stringify({ format: NFL_FORMAT, version: 8 }), 'x');
     expect(!r.ok && r.error.code).toBe('newer-version');
   });
 });
@@ -2515,7 +2516,7 @@ describe('.nfl com telas', () => {
     expect(doc.screens!.screens[1]!.params).toHaveLength(5);
   });
   it('versão 3 só com telas', () => {
-    expect(NFL_VERSION).toBe(5);
+    expect(NFL_VERSION).toBe(7);
     expect(JSON.parse(serializeDocument(screensDocument(1))).version).toBe(3);
     expect(JSON.parse(serializeDocument(createDocument('x'))).version).toBe(1);
   });
@@ -2539,7 +2540,57 @@ describe('.nfl com telas', () => {
   });
   it('um Flush de versão 2 recusa o arquivo de telas como versão mais nova', () => {
     const json = JSON.parse(serializeDocument(screensDocument(1)));
-    json.version = 6;
+    json.version = 8;
     expect(parseDocument(JSON.stringify(json), 'x')).toMatchObject({ ok: false, error: { code: 'newer-version' } });
+  });
+});
+
+describe('.nfl com vídeo embutido', () => {
+  const stream = syntheticVideoStream(160, 120, 5, 4);
+  const item = videoItem('media-1', 'spark.flv', stream, { folder: 'f1', sourcePath: 'C:/x/spark.flv', modified: 7 });
+  const base = videoDoc([item], [videoAt(item, { a: 1, b: 0, c: 0, d: 1, tx: 12, ty: 8 }, 'vid')]);
+  const withFolder: Doc = { ...base, libraryFolders: [{ id: 'folder-1', name: 'Videos' }], media: [{ ...item, folder: 'folder-1' }] };
+
+  it('documento com vídeo: grava e reabre igual, com os bytes da stream, e grava a versão 6', () => {
+    const text = serializeDocument(withFolder);
+    const json = JSON.parse(text);
+    expect(json.version).toBe(6);
+    expect(json.media[0]).toMatchObject({ kind: 'video', id: 'media-1', name: 'spark.flv', folder: 'folder-1' });
+    expect(json.timelines[0].layers[0].keyframes[0].elements[0]).toMatchObject({ type: 'video', media: 'media-1', width: 160, height: 120, name: 'vid' });
+    const r = parseDocument(text, 'v.nfl');
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const got = r.doc.media![0]!;
+    expect(got.kind === 'video' && Array.from(got.stream)).toEqual(Array.from(stream));
+    expect({ ...r.doc, name: withFolder.name }).toEqual(withFolder);
+    // Regravar dá o mesmo texto.
+    expect(serializeDocument(r.doc)).toBe(text);
+  });
+
+  it('documento sem vídeo continua na versão de antes', () => {
+    expect(JSON.parse(serializeDocument(createDocument('x'))).version).toBe(1);
+  });
+
+  it('um Flush de versão 5 recusa o arquivo com vídeo em vez de perdê-lo', () => {
+    const r = parseDocument(serializeDocument(withFolder).replace('"version": 6', '"version": 8'), 'x');
+    expect(!r.ok && r.error.code).toBe('newer-version');
+  });
+
+  it('instância que cita item que não é vídeo é arquivo danificado e o sem nome grava sem a chave', () => {
+    const json = JSON.parse(serializeDocument(withFolder));
+    json.timelines[0].layers[0].keyframes[0].elements[0].media = 'media-9';
+    expect(parseDocument(JSON.stringify(json), 'x')).toMatchObject({ ok: false, error: { code: 'invalid-content' } });
+    const noName = videoDoc([item], [videoAt(item)]);
+    const out = JSON.parse(serializeDocument(noName));
+    expect('name' in out.timelines[0].layers[0].keyframes[0].elements[0]).toBe(false);
+  });
+});
+
+describe('Mute Sounds no arquivo', () => {
+  it('o .nfl guarda o Mute Sounds só ligado', () => {
+    const doc = createDocument('mute.nfl');
+    expect(serializeDocument(doc)).not.toContain('soundsMuted');
+    const back = parseDocument(serializeDocument({ ...doc, soundsMuted: true }), 'mute.nfl');
+    expect(back.ok && back.doc.soundsMuted).toBe(true);
   });
 });

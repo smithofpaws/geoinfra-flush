@@ -75,13 +75,14 @@ interface Item {
 }
 
 /**
- * O nome da camada de um elemento: instância de símbolo e bitmap dão o nome do item da Library; o campo de texto, o nome da instância
+ * O nome da camada de um elemento: instância de símbolo, bitmap e vídeo dão o nome do item da Library; o campo de texto, o nome da instância
  * (Dynamic e Input com nome) ou o texto do campo (dl-text, dl-ba1); o resto, nenhum.
  */
 function itemName(doc: Doc, e: FrameElement): string | undefined {
   if (e.text) return e.text.textType !== 'static' && e.text.name !== '' ? e.text.name : textOf(e.text);
   if (e.instance) return findSymbol(doc, e.instance.symbolId)?.name;
   if (e.bitmap) return doc.media?.find((m) => m.id === e.bitmap!.mediaId)?.name;
+  if (e.video) return doc.media?.find((m) => m.id === e.video!.mediaId)?.name;
   return undefined;
 }
 

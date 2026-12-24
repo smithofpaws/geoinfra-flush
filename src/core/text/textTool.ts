@@ -347,6 +347,23 @@ export function resizeTextField(element: GroupElement, p: Point, env: FontEnviro
   return refreshTextArea(next, env, true);
 }
 
+/**
+ * O W/H do Properties num campo: a caixa passa a ter `width` px de largura no palco com o canto de cima à esquerda parado; a área sai pela conta de
+ * resizeTextField (área = width/escala − 4, no grid, ≥ 1 px), largura fixa, área refeita. A altura acompanha a quebra (no rolável fica a guardada).
+ * Mesma largura → o mesmo elemento.
+ */
+export function setTextFieldWidth(element: GroupElement, width: number, env: FontEnvironment): GroupElement {
+  const t = element.text;
+  if (!t) return element;
+  const m = element.matrix ?? IDENTITY;
+  const box = fieldBox(t);
+  const left = m.tx + box.minX * (m.a || 1);
+  const top = m.ty + box.minY * (m.d || 1);
+  // O ponto da alça que dá a largura pedida; no rolável a altura guardada fica.
+  const y = top + (t.area.maxY - t.area.minY + 4) * (m.d || 1);
+  return resizeTextField(element, [left + width, y], env) ?? element;
+}
+
 /** Duplo clique na alça quadrada: volta a crescer (autoExpand), área refeita. Já cresce = null. */
 export function growTextField(element: GroupElement, env: FontEnvironment): GroupElement | null {
   const t = element.text;

@@ -56,7 +56,7 @@ export interface FlaSoundFields {
   readonly useImported: boolean;
   readonly previewStereo: boolean;
   readonly previewCount: number;
-  /** O u32 do fim do registro: `ffffffff` no MP3 de Bit rate próprio, 0 no resto (livre no original). */
+  /** O u32 do fim do registro: o Use 8kHz do som. A janela do original grava 0; outro valor o faz exportar em MP3 de 8 kHz. */
   readonly tail: number;
 }
 
@@ -75,32 +75,32 @@ const IMPORTED_B = 7;
 /** Qualidade do MP3 → Quality × 2 no A. */
 const MP3_QUALITIES: readonly SoundCompression['mp3Quality'][] = ['fast', 'medium', 'best'];
 
-function compressionAB(item: SoundItem): { readonly a: number; readonly b: number; readonly useImported: boolean; readonly ownBitRate: boolean } {
+function compressionAB(item: SoundItem): { readonly a: number; readonly b: number; readonly useImported: boolean } {
   const c = item.compression ?? defaultSoundCompression(item);
   const useImported = item.mp3 !== undefined && c.useImportedMp3;
   const stereoBit = (mono: boolean): number => (mono ? 0 : 1);
   const pcmA = c.rate * 4 + 2 + stereoBit(c.mono);
   switch (c.kind) {
     case 'default':
-      return { a: DEFAULT_AB, b: DEFAULT_AB, useImported, ownBitRate: false };
+      return { a: DEFAULT_AB, b: DEFAULT_AB, useImported };
     case 'adpcm':
-      return { a: pcmA, b: c.adpcmBits, useImported, ownBitRate: false };
+      return { a: pcmA, b: c.adpcmBits, useImported };
     case 'raw':
-      return { a: pcmA, b: B_RAW, useImported, ownBitRate: false };
+      return { a: pcmA, b: B_RAW, useImported };
     case 'speech':
-      return { a: c.rate * 4 + 2, b: B_SPEECH, useImported, ownBitRate: false };
+      return { a: c.rate * 4 + 2, b: B_SPEECH, useImported };
     case 'mp3': {
-      if (useImported) return { a: IMPORTED_A, b: IMPORTED_B, useImported, ownBitRate: false };
+      if (useImported) return { a: IMPORTED_A, b: IMPORTED_B, useImported };
       const at = MP3_BIT_RATES.indexOf(c.kbps);
       // Até 16 kbps o Convert é sempre marcado (o original grava mono): a janela o mostra marcado e desabilitado.
       const mono = c.mono || c.kbps <= 16;
-      return { a: MP3_QUALITIES.indexOf(c.mp3Quality) * 2 + (mono ? 1 : 0), b: B_MP3 + Math.max(0, at), useImported, ownBitRate: true };
+      return { a: MP3_QUALITIES.indexOf(c.mp3Quality) * 2 + (mono ? 1 : 0), b: B_MP3 + Math.max(0, at), useImported };
     }
   }
 }
 
 export function flaSoundFieldsOf(item: SoundItem): FlaSoundFields {
-  const { a, b, useImported, ownBitRate } = compressionAB(item);
+  const { a, b, useImported } = compressionAB(item);
   const mp3 = item.mp3 !== undefined;
   return {
     format: item.rate * 4 + (item.bits === 16 ? 2 : 0) + (item.stereo ? 1 : 0) + (mp3 ? FLA_MP3_FORMAT : 0),
@@ -111,7 +111,7 @@ export function flaSoundFieldsOf(item: SoundItem): FlaSoundFields {
     useImported,
     previewStereo: mp3 && item.stereo,
     previewCount: mp3 ? Math.floor(item.sampleCount / previewStep(item.rate)) : 0,
-    tail: ownBitRate ? 0xffffffff : 0,
+    tail: 0,
   };
 }
 

@@ -74,7 +74,7 @@ export const TEXT_MENU: MenuEntry[] = [
 
 /**
  * Control, na ordem do original. Os cinco primeiros e o Loop Playback agem; os de ActionScript ficam
- * desabilitados; Test Movie age; Test Scene e Play All Scenes agem (Play All Scenes é do documento; Test Scene = Ctrl+Alt+Enter); Test Movie from Current Slide só aparece numa apresentação com as opções do Flush (screensMenuState); Enable Simple Frame Actions e Mute Sounds ficam visíveis e inertes (Enable Simple Buttons age, do documento);
+ * desabilitados; Test Movie age; Test Scene e Play All Scenes agem (Play All Scenes é do documento; Test Scene = Ctrl+Alt+Enter); Test Movie from Current Slide só aparece numa apresentação com as opções do Flush (screensMenuState); Enable Simple Frame Actions fica visível e inerte (Enable Simple Buttons e Mute Sounds agem, do documento);
  * Enable Live Preview fica desabilitado e marcado (checkedLabels, em App). Durante a reprodução o App mostra Stop no lugar de Play.
  */
 export const CONTROL_MENU: MenuEntry[] = [
@@ -339,12 +339,12 @@ export const MENUS: Menu[] = [
 ];
 
 /**
- * Menu do painel Library. Habilitar cada item que age numa seleção vem de libraryCommands (* LIBRARY_MENU_COMMANDS: Select Unused Items também); Component Definition, Shared Library Properties e o resto ficam visíveis e inertes; Edit with, Edit with Soundbooth, Play e Update ficam desabilitados, como no original com símbolos.
+ * Menu do painel Library. Habilitar cada item que age numa seleção vem de libraryCommands (* LIBRARY_MENU_COMMANDS: Select Unused Items também); Component Definition, Shared Library Properties e o resto ficam visíveis e inertes; Edit with, Edit with Soundbooth e Update ficam desabilitados, como no original com símbolos; Play toca o som selecionado e vira Stop enquanto soa.
  */
 export const LIBRARY_PANEL_MENU: MenuEntry[] = [
   { label: 'New Symbol...' }, { label: 'New Folder' }, { label: 'New Font...' }, { label: 'New Video...' }, sep,
   { label: 'Rename' }, { label: 'Delete' }, { label: 'Duplicate' }, { label: 'Move to...' }, sep,
-  { label: 'Edit' }, off('Edit with...'), off('Edit with Soundbooth'), off('Play'), off('Update...'), sep,
+  { label: 'Edit' }, off('Edit with...'), off('Edit with Soundbooth'), { label: 'Play' }, off('Update...'), sep,
   { label: 'Properties...' }, { label: 'Component Definition...' }, { label: 'Shared Library Properties...' }, sep,
   { label: 'Select Unused Items' }, sep,
   { label: 'Expand Folder' }, { label: 'Collapse Folder' }, { label: 'Expand All Folders' }, { label: 'Collapse All Folders' }, sep,
@@ -356,7 +356,7 @@ export const LIBRARY_PANEL_MENU: MenuEntry[] = [
 export const LIBRARY_ITEM_MENU: MenuEntry[] = [
   { label: 'Cut' }, { label: 'Copy' }, { label: 'Paste' }, sep,
   { label: 'Rename' }, { label: 'Delete' }, { label: 'Duplicate' }, { label: 'Move to...' }, sep,
-  { label: 'Edit' }, off('Edit with...'), off('Play'), off('Update...'), sep,
+  { label: 'Edit' }, off('Edit with...'), { label: 'Play' }, off('Update...'), sep,
   { label: 'Properties...' }, off('Component Definition...'), off('Convert to Compiled Clip'), off('Export SWF...'), off('Export SWC File...'),
 ];
 
@@ -390,12 +390,18 @@ export const LIBRARY_MENU_COMMANDS: Readonly<Record<string, LibraryCommand>> = {
   Duplicate: 'duplicate',
   'Move to...': 'moveTo',
   Edit: 'edit',
+  Play: 'play',
+  Stop: 'play',
   'Properties...': 'properties',
   'Expand Folder': 'expandFolder',
   'Collapse Folder': 'collapseFolder',
   'Expand All Folders': 'expandAll',
   'Collapse All Folders': 'collapseAll',
 };
+
+/** Com o preview tocando, o item Play dos menus da Library se chama Stop. */
+export const libraryMenuPlaying = (entries: readonly MenuEntry[], playing: boolean): MenuEntry[] =>
+  entries.map((e) => (playing && e !== 'separator' && e.label === 'Play' && !e.disabled ? { ...e, label: 'Stop' } : e));
 
 /**
  * Menu do botão na ponta direita da faixa de abas de cada painel: os itens do

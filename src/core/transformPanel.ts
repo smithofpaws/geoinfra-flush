@@ -9,7 +9,7 @@ import { frameContentAt, setFrameContent, type Doc, type FrameContent } from './
 import { gridMatrix, roundHalfUp } from './fixedMatrix';
 import { appliedOf, transformSelection, transformView } from './freeTransform';
 import { quantize, type Point } from './geometry';
-import { localBounds, placeFrameSelection, stageSelectionBox, withoutMatrix, type FrameEdit, type FrameSelection } from './group';
+import { bottomLooseLayer, localBounds, placeFrameSelection, stageCommandCenter, stageSelectionBox, withoutMatrix, type FrameEdit, type FrameSelection } from './group';
 import {
   elementTransformView,
   isMultiTransform,
@@ -19,7 +19,7 @@ import {
   twipTranslation,
 } from './groupTransform';
 import type { StageEdit } from './multiLayer';
-import { isMultiFrame, placeStageSelection, stageParts, type PlacedSelection, type StagePart } from './selection';
+import { isMultiFrame, isMultiLayer, placeStageSelection, stageParts, type PlacedSelection, type StagePart } from './selection';
 import { copyStage, pasteStage } from './stageClipboard';
 import { NUMBER_ALERT } from './fieldAlerts';
 
@@ -253,10 +253,10 @@ function onGrid(content: FrameContent, groups: readonly number[], elements: Fram
 /**
  * A afim `delta` do palco aplicada a cada parte da seleção (relativa, nos eixos do palco): forma solta por transformSelection (continua levantada),
  * elementos pela matriz (transformFrameSelectionBy, matriz na grade). Uma parte só: a seleção (caixa e ponto vão junto); várias camadas:
- * `pivot` e `applied` gravados na seleção (a principal leva); a camada atual não muda. `pivot` null (o painel Info) não cria ponto
+ * `pivot` e `applied` gravados na seleção (a principal leva, a da camada `main`); a camada atual não muda. `pivot` null (o painel Info) não cria ponto
  * novo na seleção de várias camadas: o `sel.pivot` que existia anda pela afim (twip), e sem ele a seleção continua sem ponto.
  */
-export function applyStageDelta(doc: Doc, sel: PlacedSelection, delta: Matrix, pivot: Point | null): StageEdit {
+export function applyStageDelta(doc: Doc, sel: PlacedSelection, delta: Matrix, pivot: Point | null, main: number = sel.layer): StageEdit {
   const parts = contents(doc, sel);
   const single = parts.length === 1;
   let out = doc;
@@ -276,7 +276,7 @@ export function applyStageDelta(doc: Doc, sel: PlacedSelection, delta: Matrix, p
     placed.push({ layer: part.layer, selection: edit.selection! });
   }
   if (single) return { doc: out, selection: placeFrameSelection({ layer: parts[0]!.part.layer, frame: sel.frame }, placed[0]!.selection), current: null };
-  const next = placeStageSelection(sel.frame, placed, sel.layer);
+  const next = placeStageSelection(sel.frame, placed, main);
   const applied = appliedOf(delta, sel.applied);
   const kept = pivot ?? (sel.pivot ? quantize(applyMatrix(delta, sel.pivot)) : null);
   return { doc: out, selection: next && { ...next, ...(kept ? { pivot: kept } : {}), ...applied }, current: null };
@@ -395,10 +395,19 @@ export function transformPanelDuplicate(doc: Doc, sel: PlacedSelection, values: 
  */
 export function scaleAndRotateStage(doc: Doc, sel: PlacedSelection, scale: number, rotate: number): StageEdit | null {
   const view = transformPanelView(doc, sel);
-  if (view.kind === 'none') return null;
+  if (view.kind === 'none' || isMultiFrame(sel)) return null;
   const s = scale / 100;
   const l = compose(rotateAbout([0, 0], rotate), scaleAbout([0, 0], s, s));
   if (linearIdentity(l)) return null;
+  // Várias camadas: em volta do centro da caixa de tudo, truncado ao twip (o ponto movido não vale); a atual vai para a mais de baixo com forma solta.
+  if (isMultiLayer(sel)) {
+    const center = stageCommandCenter(doc, sel);
+    if (!center) return null;
+    const { pivot: _pivot, ...base } = sel;
+    const current = bottomLooseLayer(sel);
+    // A principal acompanha a atual nova: desfazer um comando seguinte volta a ela.
+    return { ...applyStageDelta(doc, base, aboutPoint(l, center), null, current ?? sel.layer), current };
+  }
   const delta = aboutPoint(l, view.pivot);
   if (view.kind === 'relative') return applyStageDelta(doc, sel, delta, view.pivot);
   const { part, content } = firstPart(doc, sel);

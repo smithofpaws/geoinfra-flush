@@ -35,7 +35,7 @@ import {
 import { DEFAULT_BRUSH_OPTIONS, brushStroke, parseSmoothing, type BrushOptions } from './brush';
 import type { FrameContent, FrameElement } from './document';
 import { ALIGN_MENU_COMMANDS, TO_STAGE_LABEL, alignFrameSelection, alignShortcut, alignStageRect, alignStepAction, type AlignCommand } from './align';
-import { createDocument } from './document';
+import { createDocument, type GroupElement } from './document';
 import {
   COMBINE_COMMANDS,
   DELETE_ENVELOPE_LABEL,
@@ -141,10 +141,12 @@ import { quantize, type Box, type Point } from './geometry';
 import { NO_BITMAPS, barBitmapFill, type BitmapSizes } from './bitmapFill';
 import { bitmapElement } from './bitmap';
 import { inkBottle } from './paint';
-import { NO_PIXEL_COLORS, eyedropperOnContent, type PixelColorSource } from './eyedropper';
+import { NO_PIXEL_COLORS, eyedropperOnContent, eyedropperOnElements, type PixelColorSource } from './eyedropper';
+import { pickedChanges } from './eyedropperRepaint';
+import type { FontEnvironment } from './text/fonts';
 import { applyGradientEdit, dragGradientHandle, gradientHandleAt, gradientHandles, gradientPickAt, gradientTargetNow, gradientToolKeepsSelection, type GradientTarget } from './gradientTransform';
 import { FACTORY_LOCK_FILL, bucketClick, lockFillAfterBarGradient, lockFillAfterEyedropper, lockFillAfterPaint, lockedMatrix, toggleLockFill, type LockFillState } from './lockFill';
-import { penInput, penSegmentShape, type PenInput, type PenPath } from './pen';
+import { penInput, penSegmentOver, penSegmentShape, type PenInput, type PenPath } from './pen';
 import { cornerClick, finishReshape, insertCorner, reshapeTargetAt, type ReshapeTarget } from './reshape';
 import {
   DEFAULT_STROKE_SETTINGS,
@@ -482,7 +484,11 @@ export interface ReplayOptions {
   bitmaps?: Readonly<Record<string, { readonly mediaId: string; readonly width: number; readonly height: number }>>;
   /** A cor dos pixels dos bitmaps (o Eyedropper num bitmap não separado). Ausente = NO_PIXEL_COLORS: o clique no bitmap não pega nada. */
   pixels?: PixelColorSource;
+  /** As fontes do Eyedropper numa letra de texto com seleção. Ausente = nenhum arquivo de fonte: letra nenhuma é pega. */
+  fonts?: FontEnvironment;
 }
+
+const NO_FONTS: FontEnvironment = { catalog: [], files: new Map(), mapping: [], defaultFont: '_sans' };
 
 const ARROWS: Record<number, Point> = { 37: [-1, 0], 38: [0, -1], 39: [1, 0], 40: [0, 1] };
 
@@ -1539,14 +1545,14 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
     checkpoint();
     commit();
     const place = penSegmentPlace(penObject, objectDrawing);
-    if (place.kind === 'object') setContent(drawIntoObject(content(), place.index, segment));
+    if (place.kind === 'object') setContent(drawIntoObject(content(), place.index, penSegmentOver(segment, (content().elements[place.index] as GroupElement).shape)));
     else if (place.kind === 'newObject') {
-      const edit = addDrawingObject(content(), segment);
+      const edit = addDrawingObject(content(), penSegmentOver(segment, emptyShape()));
       if (edit) {
         setContent(edit.content);
         penObject = edit.content.elements.length - 1;
       }
-    } else setContent({ shape: mergeShapes(content().shape, segment), elements: content().elements });
+    } else setContent({ shape: mergeShapes(content().shape, penSegmentOver(segment, content().shape)), elements: content().elements });
   };
   const penStep = (input: PenInput) => {
     const step = penInput(penPath, input, { pixel, newId: penIds + 1 });
@@ -2076,15 +2082,24 @@ export function replayGroupScenario(s: GroupUiScenario, opts: ReplayOptions = {}
       } else if (tool === 'paintBucket' || tool === 'inkBottle') paintAt(p);
       else if (tool === 'eyedropper') {
         // Pega o traço, o preenchimento ou o pixel do bitmap sob o ponto, com o alfa; vai para a barra e não grava passo. Com o Shift a ferramenta fica e a cor vai para as duas caixas.
-        const hit = eyedropperOnContent(releasedRoot(), p, tolerance, opts.pixels ?? NO_PIXEL_COLORS);
+        // Com seleção o clique também pega o Drawing Object e a letra, e repinta a seleção (o pickStyle do App).
+        const colors = opts.pixels ?? NO_PIXEL_COLORS;
+        const hit = sel ? eyedropperOnElements(releasedRoot(), p, tolerance, colors, opts.fonts ?? NO_FONTS) : eyedropperOnContent(releasedRoot(), p, tolerance, colors);
         if (hit.kind === 'picked') {
-          if (shiftHeld || a.shift) toolbar = toolbarAfterEyedropperShift(toolbar, hit.picked);
-          else {
-            const after = toolbarAfterEyedropper(toolbar, hit.picked, true, bitmapSizes);
-            toolbar = after.toolbar;
-            lockFillState = lockFillAfterEyedropper(lockFillState, hit.picked);
-            switchTool(after.tool);
+          const withShift = shiftHeld || !!a.shift;
+          const ctx = { bar: toolbar, hatchOn: true, bitmaps: bitmapSizes };
+          const after = withShift ? null : toolbarAfterEyedropper(toolbar, hit.picked, true, bitmapSizes);
+          toolbar = after ? after.toolbar : toolbarAfterEyedropperShift(toolbar, hit.picked);
+          if (after) lockFillState = lockFillAfterEyedropper(lockFillState, hit.picked);
+          for (const { change, only, records } of sel ? pickedChanges(hit.picked, withShift, ctx) : []) {
+            const has = only === 'text' ? sel!.groups.some((i) => !!content().elements[i]?.text) : sel!.lifted.parts.strokes.size > 0 || sel!.groups.some((i) => content().elements[i]?.shape.edges.some((e) => e.stroke));
+            if (records === 'always' && !has) continue;
+            const edit = repaintFrameSelection(content(), sel!, change, only);
+            if (!edit && records === 'changed') continue;
+            checkpoint(undefined, stepRecord(paintStepAction(change)));
+            if (edit) apply(edit);
           }
+          if (after) switchTool(after.tool);
         }
       }
       else if (tool === 'gradientTransform') gradientToolClick(p);

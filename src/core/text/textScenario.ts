@@ -5,6 +5,7 @@ import { createDocument, frameContentAt, type Doc, type GroupElement } from '../
 import { groupsOnly } from '../group';
 import type { Point } from '../geometry';
 import { placeKeySelection } from '../multiFrame';
+import { commitStageSelection } from '../multiLayer';
 import { emptyHistory, endMerge, historyRows, record, redo, undo, type History } from './../history';
 import { stepRecord } from '../historyPanel';
 import { caretBox, indexAt } from './caret';
@@ -90,7 +91,7 @@ export class TextSim {
         if (end) this.apply(resizeByHandle(this.state, end, this.env));
         break;
       case 'deselect':
-        this.apply({ state: { ...this.state, selection: null }, action: null, endMerge: true });
+        this.apply({ state: { ...this.state, doc: commitStageSelection(this.state.doc, this.state.selection), selection: null }, action: null, endMerge: true });
         break;
       case 'enter':
         this.apply(enterAt(this.state, plan.layer, this.frame, plan.element, plan.index));

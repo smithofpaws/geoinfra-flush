@@ -1,12 +1,12 @@
 // O Break Apart (Ctrl+B) de um campo de texto, em duas etapas como no original: a 1ª vez
 // separa as letras em campos Static, a 2ª (e a 1ª de um campo de uma letra) vira forma solta com o contorno da fonte em twips.
-import { IDENTITY, applyMatrix, compose, translation, type Matrix } from '../affine';
+import { IDENTITY, applyMatrix, compose, invert, translation, type Matrix } from '../affine';
 import { cubicToSegments, type Cubic } from '../cubic';
 import type { FrameContent, GroupElement } from '../document';
 import { curveSeg, lineSeg, quantize, samePoint, type Point, type Segment } from '../geometry';
 import { commitSelection, pastedSelection } from '../selection';
 import { unionOfLoops } from '../planar';
-import { emptyShape, mergeShapes, type Shape } from '../shape';
+import { emptyShape, fillAt, mergeShapes, type Shape } from '../shape';
 import { hasShapeParts, type FrameEdit, type FrameSelection } from '../group';
 import type { TextField, TextRun } from './field';
 import type { FontEnvironment } from './fonts';
@@ -149,6 +149,29 @@ export function textOutline(e: GroupElement, env: FontEnvironment): Shape {
   let shape = emptyShape();
   for (const [color, loops] of byColor) shape = mergeShapes(shape, unionOfLoops(loops, { color }));
   return shape;
+}
+
+/**
+ * A cor (com alfa) da letra de `e` cujo desenho cobre p (nível de fora), ou null: sem texto, sem o arquivo da fonte, espaço, ou p fora do
+ * contorno (também dentro da caixa da letra). Sem tolerância. Letras sobrepostas: a última do texto. As letras longe de p são descartadas pela
+ * posição e pelo tamanho antes de montar contorno (um campo longo não monta todos).
+ */
+export function letterColorAt(e: GroupElement, p: Point, env: FontEnvironment): string | null {
+  const found = letters(e, env);
+  if (!found) return null;
+  const m = e.matrix ?? IDENTITY;
+  const inverse = invert(m);
+  if (!inverse) return null;
+  const [x, y] = applyMatrix(inverse, p);
+  for (let i = found.glyphs.length - 1; i >= 0; i--) {
+    const g = found.glyphs[i]!;
+    // Folga larga (dois corpos) para acentos, descendentes e o itálico que saem do avanço.
+    const slack = (2 * g.size) / 20;
+    if (x < g.x / 20 - slack || x > (g.x + g.advance) / 20 + slack || y < g.y / 20 - 2 * slack || y > g.y / 20 + 2 * slack) continue;
+    const loops = glyphLoops(g, env, m, found.field.runs[g.run] ?? found.field.runs[0]!);
+    if (loops.length && fillAt(unionOfLoops(loops, { color: g.color }), p)) return g.color;
+  }
+  return null;
 }
 
 /**

@@ -6,12 +6,12 @@ import { FRAME_RATE_RANGE, STAGE_SIZE_RANGE, isOnTwip } from './documentProperti
 import type { Point } from './geometry';
 import { HATCH_PRESETS } from './hatch';
 import { checkLayerTree, isFolder } from './layers';
-import { paintKey, type Fill, type Shape } from './shape';
+import { paintKey, type Fill, type Shape, type Stroke } from './shape';
 import { FONT_SIZE_RANGE } from './text/textProps';
 
 /** As regras, na ordem em que são conferidas (estrutura antes de geometria). */
-export type DocumentRule = 'frames' | 'screens' | 'ids' | 'reference' | 'sound' | 'cycle' | 'depth' | 'range' | 'font' | 'bitmapFill' | 'hatchFill' | 'finite' | 'twips' | 'loops';
-export const DOCUMENT_RULES: readonly DocumentRule[] = ['frames', 'screens', 'ids', 'reference', 'sound', 'cycle', 'depth', 'range', 'font', 'bitmapFill', 'hatchFill', 'finite', 'twips', 'loops'];
+export type DocumentRule = 'frames' | 'screens' | 'ids' | 'reference' | 'sound' | 'cycle' | 'depth' | 'range' | 'font' | 'bitmapFill' | 'hatchFill' | 'finite' | 'twips' | 'loops' | 'video';
+export const DOCUMENT_RULES: readonly DocumentRule[] = ['frames', 'screens', 'ids', 'reference', 'sound', 'cycle', 'depth', 'range', 'font', 'bitmapFill', 'hatchFill', 'finite', 'twips', 'loops', 'video'];
 /**
  * O que o `.nfl` e a cópia de recuperação (o que o próprio programa grava) têm de cumprir ao abrir: tudo menos `loops`. O Envelope sobre uma face escolhida
  * ainda deixa preenchimento aberto, e recusar na volta o arquivo que o Flush gravou o tornaria irrecuperável; o `.fla`
@@ -94,7 +94,7 @@ function rootsOf(doc: Doc): Root[] {
 interface Handlers {
   /** Cada keyframe das camadas comuns. */
   keyframe?(k: Keyframe, where: Where): void;
-  /** O desenho solto do keyframe e o de cada grupo (instância, bitmap e texto não têm desenho próprio). */
+  /** O desenho solto do keyframe e o de cada grupo (instância, bitmap, vídeo e texto não têm desenho próprio). */
   shape?(shape: Shape, where: Where): void;
   /** Cada elemento, no nível `level` (1 = direto no keyframe). `false` = não entra nos filhos. */
   element?(e: GroupElement, where: Where, level: number): boolean | void;
@@ -126,7 +126,7 @@ function walkRoot(root: Root, h: Handlers, c: Collector): void {
       while (stack.length > 0 && !c.full) {
         const n = stack.pop()!;
         if (h.element?.(n.e, n.where, n.level) === false) continue;
-        if (n.e.instance || n.e.bitmap || n.e.text) continue;
+        if (n.e.instance || n.e.bitmap || n.e.video || n.e.text) continue;
         h.shape?.(n.e.shape, at(n.where, '.shape'));
         for (let i = n.e.elements.length - 1; i >= 0; i--) stack.push({ e: n.e.elements[i]!, where: at(n.where, `.elements[${i}]`), level: n.level + 1 });
       }
@@ -273,6 +273,7 @@ function referenceRule({ doc, c, roots }: Context): void {
   const folders = new Set((doc.libraryFolders ?? []).map((f) => f.id));
   const symbols = new Set((doc.library ?? []).map((s) => s.id));
   const bitmaps = new Set((doc.media ?? []).flatMap((m) => (m.kind === 'bitmap' ? [m.id] : [])));
+  const videos = new Set((doc.media ?? []).flatMap((m) => (m.kind === 'video' ? [m.id] : [])));
   const inFolder = (folder: string | undefined, where: string): void => {
     if (folder !== undefined && !folders.has(folder)) c.add('reference', `${where}.folder`, 'must name a library folder');
   };
@@ -286,6 +287,7 @@ function referenceRule({ doc, c, roots }: Context): void {
         element(e, where) {
           if (e.instance && !symbols.has(e.instance.symbolId)) c.add('reference', at(where, '.instance.symbolId'), 'must name a library symbol');
           if (e.bitmap && !bitmaps.has(e.bitmap.mediaId)) c.add('reference', at(where, '.bitmap.mediaId'), 'must name a library bitmap');
+          if (e.video && !videos.has(e.video.mediaId)) c.add('reference', at(where, '.video.mediaId'), 'must name a library video');
         },
       },
       c,
@@ -531,18 +533,18 @@ function fontRule({ doc, c, roots }: Context): void {
 }
 
 /**
- * Todo preenchimento de bitmap das formas (cenas, símbolos e grupos) é um registro inteiro: `mediaId` texto não vazio, `clipped` só `true`, sem gradiente junto. `mediaId` que não
+ * Todo preenchimento e traço de bitmap das formas (cenas, símbolos e grupos) é um registro inteiro: `mediaId` texto não vazio, `clipped` só `true`, sem gradiente junto. `mediaId` que não
  * nomeia um bitmap NÃO é erro: o desenho pinta de vermelho, como o original pinta o item que não existe. Os números passam pela regra `finite`.
  */
 function bitmapFillRule({ c, roots }: Context): void {
-  const seen = new Set<Fill>();
+  const seen = new Set<Fill | Stroke>();
   for (const root of roots) {
     walkRoot(
       root,
       {
         shape(shape, where) {
           for (let i = 0; i < shape.edges.length && !c.full; i++) {
-            for (const side of ['left', 'right'] as const) {
+            for (const side of ['left', 'right', 'stroke'] as const) {
               const f = shape.edges[i]![side];
               if (!f?.bitmap || seen.has(f)) continue;
               seen.add(f);
@@ -796,6 +798,37 @@ function loopsRule({ c, roots }: Context): void {
   }
 }
 
+/** Os lados da caixa do vídeo, em twips: o campo do arquivo é um i32 e o teto é o mesmo do palco. */
+const MAX_VIDEO_SIDE = 2_880_000 / 20;
+
+/** Instância e item de vídeo: caixa positiva na grade de twips, nome não vazio, elemento sem os outros papéis e stream em bytes. */
+function videoRule({ doc, c, roots }: Context): void {
+  (doc.media ?? []).forEach((m, i) => {
+    if (m.kind === 'video' && !(m.stream instanceof Uint8Array)) c.add('video', `media[${i}].stream`, 'must be bytes');
+  });
+  for (const root of roots) {
+    walkRoot(
+      root,
+      {
+        element(e, where) {
+          const v = e.video;
+          if (!v) return;
+          for (const side of ['width', 'height'] as const) {
+            const n = v[side];
+            if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0 || n > MAX_VIDEO_SIDE) c.add('video', at(where, `.video.${side}`), `must be a number above 0 and up to ${MAX_VIDEO_SIDE}`);
+            else if (!isOnTwip(n)) c.add('video', at(where, `.video.${side}`), 'must be on the twip grid');
+          }
+          if (v.name !== undefined && (typeof v.name !== 'string' || v.name === '')) c.add('video', at(where, '.video.name'), 'must be a non-empty text when present');
+          if (e.instance || e.bitmap || e.text || e.drawingObject) c.add('video', where, 'cannot be combined with an instance, bitmap, text or drawing object');
+          else if (e.shape.edges.length > 0 || e.elements.length > 0) c.add('video', where, 'must have no shape and no elements');
+        },
+      },
+      c,
+    );
+    if (c.full) return;
+  }
+}
+
 const RULES: Record<DocumentRule, (ctx: Context) => void> = {
   frames: framesRule,
   screens: screensRule,
@@ -811,6 +844,7 @@ const RULES: Record<DocumentRule, (ctx: Context) => void> = {
   finite: finiteRule,
   twips: twipsRule,
   loops: loopsRule,
+  video: videoRule,
 };
 
 /**

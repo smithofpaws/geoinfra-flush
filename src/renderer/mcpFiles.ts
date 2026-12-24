@@ -3,7 +3,8 @@
 // de arquivo. A regra (opções, avisos, erros) é do core (src/core/mcp/files.ts); nada daqui muda o documento, o Desfazer nem o History.
 import { folderOf, parseExportPrefs, rememberMovieTarget, rememberTarget, serializeExportPrefs, type ExportPrefs } from '../core/exportDialog';
 import type { ExportJob } from '../core/exportJob';
-import { hatchOutputLines, type HatchConversionReport } from '../core/hatchConvert';
+import { hatchOutputLines } from '../core/hatchConvert';
+import { swfOutputLines } from '../core/swfExport';
 import { htmlOutputLines } from '../core/htmlCanvas/exportHtml';
 import { writeFailureText, type McpFileDone, type McpFilePlan } from '../core/mcp/files';
 import { failOutcome, okOutcome, type McpOutcome } from '../core/mcp/world';
@@ -28,9 +29,9 @@ const failed = (path: string, err: unknown): McpOutcome<McpFileDone> =>
 /** O pedido no Worker, na fila das exportações, de origem 'mcp' (a sonda do e2e a distingue da interface); sem janela de progresso, sem Cancel. */
 const runForMcp = (job: ExportJob) => runExportJob(job, () => undefined, { origin: 'mcp' }).result;
 
-/** A hachura que passou do teto de densidade ficou vazia no arquivo: o resultado da gravação leva a linha do Output (sem hachura densa, o resultado é o mesmo de antes). */
-function withHatchLines(written: McpOutcome<McpFileDone>, path: string, hatch: HatchConversionReport | undefined): McpOutcome<McpFileDone> {
-  const lines = hatch ? hatchOutputLines(fileNameOf(path), hatch) : [];
+/** A hachura que passou do teto de densidade e os sons que saíram em outro formato: o resultado da gravação leva as linhas do Output (sem eles, o mesmo resultado). */
+function withOutputLines(written: McpOutcome<McpFileDone>, path: string, made: Parameters<typeof swfOutputLines>[1]): McpOutcome<McpFileDone> {
+  const lines = swfOutputLines(fileNameOf(path), made);
   return written.ok && lines.length > 0 ? okOutcome({ ...written.value, output: lines }) : written;
 }
 
@@ -40,7 +41,7 @@ export async function mcpExportImage(plan: Extract<McpFilePlan, { kind: 'image' 
     const made = await runForMcp({ kind: 'image', doc: plan.doc, source: plan.source, request: plan.request });
     if (!made.bytes) throw new Error('A exportação da imagem não devolveu bytes');
     const written = await writeAndRemember(plan.path, made.bytes, plan.overwrite, (prefs, dir) => rememberTarget(prefs, plan.request.format, dir));
-    return withHatchLines(written, plan.path, made.hatch);
+    return withOutputLines(written, plan.path, made);
   } catch (err) {
     return failed(plan.path, err);
   }
@@ -58,7 +59,7 @@ export async function mcpExportMovie(plan: Extract<McpFilePlan, { kind: 'movie' 
         ? { kind: 'swf', doc, settings: publishSettingsOf(doc), deviceFaces: false }
         : request.format === 'gif'
           ? { kind: 'gif', doc, options: request.options }
-          : { kind: 'video', doc, format: request.format, size: request.size, quality: request.quality };
+          : { kind: 'video', doc, format: request.format, size: request.size, quality: request.quality, sound: request.sound };
     const made = await runForMcp(job);
     if (made.bytes === null) {
       // O vídeo parado antes do 1º quadro: o filme sem quadros. Do SWF e do GIF isso não acontece sem um Yes.
@@ -66,7 +67,7 @@ export async function mcpExportMovie(plan: Extract<McpFilePlan, { kind: 'movie' 
       throw new Error('A exportação não devolveu bytes');
     }
     const written = await writeAndRemember(plan.path, made.bytes, plan.overwrite, (prefs, dir) => rememberMovieTarget(prefs, request.format, dir));
-    return withHatchLines(written, plan.path, made.hatch);
+    return withOutputLines(written, plan.path, made);
   } catch (err) {
     return failed(plan.path, err);
   }

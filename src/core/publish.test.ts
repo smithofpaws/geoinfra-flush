@@ -346,3 +346,22 @@ describe('publishDialogView', () => {
     expect(var3.options?.variable).toEqual({ value: '', enabled: false });
   });
 });
+
+describe('escolhas de som', () => {
+  const chosen = { ...FACTORY_PUBLISH, audioStream: { ...FACTORY_PUBLISH.audioStream, kind: 'raw' as const, mono: false }, audioEvent: { ...FACTORY_PUBLISH.audioEvent, kbps: 64, mono: false }, overrideSounds: true };
+
+  it('as escolhas de som vão e voltam no .nfl', () => {
+    const doc = setPublishSettings(createDocument(), chosen);
+    const back = parseDocument(serializeDocument(doc), 'x');
+    expect(back.ok && publishSettingsOf(back.doc)).toEqual(chosen);
+    expect(publishSettingsToJson(chosen)).toEqual({ audioStream: chosen.audioStream, audioEvent: chosen.audioEvent, overrideSounds: true });
+  });
+
+  it('OK sem mudança devolve o mesmo documento', () => {
+    const doc = createDocument();
+    // Um campo que a compressão escolhida não usa não conta como mudança.
+    expect(setPublishSettings(doc, { ...FACTORY_PUBLISH, audioEvent: { ...FACTORY_PUBLISH.audioEvent, rate: 0 } })).toBe(doc);
+    const saved = setPublishSettings(doc, chosen);
+    expect(setPublishSettings(saved, { ...chosen, audioStream: { ...chosen.audioStream } })).toBe(saved);
+  });
+});

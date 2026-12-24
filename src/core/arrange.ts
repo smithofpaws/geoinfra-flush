@@ -5,7 +5,7 @@ import { frameContentAt, pickableLayers, setFrameContent, type Doc, type FrameCo
 import { groupBounds, groupsOnly, hasShapeParts, isLocked, type FrameEdit, type FrameSelection } from './group';
 import type { Box } from './geometry';
 import type { StageEdit } from './multiLayer';
-import { placeStageSelection, stagePartFrame, stageParts, type PlacedSelection, type StagePart } from './selection';
+import { isMultiFrame, placeStageSelection, stagePartFrame, stageParts, type PlacedSelection, type StagePart } from './selection';
 
 export type ArrangeCommand = 'front' | 'forward' | 'backward' | 'back';
 /** Na ordem do menu: Bring to Front, Bring Forward, Send Backward, Send to Back. */
@@ -84,6 +84,35 @@ export function arrangeSelection(content: FrameContent, sel: FrameSelection | nu
   };
 }
 
+/** Os quatro do Arrange com a seleção do palco: um quadro só, algum elemento e nenhuma parte solta em nenhuma camada. */
+export function arrangeStageEnabled(sel: PlacedSelection | null): boolean {
+  const parts = stageParts(sel);
+  return !!sel && !isMultiFrame(sel) && parts.every((p) => !hasShapeParts(p.selection)) && parts.some((p) => p.selection.groups.length > 0);
+}
+
+/**
+ * Modify > Arrange com a seleção do palco: arrangeSelection em cada parte, na própria camada (ninguém troca de camada). current sempre
+ * null (a atual não muda). null = desabilitado, ou nenhuma camada mudou (sem passo).
+ */
+export function arrangeStageSelection(doc: Doc, sel: PlacedSelection, cmd: ArrangeCommand): StageEdit | null {
+  if (!arrangeStageEnabled(sel)) return null;
+  let out = doc;
+  const parts: StagePart[] = [];
+  let changed = false;
+  for (const part of stageParts(sel)) {
+    const content = frameContentAt(out, part.layer, sel.frame);
+    const edit = content && arrangeSelection(content, part.selection, cmd);
+    if (!edit) {
+      parts.push(part);
+      continue;
+    }
+    changed = true;
+    out = setFrameContent(out, part.layer, sel.frame, edit.content);
+    parts.push({ ...part, selection: edit.selection! });
+  }
+  return changed ? { doc: out, selection: placeStageSelection(sel.frame, parts, sel.layer), current: null } : null;
+}
+
 // ---- Lock e Unlock All ----
 
 /** Os rótulos do menu (o App, o replay e o portão da reprodução roteiam por eles; precedente: ARRANGE_LABELS). */
@@ -126,7 +155,7 @@ export function unlockFrame(content: FrameContent): FrameEdit | null {
 
 /**
  * Lock com a seleção do palco: todas as partes sem parte solta e pelo menos um elemento. Uma camada só = lockEnabled.
- * Várias camadas: habilitado (e-layers-both-locked), embora os quatro do Arrange fiquem desabilitados no Flush.
+ * Várias camadas: habilitado (e-layers-both-locked), como os quatro do Arrange.
  */
 export function lockStageEnabled(sel: PlacedSelection | null): boolean {
   const parts = stageParts(sel);

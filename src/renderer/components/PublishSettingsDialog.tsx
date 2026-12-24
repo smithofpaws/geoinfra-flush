@@ -25,6 +25,8 @@ import {
   type ProfileButtonId,
   type PublishSettings,
 } from '../../core/publish';
+import { publishSoundText, type PublishSoundUse } from '../../core/publishSound';
+import { SoundSettingsDialog } from './SoundSettingsDialog';
 import { Icon } from '../icons';
 import type { PublishSettingsRequest, SettingsTab } from '../publishActions';
 import { UnavailableContext } from '../unavailableContext';
@@ -54,9 +56,11 @@ export function PublishSettingsDialog({ request, suspended = false }: { request:
   const closed = useRef(false);
   const latest = useRef({ s, tab: shownTab });
   latest.current = { s, tab: shownTab };
-  // Com a File Info aberta por cima o teclado é dela (a janela de baixo ignora Enter e Esc).
+  // A Sound Settings aberta por cima (Audio stream ou Audio event).
+  const [soundFor, setSoundFor] = useState<PublishSoundUse | null>(null);
+  // Com a File Info ou a Sound Settings aberta por cima o teclado é dela (a janela de baixo ignora Enter e Esc).
   const suspendedRef = useRef(suspended);
-  suspendedRef.current = suspended;
+  suspendedRef.current = suspended || soundFor !== null;
 
   const answer = (kind: 'ok' | 'publish' | 'cancel') => {
     if (closed.current) return;
@@ -164,6 +168,23 @@ export function PublishSettingsDialog({ request, suspended = false }: { request:
   );
   const switchDimensions = (d: PublishSettings['dimensions']) => setS((cur) => ({ ...cur, dimensions: d, htmlWidth: d === 'match' ? null : (cur.htmlWidth ?? request.docSize.width), htmlHeight: d === 'match' ? null : (cur.htmlHeight ?? request.docSize.height) }));
 
+  /** A linha de um dos sons do filme: o resumo da escolha e o Set... */
+  const sound = (use: PublishSoundUse) => {
+    const name = use === 'stream' ? 'audioStream' : 'audioEvent';
+    return (
+      <>
+        <span className="exp-label">{use === 'stream' ? 'Audio stream:' : 'Audio event:'}</span>
+        <div className="exp-row">
+          <span data-field={name}>{publishSoundText(use, s[name])}</span>
+          <button type="button" className="modal-button" data-field={`${name}Set`} onClick={() => setSoundFor(use)}>
+            Set...
+          </button>
+        </div>
+      </>
+    );
+  };
+  const soundKey = soundFor === 'stream' ? 'audioStream' : 'audioEvent';
+
   return (
     <div className="modal-backdrop">
       <div className="modal pub-dialog" role="dialog" aria-modal="true" data-dialog="publish-settings">
@@ -222,12 +243,10 @@ export function PublishSettingsDialog({ request, suspended = false }: { request:
               <div className="exp-row">{integer('jpegQuality', 0, 100)}</div>
               <span />
               {check('jpegDeblocking', 'Enable JPEG deblocking')}
-              <span className="exp-label">Audio stream:</span>
-              <span className="pub-dim">MP3, 16 kbps, Mono</span>
-              <span className="exp-label">Audio event:</span>
-              <span className="pub-dim">MP3, 16 kbps, Mono</span>
+              {sound('stream')}
+              {sound('event')}
               <span />
-              {inert('Override sound settings')}
+              {check('overrideSounds', 'Override sound settings')}
               <span />
               {inert('Export device sounds')}
               <span />
@@ -298,6 +317,17 @@ export function PublishSettingsDialog({ request, suspended = false }: { request:
           <button type="button" className="modal-button" data-answer="cancel" onClick={() => answer('cancel')}>Cancel</button>
         </div>
       </div>
+      {soundFor && (
+        <SoundSettingsDialog
+          use={soundFor}
+          initial={s[soundKey]}
+          ok={(chosen) => {
+            set(soundKey, chosen);
+            setSoundFor(null);
+          }}
+          cancel={() => setSoundFor(null)}
+        />
+      )}
     </div>
   );
 }

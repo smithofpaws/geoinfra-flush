@@ -69,6 +69,14 @@ describe('o quadro de cada tela no tique', () => {
     expect([0, 1, 2, 3, 4, 5, 6].map((t) => slideScreenFrame(3, t))).toEqual([0, 1, 2, 0, 1, 2, 0]);
   });
 
+  it('a tela espera no segundo quadro até aparecer', () => {
+    // Ainda não vista: o quadro 1 só no tique 0, depois parada no 2.
+    expect([0, 1, 2, 9].map((t) => slideScreenFrame(5, t, -1))).toEqual([0, 1, 1, 1]);
+    // Vista no tique 7: espera no 2 até ele e anda dali.
+    expect([6, 7, 8, 10, 11, 12].map((t) => slideScreenFrame(5, t, 7))).toEqual([1, 1, 2, 4, 0, 1]);
+    expect(slideScreenFrame(1, 9, -1)).toBe(0);
+  });
+
   it('uma tela de um quadro fica no 0; comprimento 0 conta como 1; tique negativo conta como 0', () => {
     expect([0, 1, 9].map((t) => slideScreenFrame(1, t))).toEqual([0, 0, 0]);
     expect(slideScreenFrame(0, 7)).toBe(0);

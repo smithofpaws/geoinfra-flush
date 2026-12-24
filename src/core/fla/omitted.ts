@@ -1,5 +1,6 @@
 // O que ficou de fora ao abrir um .fla: contagem por tipo e o texto do aviso.
 import type { XflExtraKind } from '../xfl/elements';
+import { videoStreamInfo } from '../embeddedVideo';
 import type { FlaElement } from './elements';
 import { NO_PRIMITIVES, type PrimitiveCounts } from './primitives';
 import { primitiveFromFla } from './shapes';
@@ -13,6 +14,9 @@ export type OmittedKind =
   | 'sound'
   // O clipe compilado (componente de antes do CS3) é ActionScript: um por item da Library.
   | 'compiledClip'
+  // O vídeo embutido: a caixa aparece no palco e a imagem não (um por item de vídeo da Library); o de cabeçalho ilegível fica na Library sem imagem.
+  | 'embeddedVideo'
+  | 'unreadableVideo'
   | 'instanceName'
   | 'missingItem'
   | 'unreadableSymbol'
@@ -44,6 +48,8 @@ export function addOmitted(a: OmittedCounts, b: OmittedCounts): OmittedCounts {
 interface Known {
   readonly symbols: ReadonlySet<number>;
   readonly bitmaps: ReadonlySet<number>;
+  /** Os `n` dos itens de vídeo (o item existe mesmo com a stream ilegível). */
+  readonly videos: ReadonlySet<number>;
   /** Streams `M n` que o Contents não lista; a instância que as cita abre sem aviso (e sem item). */
   readonly orphanMedia: ReadonlySet<number>;
 }
@@ -74,6 +80,9 @@ function countElements(elements: readonly FlaElement[], known: Known, add: (kind
         break;
       case 'bitmap':
         if (!known.bitmaps.has(el.media) && !known.orphanMedia.has(el.media)) add('missingItem');
+        break;
+      case 'video':
+        if (!known.videos.has(el.media) && !known.orphanMedia.has(el.media)) add('missingItem');
         break;
       case 'group':
       case 'drawingObject':
@@ -108,10 +117,11 @@ export function omittedCounts(tree: FlaTree): OmittedCounts {
   const add = (kind: OmittedKind, n = 1) => {
     if (n > 0) counts[kind] = (counts[kind] ?? 0) + n;
   };
-  const sounds = new Set(tree.media.filter((m) => !m.bitmap).map((m) => m.entry.n));
+  const sounds = new Set(tree.media.filter((m) => m.entry.info?.kind === 'sound').map((m) => m.entry.n));
   const known: Known = {
     symbols: new Set(tree.symbols.map((s) => s.entry.n)),
     bitmaps: new Set(tree.media.filter((m) => m.bitmap).map((m) => m.entry.n)),
+    videos: new Set(tree.media.filter((m) => m.entry.info?.kind === 'video').map((m) => m.entry.n)),
     orphanMedia: orphanMediaNumbers(tree.orphans),
   };
   // As páginas das telas também (o conteúdo de cada tela é lido como o de um símbolo).
@@ -130,6 +140,9 @@ export function omittedCounts(tree: FlaTree): OmittedCounts {
     }
   }
   add('compiledClip', tree.compiledClips ?? 0);
+  const videoItems = tree.media.filter((m) => m.entry.info?.kind === 'video');
+  add('embeddedVideo', videoItems.length);
+  add('unreadableVideo', videoItems.filter((m) => videoStreamInfo(m.video ?? new Uint8Array(0)) === null).length);
   const listed = new Set(tree.symbols.map((s) => s.entry.stream));
   add('unreadableSymbol', tree.symbols.filter((s) => !s.ok).length + tree.unreadable.filter((u) => u.kind === 'symbol' && !listed.has(u.stream)).length);
   add('unreadableMedia', tree.unreadable.filter((u) => u.kind === 'media').length);
@@ -158,6 +171,8 @@ const PHRASES: Readonly<Record<OmittedKind, (n: number) => string>> = {
   instanceName: (n) => plural(n, 'instance name', 'instance names'),
   missingItem: (n) => `${plural(n, 'instance', 'instances')} of items missing from the Library`,
   compiledClip: (n) => plural(n, 'compiled clip', 'compiled clips'),
+  embeddedVideo: (n) => plural(n, 'embedded video (shown as an empty box)', 'embedded videos (shown as empty boxes)'),
+  unreadableVideo: (n) => plural(n, 'embedded video whose data could not be read', 'embedded videos whose data could not be read'),
   unreadableSymbol: (n) => plural(n, 'symbol that could not be read', 'symbols that could not be read'),
   unreadableMedia: (n) => plural(n, 'bitmap or sound that could not be read', 'bitmaps or sounds that could not be read'),
   unreadable: (n) => `the content of ${plural(n, 'frame', 'frames')}`,
@@ -187,8 +202,8 @@ const PHRASES: Readonly<Record<OmittedKind, (n: number) => string>> = {
 export const omittedPhrase = (kind: OmittedKind, n: number): string => PHRASES[kind](n);
 
 const GROUPS: readonly { readonly heading: string; readonly kinds: readonly OmittedKind[] }[] = [
-  { heading: `Not supported by ${APP_NAME}:`, kinds: ['script', 'otherTween', 'sound', 'instanceName', 'compiledClip', 'screenScenes', 'variableWidth', 'laterFeature', 'stageClamped', 'frameRateClamped'] },
-  { heading: 'Could not be read:', kinds: ['missingItem', 'unreadableSymbol', 'unreadableMedia', 'unreadable', 'instance', 'bitmap', 'text', 'tween', 'filters', 'libraryItem', 'bitmapFill', 'edgeNotation'] },
+  { heading: `Not supported by ${APP_NAME}:`, kinds: ['script', 'otherTween', 'sound', 'instanceName', 'compiledClip', 'embeddedVideo', 'screenScenes', 'variableWidth', 'laterFeature', 'stageClamped', 'frameRateClamped'] },
+  { heading: 'Could not be read:', kinds: ['missingItem', 'unreadableSymbol', 'unreadableMedia', 'unreadableVideo', 'unreadable', 'instance', 'bitmap', 'text', 'tween', 'filters', 'libraryItem', 'bitmapFill', 'edgeNotation'] },
 ];
 
 /** null = nada ficou de fora (b-empty). Grupos vazios não aparecem. */

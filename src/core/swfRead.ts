@@ -208,6 +208,7 @@ export interface SwfFile {
 
 const NAMES: Record<number, string> = {
   0: 'End', 1: 'ShowFrame', 2: 'DefineShape', 4: 'PlaceObject', 5: 'RemoveObject', 9: 'SetBackgroundColor', 22: 'DefineShape2', 23: 'DefineButtonCxform', 24: 'Protect',
+  14: 'DefineSound', 15: 'StartSound', 17: 'DefineButtonSound', 18: 'SoundStreamHead', 19: 'SoundStreamBlock', 45: 'SoundStreamHead2',
   26: 'PlaceObject2', 28: 'RemoveObject2', 32: 'DefineShape3', 34: 'DefineButton2', 39: 'DefineSprite', 41: 'ProductInfo', 43: 'FrameLabel', 46: 'DefineMorphShape',
   64: 'EnableDebugger2', 65: 'ScriptLimits', 69: 'FileAttributes', 70: 'PlaceObject3', 77: 'Metadata', 83: 'DefineShape4', 84: 'DefineMorphShape2',
   86: 'DefineSceneAndFrameLabelData', 10: 'DefineFont', 11: 'DefineText', 33: 'DefineText2', 37: 'DefineEditText', 48: 'DefineFont2', 73: 'DefineFontAlignZones', 74: 'CSMTextSettings', 75: 'DefineFont3', 88: 'DefineFontName',

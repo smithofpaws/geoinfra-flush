@@ -1,11 +1,12 @@
 // Alt+arrastar (e Ctrl+arrastar) com a Selection: o original fica e a cópia da seleção entra no conteúdo, onde o mouse parou.
 // Comportamento como o original. Código puro e imutável.
 
-import type { FrameContent, FrameElement } from './document';
+import { frameContentAt, setFrameContent, type Doc, type FrameContent, type FrameElement } from './document';
 import type { Point } from './geometry';
 import { quantize } from './geometry';
-import { hasShapeParts, translateGroup, type FrameEdit, type FrameSelection } from './group';
-import { commitSelection, lift, noParts } from './selection';
+import { bottomLooseLayer, hasShapeParts, translateGroup, type FrameEdit, type FrameSelection } from './group';
+import type { StageEdit } from './multiLayer';
+import { commitSelection, isMultiFrame, lift, noParts, partOn, placeStageSelection, stageParts, type PlacedSelection, type StagePart } from './selection';
 import { mergeShapes, mergeTracked, translateShape, type Shape } from './shape';
 
 /** Modificadores de um evento do mouse que a Selection consulta. */
@@ -85,4 +86,31 @@ export function copyPreview(content: FrameContent, sel: FrameSelection, dx: numb
     shape: hasShapeParts(sel) ? translateShape(sel.lifted.floating, sel.lifted.dx + qx, sel.lifted.dy + qy) : null,
     elements: sel.groups.flatMap((i) => (content.elements[i] ? [{ after: i, element: translateGroup(content.elements[i]!, qx, qy) }] : [])),
   };
+}
+
+/**
+ * Alt ou Ctrl+arrastar com a seleção do palco: duplicateFrameSelection em cada parte, na própria camada; só as cópias ficam selecionadas;
+ * current = a mais de baixo com forma solta (null = a atual não muda). null = deslocamento zero ou vários quadros.
+ */
+export function duplicateStageSelection(doc: Doc, sel: PlacedSelection, dx: number, dy: number): StageEdit | null {
+  if (isMultiFrame(sel)) return null;
+  let out = doc;
+  const parts: StagePart[] = [];
+  for (const part of stageParts(sel)) {
+    const content = frameContentAt(out, part.layer, sel.frame);
+    const edit = content && duplicateFrameSelection(content, part.selection, dx, dy);
+    if (!edit) continue;
+    out = setFrameContent(out, part.layer, sel.frame, edit.content);
+    parts.push({ layer: part.layer, selection: edit.selection! });
+  }
+  if (parts.length === 0) return null;
+  const current = bottomLooseLayer(sel);
+  return { doc: out, selection: placeStageSelection(sel.frame, parts, current ?? sel.layer), current };
+}
+
+/** A prévia da cópia na camada `layer`: copyPreview da parte dela, com o documento e a seleção do aperto. null = a camada não tem parte. */
+export function stageCopyPreview(doc: Doc, sel: PlacedSelection, layer: number, frame: number, dx: number, dy: number): CopyPreview | null {
+  const part = partOn(sel, layer, frame);
+  const content = part && frameContentAt(doc, layer, frame);
+  return part && content ? copyPreview(content, part, dx, dy) : null;
 }

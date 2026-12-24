@@ -1,6 +1,6 @@
 // Página de uma cena (stream `P`): CPicPage → CPicLayer → CPicFrame.
 import type { CustomEase, EaseCurve, FrameLabel, LayerHeight } from '../document';
-import { ArchiveReader, FlaReadError, type ObjectTag } from './archive';
+import { ArchiveReader, FlaReadError, rawObjectTag, type ObjectTag } from './archive';
 import { type FlaElement, type FlaTwips, readBase, readElement, readShapeData } from './elements';
 import { BASE_VERSIONS, FRAME_RECORD, LAYER_RECORD, PAGE_RECORD, SHAPE_RECORD } from './recordVersions';
 
@@ -106,9 +106,9 @@ const ascii = (data: Uint8Array, from: number, n: number): string => {
 function validAfterFrame(r: ArchiveReader, q: number): boolean {
   const d = r.data;
   if (q + 3 > d.length) return false;
-  const w = d[q]! | (d[q + 1]! << 8);
-  if (w & 0x8000 && r.className(w & 0x7fff) === 'CPicFrame' && BASE_VERSIONS.includes(d[q + 2]!)) return true;
-  if (w !== 0 || q + 13 > d.length) return false;
+  const t = rawObjectTag(d, q);
+  if (t?.kind === 'class' && r.className(t.classIndex) === 'CPicFrame' && BASE_VERSIONS.includes(d[q + t.size]!)) return true;
+  if (t?.kind !== 'null' || q + 13 > d.length) return false;
   const tail = [0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80];
   // Depois do ponto vem o `flags2` (u16) da base da camada, que a base 0x02 não traz: a versão da camada está 10 ou 12 bytes depois do nulo.
   return tail.every((b, i) => d[q + 2 + i] === b) && (d[q + 12]! in LAYER_RECORD || d[q + 10]! in LAYER_RECORD);
@@ -130,12 +130,12 @@ function countRegistered(r: ArchiveReader, from: number, to: number, loose: bool
         continue;
       }
     }
-    const w = d[i]! | (d[i + 1]! << 8);
-    if (w & 0x8000) {
-      const name = r.className(w & 0x7fff);
-      if (name !== undefined && (loose ? MORPH_CLASSES.has(name) : BASE_VERSIONS.includes(d[i + 2]!))) {
+    const t = rawObjectTag(d, i);
+    if (t?.kind === 'class') {
+      const name = r.className(t.classIndex);
+      if (name !== undefined && (loose ? MORPH_CLASSES.has(name) : BASE_VERSIONS.includes(d[i + t.size]!))) {
         r.countObject();
-        i += 2;
+        i += t.size;
         continue;
       }
     }
@@ -146,9 +146,9 @@ function countRegistered(r: ArchiveReader, from: number, to: number, loose: bool
 function isMorphTag(r: ArchiveReader, s: number): boolean {
   const d = r.data;
   if (s + 2 > d.length) return false;
-  const tag = d[s]! | (d[s + 1]! << 8);
-  if (tag === 0xffff) return s + 6 <= d.length && ascii(d, s + 6, d[s + 4]!) === 'CPicMorphShape';
-  return (tag & 0x8000) !== 0 && r.className(tag & 0x7fff) === 'CPicMorphShape';
+  const t = rawObjectTag(d, s);
+  if (t?.kind === 'newClass') return s + 6 <= d.length && ascii(d, s + 6, d[s + 4]!) === 'CPicMorphShape';
+  return t?.kind === 'class' && r.className(t.classIndex) === 'CPicMorphShape';
 }
 
 /**
@@ -171,18 +171,18 @@ function readHints(r: ArchiveReader, from: number, to: number): FlaKeyframe['hin
     let p = -1;
     if (d[i] === 0xff && d[i + 1] === 0xff && d[i + 4] === named && ascii(d, i + 6, named) === 'CObList') p = i + 6 + named;
     else {
-      const w = d[i]! | (d[i + 1]! << 8);
-      if (w & 0x8000 && r.className(w & 0x7fff) === 'CObList') p = i + 2;
+      const t = rawObjectTag(d, i);
+      if (t?.kind === 'class' && r.className(t.classIndex) === 'CObList') p = i + t.size;
     }
     if (p < 0 || p + 2 > to) continue;
     const count = view.getUint16(p, true);
     if (count < 1) continue;
     let q = p + 2;
     // A marca ou o nome da classe do 1º item.
-    const wq = d[q]! | (d[q + 1]! << 8);
+    const tq = rawObjectTag(d, q);
     const itemName = 'CMorphHintItem';
-    if (wq === 0xffff && d[q + 4] === itemName.length && ascii(d, q + 6, itemName.length) === itemName) q += 6 + itemName.length;
-    else if (wq & 0x8000 && r.className(wq & 0x7fff) === itemName) q += 2;
+    if (tq?.kind === 'newClass' && d[q + 4] === itemName.length && ascii(d, q + 6, itemName.length) === itemName) q += 6 + itemName.length;
+    else if (tq?.kind === 'class' && r.className(tq.classIndex) === itemName) q += tq.size;
     else continue;
     if (count > MAX_HINTS) throw new FlaReadError(`${count} shape hints (o máximo é ${MAX_HINTS})`, p);
     const out: { start: FlaTwips; end: FlaTwips }[] = [];

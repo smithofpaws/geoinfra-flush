@@ -84,8 +84,9 @@ export const SELECTION_TOOLS: ReadonlySet<ToolId> = new Set(['selection', 'freeT
  * porque os fazem V, clique, L e passam dos dois jeitos (não visto, decidido no).
  * A Subselection guarda a seleção da Selection sem mostrá-la. O Brush a mantém porque o Paint
  * Selection pinta só dentro do preenchimento que a Selection selecionou (conferido:, V, clique, B).
+ * O Eyedropper repinta a seleção com o que pega, e o Paint Bucket e o Ink Bottle, que ele escolhe em seguida, a mantêm de pé.
  */
-export const KEEPS_SELECTION_TOOLS: ReadonlySet<ToolId> = new Set(['selection', 'freeTransform', 'eraser', 'lasso', 'subselection', 'brush']);
+export const KEEPS_SELECTION_TOOLS: ReadonlySet<ToolId> = new Set(['selection', 'freeTransform', 'eraser', 'lasso', 'subselection', 'brush', 'eyedropper', 'paintBucket', 'inkBottle']);
 
 /**
  * Ferramentas que desenham um Drawing Object com o modo ligado (o `onDraw` do App e os nomes do History dependem deste conjunto). O botão
@@ -131,6 +132,8 @@ export const KEEPS_SELECTION_FROM_ANY: ReadonlySet<ToolId> = new Set(['selection
  * A fusão antes de entrar na Subselection com a seleção movida ou transformada é do chamador, antes desta regra.
  */
 export function keepsSelectionOnSwitch(from: ToolId, to: ToolId): boolean {
+  // O Eyedropper que pega uma letra passa à Text sem soltar a seleção; V → T continua soltando.
+  if (from === 'eyedropper' && to === 'text') return true;
   return from === to || KEEPS_SELECTION_FROM_ANY.has(to) || (KEEPS_SELECTION_TOOLS.has(from) && KEEPS_SELECTION_TOOLS.has(to));
 }
 

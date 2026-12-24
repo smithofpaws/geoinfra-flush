@@ -2,7 +2,7 @@
 //, "Dados de forma". Sem fusão nem limpeza: a forma vai como está (o original a abre como o arquivo diz).
 import { MISSING_BITMAP_FILL_COLOR } from '../../bitmapFill';
 import type { CubicRun, Edge, Fill, Shape, Stroke } from '../../shape';
-import { BITMAP_FILL_SAMPLE, paintKey, strokeCap, strokeJoin, strokeMiter } from '../../shape';
+import { strokePaintOf, BITMAP_FILL_SAMPLE, paintKey, strokeCap, strokeJoin, strokeMiter } from '../../shape';
 import { ROUGH_LISTS, type RoughKind } from '../../roughParams';
 import type { Gradient } from '../../gradient';
 import type { BitmapItem } from '../../document';
@@ -62,8 +62,8 @@ function fillKey(f: Fill, bitmaps: FlaBitmapRefs | undefined): string {
   return `${paintKey(f)}|${f.gradient ? (f.solid ?? f.color) : ''}`;
 }
 
-function strokeKey(s: Stroke): string {
-  const paint = s.gradient ? paintKey({ color: s.color, gradient: s.gradient }) : s.color;
+function strokeKey(s: Stroke, bitmaps: FlaBitmapRefs | undefined): string {
+  const paint = s.bitmap ? fillKey(strokePaintOf(s), bitmaps) : s.gradient ? paintKey({ color: s.color, gradient: s.gradient }) : s.color;
   return [paint, s.thickness, strokeCap(s), strokeJoin(s), strokeMiter(s), JSON.stringify(s.pattern ?? null), s.sharpCorners ? 1 : 0, s.scale ?? 'normal', s.hinting ? 1 : 0].join('|');
 }
 
@@ -85,10 +85,12 @@ function flaStyleOf(s: Stroke): FlaStrokeStyle {
   return { pattern, sharpCorners: s.sharpCorners === true, hinting: s.hinting === true, scale: s.scale ?? 'normal', cap: strokeCap(s), join: strokeJoin(s), miter: strokeMiter(s) };
 }
 
-function flaStrokeOf(s: Stroke): FlaStroke {
+function flaStrokeOf(s: Stroke, bitmaps: FlaBitmapRefs | undefined): FlaStroke {
   const thickness = twip(s.thickness);
   if (thickness < 0 || thickness > 0xffff) throw new FlaWriteError(`Espessura de traço ${s.thickness} fora do que o arquivo guarda.`);
-  return { color: s.color, thickness, style: flaStyleOf(s), fill: s.gradient ? { color: s.color, gradient: flaGradientOf(s.gradient) } : { color: s.color, gradient: null } };
+  // O traço de bitmap leva o mesmo registro do preenchimento; a cor da frente, que a leitura não usa, é o vermelho que o original põe.
+  const color = s.bitmap ? MISSING_BITMAP_FILL_COLOR : s.color;
+  return { color, thickness, style: flaStyleOf(s), fill: s.bitmap ? flaFillOf(strokePaintOf(s), bitmaps) : s.gradient ? { color, gradient: flaGradientOf(s.gradient) } : { color, gradient: null } };
 }
 
 const onTwipGrid = (u: FlaUnits | null): boolean => u === null || (u[0] % 256 === 0 && u[1] % 256 === 0);
@@ -175,15 +177,15 @@ function geometryOf(shape: Shape, bitmaps: FlaBitmapRefs | undefined, byObject: 
     if (byObject) {
       let n = strokeObjects.get(s);
       if (n === undefined) {
-        strokes.push(flaStrokeOf(s));
+        strokes.push(flaStrokeOf(s, bitmaps));
         strokeObjects.set(s, (n = strokes.length));
       }
       return n;
     }
-    const key = strokeKey(s);
+    const key = strokeKey(s, bitmaps);
     let i = strokeIndex.get(key);
     if (i === undefined) {
-      strokes.push(flaStrokeOf(s));
+      strokes.push(flaStrokeOf(s, bitmaps));
       strokeIndex.set(key, (i = strokes.length));
     }
     return i;

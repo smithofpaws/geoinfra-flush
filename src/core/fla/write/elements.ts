@@ -2,6 +2,7 @@
 // CPicSymbol, CPicSprite, CPicButton). Os bytes que o leitor pula têm o valor de uma instância nova do original.
 import type { FlaColorEffect, FlaElement, FlaMatrix, FlaTwips } from '../elements';
 import { writeFilterList } from '../filterRecord';
+import { PIC_VIDEO_CLASS } from '../recordVersions';
 import { writeTextRecord } from '../textRecord';
 import { type ArchiveWriter, FlaWriteError } from './archiveWriter';
 import { writeShapeData } from './shapeData';
@@ -112,6 +113,20 @@ export function writeElement(w: ArchiveWriter, el: FlaElement): void {
       w.matrix(el.matrix);
       w.u16(el.media);
       w.u8(0);
+      return;
+    }
+    case 'video': {
+      // CPicVideoStream = a base, 04, a matriz absoluta, a caixa em twips (esquerda, direita, cima, baixo), um 0, uma CString vazia, o nome da instância, o u32 1 e o `n` da mídia.
+      w.newObject(PIC_VIDEO_CLASS);
+      writeBase(w, el.locked ? 4 : 0, () => undefined, el.point, 0);
+      w.u8(0x04);
+      w.matrix(el.matrix);
+      for (const side of el.box) w.i32(side);
+      w.u8(0);
+      w.cstring('');
+      w.cstring(el.name);
+      w.u32(1);
+      w.u16(el.media);
       return;
     }
     case 'text': {

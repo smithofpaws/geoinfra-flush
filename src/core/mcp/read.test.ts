@@ -135,8 +135,21 @@ describe('MCP leitura', () => {
     const keyframes = layer.keyframes.map((k, i) => (i === 0 ? { ...k, sound: { ...FACTORY_FRAME_SOUND, mediaId: 'media-1', sync: 'stream' as const, repeat: 32767, effect: 'fadeIn' as const } } : k));
     const withSound = { ...doc, media: [snd], timelines: [{ ...doc.timelines[0]!, layers: [{ ...layer, keyframes }, ...doc.timelines[0]!.layers.slice(1)] }] };
     const t = ok(runReadTool(worldOf([openDoc(1, withSound)]), 'get_timeline', {}));
-    expect(t.layers[0].keyframes[0].sound).toEqual({ item: { id: 'media-1', name: 'alfa.wav' }, sync: 'stream', loop: true, repeat: 1, effect: 'fadeIn' });
+    expect(t.layers[0].keyframes[0].sound).toEqual({ item: { id: 'media-1', name: 'alfa.wav' }, sync: 'stream', loop: true, repeat: 1, effect: 'fadeIn', in: 0, out: null, envelope: [] });
     expect(t.layers[0].keyframes[1].sound).toBeUndefined();
+  });
+
+  it('o que get_timeline lê, set_frame_sound devolve igual', () => {
+    const { doc } = scene();
+    const snd = { kind: 'sound' as const, id: 'media-1', name: 'dois.wav', rate: 2 as const, bits: 16 as const, stereo: false, sampleCount: 44100, samples: new Uint8Array(88200) };
+    const layer = doc.timelines[0]!.layers[0]!;
+    const sound = { ...FACTORY_FRAME_SOUND, mediaId: 'media-1', effect: 'custom' as const, envelope: [{ at: 1, left: 1, right: 32767 }, { at: 44101, left: 65535, right: 12345 }], in: 7, out: 88199, tail: 2 };
+    const keyframes = layer.keyframes.map((k, i) => (i === 0 ? { ...k, sound } : k));
+    const withSound = { ...doc, media: [snd], timelines: [{ ...doc.timelines[0]!, layers: [{ ...layer, keyframes }, ...doc.timelines[0]!.layers.slice(1)] }] };
+    const read = ok(runReadTool(worldOf([openDoc(1, withSound)]), 'get_timeline', {})).layers[0].keyframes[0].sound;
+    const at = (v: number): number => Math.round(v * 44100);
+    expect([at(read.in), at(read.out)]).toEqual([7, 88199]);
+    expect(read.envelope.map((p: { time: number; left: number; right: number }) => ({ at: at(p.time), left: Math.round((p.left / 100) * 32768), right: Math.round((p.right / 100) * 32768) }))).toEqual(sound.envelope);
   });
 
   it('get_timeline: pasta e camada filha', () => {

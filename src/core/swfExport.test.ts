@@ -9,7 +9,8 @@ import { emptyShape, rectangleShape } from './shape';
 import { tweenSceneOf } from './shapeTweenScenario';
 import { buildSymbolScene } from './symbolScenario';
 import { buildSwfMovie } from './swfMovie';
-import { swfBitmapEntry, swfStepsTotal, exportSwf, PUBLISH_PROGRESS_TITLE, SWF_PROGRESS_TITLE, type SwfExportDeps } from './swfExport';
+import { swfBitmapEntry, swfStepsTotal, exportSwf, PUBLISH_PROGRESS_TITLE, swfOutputLines, SWF_PROGRESS_TITLE, type SwfExportDeps } from './swfExport';
+import { createSwfMemo, type FontPayload } from './exportJob';
 import { encodeSwf } from './swfWriter';
 import { testMovieDeviceFaces } from './testMovieControl';
 import type { RgbaImage } from './png';
@@ -328,5 +329,73 @@ describe('exportSwf: os bytes de antes', () => {
     const doc = withBitmaps([photo('media-1')]);
     await expect(exportSwf(doc, FACTORY_PUBLISH, depsOf({ pixels: async () => { throw new Error('sem pixels'); } }).deps)).rejects.toThrow('sem pixels');
     await expect(exportSwf(doc, FACTORY_PUBLISH, depsOf({ deflate: async () => { throw new Error('sem zlib'); } }).deps)).rejects.toThrow('sem zlib');
+  });
+});
+
+describe('exportSwf: o som', () => {
+  /** Um Event de `samples` amostras de um MP3 no quadro 1 (o Audio event de fábrica é MP3). */
+  const withSound = (samples: number): Doc => {
+    const d = docOf([layerOf(rect(0, 0, 10, 10), 2)]);
+    const layer = d.timelines[0]!.layers[0]!;
+    const sound = { mediaId: 'media-9', sync: 'event' as const, repeat: 1, effect: 'none' as const, envelope: [], in: 0, out: 0x3fffffff, tail: 0xffff };
+    const media = [{ kind: 'sound' as const, id: 'media-9', name: 'a.wav', rate: 3 as const, bits: 16 as const, stereo: false, sampleCount: samples, samples: new Uint8Array(samples * 2) }];
+    return { ...d, media, timelines: [{ ...d.timelines[0]!, layers: [{ ...layer, keyframes: [{ ...layer.keyframes[0]!, sound }] }] }] };
+  };
+
+  it('a barra conta um passo por som da Library e o arquivo é o do encodeSwf', async () => {
+    const doc = withSound(1000);
+    const a = depsOf();
+    const made = await exportSwf(doc, FACTORY_PUBLISH, a.deps);
+    expect([...a.totals]).toEqual([swfStepsTotal(doc)]);
+    expect(swfStepsTotal(doc)).toBe(2 * 2 + 1 + 1);
+    expect(same(made.bytes, encodeSwf(doc, FACTORY_PUBLISH, deflate))).toBe(true);
+  });
+
+  it('parar durante um som não deixa arquivo', async () => {
+    const doc = withSound(3 << 20);
+    let asked = 0;
+    // Os dois quadros e o passo final da montagem passam; o Yes chega no meio do som.
+    const a = depsOf({ gate: () => (++asked > 5 ? 'stop' : 'go') });
+    expect(await exportSwf(doc, FACTORY_PUBLISH, a.deps)).toEqual({ bytes: null, frames: 0 });
+    expect(asked).toBe(6);
+    expect(a.calls).not.toContain('deflate');
+  });
+
+  it('parar dentro do Stream de um Movie Clip não deixa arquivo', async () => {
+    const d = withSound(3 << 20);
+    const sound = d.timelines[0]!.layers[0]!.keyframes[0]!.sound!;
+    const inner: Layer = { ...createLayer(1), keyframes: [{ ...blankKeyframe(0, 4), shape: rect(0, 0, 10, 10), sound: { ...sound, sync: 'stream' } }] };
+    const clip = { id: 'clip', name: 'clip', symbolType: 'movieClip' as const, timeline: { name: 'clip', layers: [inner] } };
+    const element: FrameElement = { kind: 'group', shape: emptyShape(), elements: [], instance: { symbolId: 'clip', type: 'movieClip' }, matrix: translation(0, 0), pivot: [0, 0] };
+    const doc: Doc = { ...docOf([{ ...createLayer(1), keyframes: [{ ...blankKeyframe(0), elements: [element] }] }]), media: d.media!, library: [clip], frameRate: 0.01 };
+    let asked = 0;
+    const a = depsOf({ gate: () => (++asked > 8 ? 'stop' : 'go') });
+    expect(await exportSwf(doc, FACTORY_PUBLISH, a.deps)).toEqual({ bytes: null, frames: 0 });
+    expect(asked).toBe(9);
+    expect(a.calls).not.toContain('deflate');
+  });
+
+  it('os sons trocados são avisados uma vez, também pelo memo', async () => {
+    const doc = withSound(1000);
+    // O Speech sai em ADPCM, com a linha no Output; o MP3 de fábrica não diz nada.
+    const settings = { ...FACTORY_PUBLISH, audioEvent: { ...FACTORY_PUBLISH.audioEvent, kind: 'speech' as const } };
+    const told: (readonly { readonly name: string }[])[] = [];
+    const made = await exportSwf(doc, settings, depsOf({ onSounds: (r) => told.push(r) }).deps);
+    expect(told.map((r) => r.map((x) => x.name))).toEqual([['a.wav']]);
+    // Com o arquivo já montado não há aviso daqui: quem o guarda o repete.
+    await exportSwf(doc, settings, depsOf({ onSounds: (r) => told.push(r), built: made.bytes! }).deps);
+    expect(told).toHaveLength(1);
+    const memo = createSwfMemo();
+    const job = { kind: 'swf' as const, doc, settings, deviceFaces: false };
+    const fonts = { catalog: [], mapping: {}, defaultFont: '', defaultStyle: '' as const, faces: [] } as unknown as FontPayload;
+    memo.store(job, fonts, { bytes: made.bytes!, frames: 2, sounds: told[0] as never });
+    expect(memo.plan(job, fonts)).toMatchObject({ kind: 'done', sounds: told[0] });
+  });
+});
+
+describe('as linhas do Output de um filme', () => {
+  it('o vídeo sem som vira uma linha do Output', () => {
+    expect(swfOutputLines('a.mp4', { soundLost: { format: 'mp4', reason: 'encoder' } })).toEqual(['"a.mp4" was exported without sound: this computer cannot encode AAC audio. WebM keeps the sound.']);
+    expect(swfOutputLines('a.mp4', {})).toEqual([]);
   });
 });

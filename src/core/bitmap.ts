@@ -40,12 +40,53 @@ export function bitmapElement(item: Pick<BitmapItem, 'id' | 'width' | 'height'>,
   };
 }
 
-/** Os 4 cantos de [0,w]×[0,h] levados pela matriz (gridApply), na ordem TL, TR, BR, BL. null se não é bitmap. */
-export function bitmapQuad(e: FrameElement): Quad | null {
-  if (!e.bitmap) return null;
-  const m = e.matrix ?? IDENTITY;
-  const { width: w, height: h } = e.bitmap;
+/** Os 4 cantos de [0,w]×[0,h] levados pela matriz (gridApply), na ordem TL, TR, BR, BL. Serve ao bitmap e ao vídeo. */
+export function rectQuad(w: number, h: number, matrix?: Matrix): Quad {
+  const m = matrix ?? IDENTITY;
   return [gridApply(m, [0, 0]), gridApply(m, [w, 0]), gridApply(m, [w, h]), gridApply(m, [0, h])];
+}
+
+/** A caixa alinhada aos eixos de um quadrilátero. */
+export function quadBox(q: Quad): Box {
+  const xs = q.map((p) => p[0]);
+  const ys = q.map((p) => p[1]);
+  return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+}
+
+/** p dentro de [0,w]×[0,h] levado pela matriz (inversa), com `tolerance` em px do palco (cada eixo local a leva pela inversa). */
+export function hitsRect(w: number, h: number, matrix: Matrix | undefined, p: Point, tolerance: number): boolean {
+  const inv = invert(matrix ?? IDENTITY);
+  if (!inv) return false;
+  const [x, y] = applyMatrix(inv, p);
+  const tx = tolerance * Math.hypot(inv.a, inv.c);
+  const ty = tolerance * Math.hypot(inv.b, inv.d);
+  return x >= -tx && x <= w + tx && y >= -ty && y <= h + ty;
+}
+
+/** O quadrilátero encosta no retângulo: algum canto dentro, algum lado cruza o retângulo ou o retângulo está dentro dele. */
+export function quadTouchesRect(q: Quad, rect: Box): boolean {
+  const inRect = (p: Point) => p[0] >= rect.minX && p[0] <= rect.maxX && p[1] >= rect.minY && p[1] <= rect.maxY;
+  if (q.some(inRect)) return true;
+  const corners: Point[] = [[rect.minX, rect.minY], [rect.maxX, rect.minY], [rect.maxX, rect.maxY], [rect.minX, rect.maxY]];
+  const cross = (o: Point, a: Point, b: Point) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const crosses = (a: Point, b: Point, c: Point, d: Point) => {
+    const d1 = cross(a, b, c);
+    const d2 = cross(a, b, d);
+    const d3 = cross(c, d, a);
+    const d4 = cross(c, d, b);
+    return d1 * d2 <= 0 && d3 * d4 <= 0 && !(d1 === 0 && d2 === 0);
+  };
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) if (crosses(q[i]!, q[(i + 1) % 4]!, corners[j]!, corners[(j + 1) % 4]!)) return true;
+  const inside = (p: Point) => {
+    const s = [0, 1, 2, 3].map((i) => cross(q[i]!, q[(i + 1) % 4]!, p));
+    return s.every((v) => v >= 0) || s.every((v) => v <= 0);
+  };
+  return corners.every(inside);
+}
+
+/** Os 4 cantos da caixa do bitmap levados pela matriz, na ordem TL, TR, BR, BL. null se não é bitmap. */
+export function bitmapQuad(e: FrameElement): Quad | null {
+  return e.bitmap ? rectQuad(e.bitmap.width, e.bitmap.height, e.matrix) : null;
 }
 
 /**
@@ -80,10 +121,7 @@ export function bitmapBreakShape(e: FrameElement): Shape | null {
 /** A caixa alinhada aos eixos do quadrilátero (sem traço). */
 export function bitmapBox(e: FrameElement): Box | null {
   const q = bitmapQuad(e);
-  if (!q) return null;
-  const xs = q.map((p) => p[0]);
-  const ys = q.map((p) => p[1]);
-  return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+  return q ? quadBox(q) : null;
 }
 
 /** A caixa local [0,w]×[0,h] (sem a matriz). */
@@ -93,14 +131,7 @@ export function bitmapLocalBox(e: FrameElement): Box | null {
 
 /** p dentro do quadrilátero (inversa da matriz → [0,w]×[0,h]), com `tolerance` em px. O alfa não conta (não conferido). */
 export function hitsBitmap(e: FrameElement, p: Point, tolerance: number): boolean {
-  if (!e.bitmap) return false;
-  const inv = invert(e.matrix ?? IDENTITY);
-  if (!inv) return false;
-  const [x, y] = applyMatrix(inv, p);
-  // A tolerância é em px do palco: cada eixo local a leva pela inversa.
-  const tx = tolerance * Math.hypot(inv.a, inv.c);
-  const ty = tolerance * Math.hypot(inv.b, inv.d);
-  return x >= -tx && x <= e.bitmap.width + tx && y >= -ty && y <= e.bitmap.height + ty;
+  return e.bitmap ? hitsRect(e.bitmap.width, e.bitmap.height, e.matrix, p, tolerance) : false;
 }
 
 /** O pixel guardado do bitmap `mediaId` em (x, y) inteiros locais: [r, g, b, a]; null = ainda não decodificado (ou não existe). */
@@ -118,27 +149,10 @@ export function bitmapPixelUnder(e: FrameElement, p: Point): readonly [x: number
   return [Math.min(e.bitmap.width - 1, Math.max(0, Math.floor(x))), Math.min(e.bitmap.height - 1, Math.max(0, Math.floor(y)))];
 }
 
-/** O quadrilátero encosta no retângulo: algum canto dentro, algum lado cruza o retângulo ou o retângulo está dentro dele. */
+/** O quadrilátero do bitmap encosta no retângulo (quadTouchesRect). */
 export function bitmapTouchesRect(e: FrameElement, rect: Box): boolean {
   const q = bitmapQuad(e);
-  if (!q) return false;
-  const inRect = (p: Point) => p[0] >= rect.minX && p[0] <= rect.maxX && p[1] >= rect.minY && p[1] <= rect.maxY;
-  if (q.some(inRect)) return true;
-  const corners: Point[] = [[rect.minX, rect.minY], [rect.maxX, rect.minY], [rect.maxX, rect.maxY], [rect.minX, rect.maxY]];
-  const cross = (o: Point, a: Point, b: Point) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const crosses = (a: Point, b: Point, c: Point, d: Point) => {
-    const d1 = cross(a, b, c);
-    const d2 = cross(a, b, d);
-    const d3 = cross(c, d, a);
-    const d4 = cross(c, d, b);
-    return d1 * d2 <= 0 && d3 * d4 <= 0 && !(d1 === 0 && d2 === 0);
-  };
-  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) if (crosses(q[i]!, q[(i + 1) % 4]!, corners[j]!, corners[(j + 1) % 4]!)) return true;
-  const inside = (p: Point) => {
-    const s = [0, 1, 2, 3].map((i) => cross(q[i]!, q[(i + 1) % 4]!, p));
-    return s.every((v) => v >= 0) || s.every((v) => v <= 0);
-  };
-  return corners.every(inside);
+  return q ? quadTouchesRect(q, rect) : false;
 }
 
 // ---- Pixels ----

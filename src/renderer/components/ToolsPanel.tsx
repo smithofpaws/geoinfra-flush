@@ -55,6 +55,8 @@ interface Props {
   fillGradient?: Gradient;
   /** O id do bitmap da Library que preenche a barra: a caixa de preenchimento mostra a miniatura dele. */
   fillBitmap?: string;
+  /** O traço da caixa é este bitmap (id do item). */
+  strokeBitmap?: string;
   /** A hachura que preenche a barra: a caixa de preenchimento mostra o ladrilho. */
   fillHatch?: Fill;
   /** O alfa guardado na barra (0–255), que a faixa do seletor mostra mesmo com "sem cor". */
@@ -351,7 +353,7 @@ export function ToolsPanel(props: Props) {
       <ColorChip
         layoutIcon="tools.strokeIcon" layoutSwatch="tools.strokeColor"
         className="color-well" target="stroke" title="Stroke color" color={props.strokeColor} alpha={props.strokeAlpha} noColorEnabled={!STROKE_ONLY_TOOLS.has(props.activeTool)}
-        gradient={props.strokeGradient} onPickGradient={(g) => props.onPaint(pickerGradientChange('stroke', g))}
+        gradient={props.strokeGradient} bitmap={props.strokeBitmap} onPickGradient={(g) => props.onPaint(pickerGradientChange('stroke', g))}
         onPick={(hex) => props.onPaint(hex === null ? { kind: 'noStroke' } : { kind: 'strokeColor', color: hex })}
       >
         {Icon.strokeColor12}

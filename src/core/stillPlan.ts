@@ -125,7 +125,7 @@ export function stillPlan(before: StillFrame, after: StillFrame): StillPlan | nu
       }
     }
   }
-  // A prévia do Alt anda com o deslocamento do arraste; ela é desenhada na parte principal da seleção, no quadro atual.
+  // A prévia do Alt anda com o deslocamento do arraste; ela é desenhada em cada parte da seleção no quadro atual.
   const [bx, by] = before.copyOffset ?? [0, 0];
   const [ax, ay] = after.copyOffset ?? [0, 0];
   const copyMoved = after.copy && (bx !== ax || by !== ay);
@@ -134,7 +134,7 @@ export function stillPlan(before: StillFrame, after: StillFrame): StillPlan | nu
     const b = bParts.find((x) => x.layer === p.layer && stagePartFrame(before.selection!, x) === stagePartFrame(after.selection!, p))!;
     const at = stagePartFrame(after.selection!, p);
     const key = `${p.layer}:${at}`;
-    const lifted = !Object.is(b.selection.lifted, p.selection.lifted) || (copyMoved && p.layer === after.selection!.layer && at === after.frame);
+    const lifted = !Object.is(b.selection.lifted, p.selection.lifted) || (copyMoved && at === after.frame);
     const changed = changes.get(key);
     const rest = !Object.is(b.selection.lifted.rest, p.selection.lifted.rest) || !Object.is(b.selection.lifted.parts, p.selection.lifted.parts);
     if (!lifted && !changed && !rest) continue;

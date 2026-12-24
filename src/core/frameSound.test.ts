@@ -18,6 +18,7 @@ import {
 } from './document';
 import {
   editFrameSound,
+  envelopeTarget,
   layerSoundWaves,
   parseSoundRepeat,
   placeSoundOnKeyframe,
@@ -243,7 +244,7 @@ describe('a onda', () => {
   it('comprimento proporcional, Repeat multiplica, Loop uma passada, corte no keyframe e no fim', () => {
     const media = [two];
     const mk = (s: Partial<FrameSound>, spec: number[]) => withSound(layer('A', spec), 0, { ...FACTORY_FRAME_SOUND, mediaId: 'media-5', ...s });
-    expect(layerSoundWaves(mk({}, [30]), media, fps)).toEqual([{ frame: 0, mediaId: 'media-5', stop: false, passFrames: 24, frames: 24 }]);
+    expect(layerSoundWaves(mk({}, [30]), media, fps)).toEqual([{ frame: 0, mediaId: 'media-5', stop: false, passFrames: 24, frames: 24, from: 0, to: media[0]!.kind === 'sound' ? media[0]!.sampleCount : 0 }]);
     expect(layerSoundWaves(mk({ repeat: 3 }, [30]), media, fps)[0]!.frames).toBe(30);
     expect(layerSoundWaves(mk({ repeat: SOUND_LOOP }, [30]), media, fps)[0]!.frames).toBe(24);
     expect(layerSoundWaves(mk({}, [10, 20]), media, fps)[0]!.frames).toBe(10);
@@ -362,5 +363,45 @@ describe('soltar um som da Library no palco', () => {
   it('camada travada recusa e o doc não muda', () => {
     const state = stateOf(t, { layers: singleLayer(1), frame: 2 });
     expect(dropLibraryItemsOnStage(state, ['media-1'], [10, 10], null)).toEqual({ refused: 'blocked' });
+  });
+});
+
+describe('o Effect e o envelope do keyframe', () => {
+  const custom = [{ at: 0, left: 100, right: 200 }, { at: 9000, left: 1, right: 2 }];
+  const t = (s: Partial<FrameSound>) => tl(withSound(layer('Layer 1', [5]), 0, { ...FACTORY_FRAME_SOUND, mediaId: 'media-1', envelope: [{ at: 0, left: 32768, right: 32768 }], ...s }));
+  const edited = (s: Partial<FrameSound>, edit: Parameters<typeof editFrameSound>[4]) => {
+    const timeline = t(s);
+    const r = editFrameSound(timeline, rects(timeline, 0, 0, 1), 0, MEDIA, edit);
+    return r && frameSoundOf(r.timeline.layers[0]!.keyframes[0]!);
+  };
+
+  it('escolher um Effect refaz os pontos para o som inteiro e mantém In e Out', () => {
+    const r = edited({ in: 100, out: 2000 }, { kind: 'effect', effect: 'fadeIn' })!;
+    expect(r).toMatchObject({ effect: 'fadeIn', in: 100, out: 2000 });
+    expect(r.envelope).toEqual([{ at: 0, left: 0, right: 0 }, { at: 11025, left: 32768, right: 32768 }]);
+    expect(edited({ envelope: custom }, { kind: 'effect', effect: 'custom' })).toMatchObject({ effect: 'custom', envelope: custom });
+    expect(edited({}, { kind: 'effect', effect: 'none' })).toBeNull();
+    expect(edited({ mediaId: undefined }, { kind: 'effect', effect: 'fadeIn' })).toBeNull();
+  });
+
+  it('o OK da janela grava um passo mesmo sem mudança', () => {
+    const timeline = t({});
+    expect(editFrameSound(timeline, rects(timeline, 0, 0, 1), 0, MEDIA, { kind: 'envelope' })).not.toBeNull();
+    expect(edited({ mediaId: undefined }, { kind: 'envelope' })).toBeNull();
+    expect(edited({}, { kind: 'envelope', points: custom, in: 7, out: 999999, zoom: 3 })).toMatchObject({ envelope: custom, effect: 'custom', in: 7, out: 44100, tail: 3 });
+    expect(edited({ effect: 'custom' }, { kind: 'envelope', points: [{ at: 0, left: 32768, right: 0 }] })).toMatchObject({ effect: 'left', out: 44100, tail: 0xffff });
+  });
+
+  it('trocar o som mantém os pontos de um Custom e refaz os de um Effect pronto', () => {
+    expect(edited({ effect: 'custom', envelope: custom }, { kind: 'name', mediaId: 'media-2' })!.envelope).toEqual(custom);
+    expect(edited({ effect: 'fadeOut', envelope: custom }, { kind: 'name', mediaId: 'media-2' })!.envelope[0]!.at).toBe(33075);
+  });
+});
+
+describe('o alvo da janela do envelope', () => {
+  it('é o som do primeiro keyframe tocado; sem som não há', () => {
+    const t = tl(withSound(layer('A', [5, 5]), 0, { ...FACTORY_FRAME_SOUND, mediaId: 'media-1' }));
+    expect(envelopeTarget(MEDIA, t, rects(t, 0, 0, 10))?.item.id).toBe('media-1');
+    expect(envelopeTarget(MEDIA, t, rects(t, 0, 5, 6))).toBeNull();
   });
 });

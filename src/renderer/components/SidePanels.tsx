@@ -7,12 +7,14 @@ import { OvalOptionsSection } from './OvalOptionsSection';
 import { RectangleOptionsSection } from './RectangleOptionsSection';
 import { ALPHA_RANGE_MESSAGE, acceptsAlphaText, alphaFieldText, alphaFromField, alphaOf, opaqueColor, parseColor, parseHex, toHex, withAlpha, withChannel } from '../../core/color';
 import { rulerUnitOf, type Doc, type FrameLabelType, type RulerUnit, type SymbolType } from '../../core/document';
+import { videoInfoText } from '../../core/embeddedVideo';
 import { formatPropertiesFps, formatRulerValue, formatSizeLine, parseRulerValue } from '../../core/documentProperties';
 import type { PropertiesSection } from '../../core/documentPrefs';
 import { FrameRateHotText } from './FrameRateHotText';
 import type { LabelEdit, LabelField } from '../../core/frameClipboard';
 import type { SoundEdit, SoundField } from '../../core/frameSound';
 import { SoundSection } from './SoundSection';
+import type { SoundEffect } from '../../core/document';
 import type { TweenEdit, TweenField } from '../../core/tweenFrames';
 import { TweenSection } from './TweenSection';
 import type { ScreenPropertiesView } from '../../core/screens';
@@ -27,7 +29,7 @@ import { DEFAULT_STROKE_SETTINGS, STROKE_THICKNESS_LIMITS, clampThickness, color
 import { STROKE_SCALE_LIST, STROKE_STYLE_LIST, strokeStyleControls } from '../../core/strokeStyle';
 import { HAIRLINE_THICKNESS, lineShape, type StrokeScale, type StrokeStyleItem } from '../../core/shape';
 import { drawStrokes } from '../drawShape';
-import { COLOR_MENU_COMMANDS, bitmapTypeEnabled, colorMenuMarks, gradientEditChange, hatchCellFill, hatchListShown, hatchTypeOption, mixerColorOf, mixerFieldsShown, paintTypeOf, pickerGradientChange, typeChange, type BitmapChoice, type ColorMode, type HatchChoice, type PaintType } from '../../core/colorPanel';
+import { COLOR_MENU_COMMANDS, colorMenuMarks, gradientEditChange, hatchCellFill, hatchListShown, hatchTypeOption, mixerColorOf, mixerFieldsShown, paintTypeOf, pickerGradientChange, typeChange, type BitmapChoice, type ColorMode, type HatchChoice, type PaintType } from '../../core/colorPanel';
 import { sameHatchSource } from '../../core/shape';
 import { hatchSourceKey } from '../../core/hatch';
 import { BitmapThumb } from './BitmapThumb';
@@ -519,7 +521,7 @@ function ColorMixer(p: ColorProps) {
             <option value="solid">Solid</option>
             <option value="linear">Linear</option>
             <option value="radial">Radial</option>
-            <option value="bitmap" disabled={!bitmapTypeEnabled(p.target)}>Bitmap</option>
+            <option value="bitmap">Bitmap</option>
             {hatchOption !== 'absent' && <option value="hatch" disabled={hatchOption === 'disabled'}>Hatch</option>}
           </select>
         </label>
@@ -1018,6 +1020,7 @@ interface PropertiesProps {
   onFrameSound?: (edit: SoundEdit) => void;
   onFrameSoundLive?: (edit: SoundEdit) => void;
   onFrameSoundDrag?: (phase: 'begin' | 'end') => void;
+  onFrameSoundEnvelope?: (effect?: SoundEffect) => void;
   /** O corpo do painel Library principal (LibraryPanelHost; o App o monta, o PanelBody dele se põe sozinho pela caixa). */
   library?: ReactNode;
   /** A seção COLOR EFFECT de uma ou mais instâncias: cada gesto (o App grava o passo) e o começo e o fim de um arraste (o passo vai ao soltar). */
@@ -1262,6 +1265,7 @@ interface FillStrokeProps {
   fillGradient?: Gradient;
   /** O id do bitmap da Library que preenche (a amostra mostra a miniatura dele). */
   fillBitmap?: string;
+  strokeBitmap?: string;
   /** A hachura que preenche (a amostra mostra o ladrilho). */
   fillHatch?: Fill;
   /** O traço atributo por atributo; null = nenhum traço (controles desabilitados, campo 0.10, Cap e Join "—"). */
@@ -1313,7 +1317,7 @@ function FillStrokeSection(p: FillStrokeProps) {
       <div className="prop-row">
         <ColorChip
           className="prop-chip" target="stroke" title="Stroke color" color={p.strokeColor} alpha={p.strokeAlpha ?? chipAlpha(p.strokeColor)} inert={p.strokeInert} noColorEnabled={p.noColorStroke}
-          gradient={p.strokeGradient} onPickGradient={(g) => p.onPaint(pickerGradientChange('stroke', g))}
+          gradient={p.strokeGradient} bitmap={p.strokeBitmap} onPickGradient={(g) => p.onPaint(pickerGradientChange('stroke', g))}
           onPick={(hex) => p.onPaint(colorChangeFor('stroke', hex))}
         >
           {Icon.strokeColor}
@@ -1435,6 +1439,7 @@ function ToolProperties(p: PropertiesProps) {
       <FillStrokeSection
         strokeColor={style.stroke && !strokeUnused ? style.stroke.color : null}
         strokeGradient={style.stroke && !strokeUnused ? style.stroke.gradient : undefined}
+        strokeBitmap={style.stroke && !strokeUnused ? style.stroke.bitmap?.mediaId : undefined}
         strokeUnused={strokeUnused}
         fillColor={style.fill ? style.fill.color : null}
         fillGradient={style.fill?.gradient}
@@ -1499,6 +1504,7 @@ function SelectionFillStroke(props: { paint: PaintSummary; toolbar: ToolbarPaint
       selection
       strokeColor={stroke ? stroke.color : null}
       strokeGradient={stroke?.gradient}
+      strokeBitmap={stroke?.bitmap === 'mixed' ? undefined : stroke?.bitmap}
       fillColor={fill === 'mixed' ? 'mixed' : fill ? fill.color : null}
       fillGradient={fill && fill !== 'mixed' ? fill.gradient : undefined}
       fillBitmap={fill && fill !== 'mixed' ? fill.bitmap?.mediaId : undefined}
@@ -1791,6 +1797,30 @@ function BitmapProperties(props: { target: Extract<PropertiesTarget, { kind: 'bi
   );
 }
 
+/**
+ * Properties de um vídeo embutido selecionado: o ícone, "Embedded Video", o nome da instância (só leitura), "Instance of: <item>" com Swap... desabilitado,
+ * "Source: <item> (embedded)", a linha do tamanho e da duração do vídeo e POSITION AND SIZE (X/Y = o registro, W/H = a caixa).
+ */
+function VideoProperties(props: { target: Extract<PropertiesTarget, { kind: 'video' }>; onSetPosition?: (x?: number, y?: number) => void } & SizeProps) {
+  const t = props.target;
+  return (
+    <>
+      <div className="prop-target instance-header">
+        <span className="prop-target-tool">{Icon.video}</span>
+        <div className="prop-target-kind">Embedded Video</div>
+        <input className="prop-name" aria-label="Instance name" placeholder="<Instance Name>" value={t.single ? t.name : ''} readOnly />
+      </div>
+      <div className="prop-row instance-instance-of">
+        <span>Instance of: {t.itemName}</span>
+        <button className="small-button" disabled>Swap...</button>
+      </div>
+      <div className="prop-row"><span className="prop-label">Source: {t.itemName} (embedded)</span></div>
+      {t.info ? <div className="prop-row"><span className="prop-label">{videoInfoText(t.info)}</span></div> : null}
+      <PositionAndSize box={t.box} position={t.position} onSetPosition={props.onSetPosition} onSetSize={props.onSetSize} locked={props.locked} onToggleLock={props.onToggleLock} />
+    </>
+  );
+}
+
 const LABEL_TYPES: readonly { type: FrameLabelType; text: string }[] = [
   { type: 'name', text: 'Name' },
   { type: 'comment', text: 'Comment' },
@@ -1837,7 +1867,7 @@ function ScreenProperties({ view, onRename }: { view: ScreenPropertiesView; onRe
   );
 }
 
-function FrameProperties({ label, labelKey, onLabel, tween, onTween, onTweenLive, onTweenDrag, sound, onSound, onSoundLive, onSoundDrag }: { label?: LabelField | null; labelKey?: string; onLabel?: (edit: LabelEdit) => void; tween?: TweenField | null; onTween?: (edit: TweenEdit) => void; onTweenLive?: (edit: TweenEdit) => void; onTweenDrag?: (phase: 'begin' | 'end') => void; sound?: SoundField | null; onSound?: (edit: SoundEdit) => void; onSoundLive?: (edit: SoundEdit) => void; onSoundDrag?: (phase: 'begin' | 'end') => void }) {
+function FrameProperties({ label, labelKey, onLabel, tween, onTween, onTweenLive, onTweenDrag, sound, onSound, onSoundLive, onSoundDrag, onSoundEnvelope }: { label?: LabelField | null; labelKey?: string; onLabel?: (edit: LabelEdit) => void; tween?: TweenField | null; onTween?: (edit: TweenEdit) => void; onTweenLive?: (edit: TweenEdit) => void; onTweenDrag?: (phase: 'begin' | 'end') => void; sound?: SoundField | null; onSound?: (edit: SoundEdit) => void; onSoundLive?: (edit: SoundEdit) => void; onSoundDrag?: (phase: 'begin' | 'end') => void; onSoundEnvelope?: (effect?: SoundEffect) => void }) {
   const [draft, setDraft] = useState<string | null>(null);
   // O Name só grava no keyframe para o qual foi digitado: se o aperto noutra célula já mudou a seleção, perder o foco descarta.
   const focusKey = useRef<string | undefined>(undefined);
@@ -1891,7 +1921,7 @@ function FrameProperties({ label, labelKey, onLabel, tween, onTween, onTweenLive
         </div>
       </details>
       {tween && <TweenSection field={tween} onChange={onTween} onLive={onTweenLive} onDrag={onTweenDrag} />}
-      {sound && <SoundSection field={sound} onChange={onSound} onLive={onSoundLive} onDrag={onSoundDrag} />}
+      {sound && <SoundSection field={sound} onChange={onSound} onLive={onSoundLive} onDrag={onSoundDrag} onEditEnvelope={onSoundEnvelope} />}
     </>
   );
 }
@@ -2102,7 +2132,7 @@ export function PropertiesPanel(props: PropertiesProps) {
       case 'screen':
         return <ScreenProperties view={props.screen!} onRename={props.onScreenRename} />;
       case 'frame':
-        return <FrameProperties label={props.frameLabel} labelKey={props.frameLabelKey} onLabel={props.onFrameLabel} tween={props.frameTween} onTween={props.onFrameTween} onTweenLive={props.onFrameTweenLive} onTweenDrag={props.onFrameTweenDrag} sound={props.frameSound} onSound={props.onFrameSound} onSoundLive={props.onFrameSoundLive} onSoundDrag={props.onFrameSoundDrag} />;
+        return <FrameProperties label={props.frameLabel} labelKey={props.frameLabelKey} onLabel={props.onFrameLabel} tween={props.frameTween} onTween={props.onFrameTween} onTweenLive={props.onFrameTweenLive} onTweenDrag={props.onFrameTweenDrag} sound={props.frameSound} onSound={props.onFrameSound} onSoundLive={props.onFrameSoundLive} onSoundDrag={props.onFrameSoundDrag} onSoundEnvelope={props.onFrameSoundEnvelope} />;
       case 'shape':
         return <ShapeProperties target={target as Extract<PropertiesTarget, { kind: 'shape' }>} toolbar={props.toolbar} onOpenStrokeDialog={props.onOpenStrokeDialog} onSetPosition={props.onSetPosition} onPaint={props.onPaint} onPaintGesture={props.onPaintGesture} onMiterField={props.onMiterField} {...size} />;
       case 'drawingObject':
@@ -2114,6 +2144,8 @@ export function PropertiesPanel(props: PropertiesProps) {
         return <InstanceProperties target={target as Extract<PropertiesTarget, { kind: 'instance' | 'instances' }>} onSetPosition={props.onSetPosition} onSwap={props.onSwap} onColorEffect={props.onColorEffect} onColorEffectDrag={props.onColorEffectDrag} onInstanceChange={props.onInstanceChange} filtersPanel={props.filtersPanel} blurLocked={blurLocked} onToggleBlurLock={() => setBlurLocked((v) => !v)} openSections={openSections} onToggleSection={toggleSection} {...size} />;
       case 'bitmap':
         return <BitmapProperties target={target as Extract<PropertiesTarget, { kind: 'bitmap' }>} onSetPosition={props.onSetPosition} onSwap={props.onSwap} {...size} />;
+      case 'video':
+        return <VideoProperties target={target as Extract<PropertiesTarget, { kind: 'video' }>} onSetPosition={props.onSetPosition} {...size} />;
       case 'text':
       case 'textTool':
         // O painel do texto vem de `props.text` (acima); sem ele não há o que mostrar.

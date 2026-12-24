@@ -76,7 +76,7 @@ export function replaceLevelContent(root: FrameContent, levels: readonly EditLev
 }
 
 /** Grupo sem arestas e sem grupos dentro. */
-export const isEmptyGroup = (g: GroupElement): boolean => g.shape.edges.length === 0 && g.elements.length === 0 && g.bitmap === undefined && g.text === undefined;
+export const isEmptyGroup = (g: GroupElement): boolean => g.shape.edges.length === 0 && g.elements.length === 0 && g.bitmap === undefined && g.video === undefined && g.text === undefined;
 
 // ---- Seleção lembrada por grupo ----
 
@@ -206,7 +206,7 @@ export function enterGroup(
   const g = here?.elements[index];
   // O duplo clique numa instância não entra em nada (a edição do símbolo é).
   // Nem num campo de texto (a edição do texto é).
-  if (!here || !g || g.instance || g.bitmap || g.text) return null;
+  if (!here || !g || g.instance || g.bitmap || g.video || g.text) return null;
   const released = releaseAt(root, levels, selection);
   const justIt = !reselect || (reselect.length === 1 && reselect[0] === index);
   const next: EditLevel[] = [...levels, { index, createdEmpty: false, ...(justIt ? {} : { reselect }) }];
@@ -545,10 +545,10 @@ export function editMenuTarget(content: FrameContent, sel: FrameSelection | null
   if (!sel || hasShapeParts(sel)) return null;
   const groups = [...sel.groups].filter((i) => !!content.elements[i]).sort((a, b) => a - b);
   const lowest = groups[0];
-  if (lowest === undefined || content.elements[lowest]!.drawingObject || content.elements[lowest]!.instance || content.elements[lowest]!.bitmap || content.elements[lowest]!.text) return null;
+  if (lowest === undefined || content.elements[lowest]!.drawingObject || content.elements[lowest]!.instance || content.elements[lowest]!.bitmap || content.elements[lowest]!.video || content.elements[lowest]!.text) return null;
   if (command === 'editSelected') return groups.length === 1 ? { index: lowest, reselect: [lowest] } : null;
   // Nem em instância (o de maior índice é onde entraria).
-  if (content.elements[groups.at(-1)!]!.instance || content.elements[groups.at(-1)!]!.bitmap || content.elements[groups.at(-1)!]!.text) return null;
+  if (content.elements[groups.at(-1)!]!.instance || content.elements[groups.at(-1)!]!.bitmap || content.elements[groups.at(-1)!]!.video || content.elements[groups.at(-1)!]!.text) return null;
   return { index: groups.at(-1)!, reselect: groups };
 }
 

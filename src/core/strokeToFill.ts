@@ -10,11 +10,13 @@ import {
   lineSeg,
   quantizeHalfTwip,
   reverse,
+  segmentBounds,
   segmentLength,
   tangentAt,
   type Point,
   type Segment,
 } from './geometry';
+import { boxCenter } from './gradientPlace';
 import { adjustFrameSelectionWith, type AdjustedShape } from './smoothStraighten';
 import type { FrameEdit, FrameSelection } from './group';
 import { unionOfLoops } from './planar';
@@ -442,6 +444,21 @@ function convertedChains(shape: Shape, picked: ReadonlySet<number>): StrokeChain
 }
 
 /**
+ * Os laços de um lote com o preenchimento de cada um: a tinta do traço, num só. No Dotted com bitmap o original dá um preenchimento por ponto, com a matriz
+ * do traço deslocada pelo centro dele (tx = tx0 + cx, ty = ty0 + cy).
+ */
+function paintedLoops(loops: ReturnType<typeof strokePaintLoops>, stroke: Stroke): { loops: ReturnType<typeof strokePaintLoops>; fill: Fill }[] {
+  const fill = fillOfStroke(stroke);
+  if (!fill.bitmap || stroke.pattern?.kind !== 'dotted') return [{ loops, fill }];
+  const { matrix } = fill.bitmap;
+  return loops.map((loop) => {
+    const box = loop.map(segmentBounds).reduce((a, b) => ({ minX: Math.min(a.minX, b.minX), minY: Math.min(a.minY, b.minY), maxX: Math.max(a.maxX, b.maxX), maxY: Math.max(a.maxY, b.maxY) }));
+    const [cx, cy] = boxCenter(box);
+    return { loops: [loop], fill: { ...fill, bitmap: { ...fill.bitmap!, matrix: { ...matrix, tx: matrix.tx + cx, ty: matrix.ty + cy } } } };
+  });
+}
+
+/**
  * O Convert Lines to Fills de uma forma: os traços de `parts.strokes` (arestas com traço) viram preenchimento. null = nenhum traço
  * selecionado (nada muda; quem chama não grava passo). Senão:
  * 1. `rest` = a forma com o traço dessas arestas tirado (as que não separam mais nada saem na limpeza);
@@ -474,11 +491,13 @@ export function convertLinesToFillsShape(shape: Shape, parts: SelectionParts, _k
   for (const batch of batches) {
     spendWork(batch.chains.reduce((n, c) => n + c.edges.length, 0));
     const loops = batch.chains.flatMap((c) => strokePaintLoops(c, batch.stroke));
-    const lote = unionOfLoops(loops, fillOfStroke(batch.stroke), quantizeHalfTwip);
-    if (lote.edges.length === 0) continue;
-    added.push(lote);
-    const t = mergeTracked(acc, lote, quantizeHalfTwip);
-    acc = cleanupShape(t.shape, t.keep);
+    for (const painted of paintedLoops(loops, batch.stroke)) {
+      const lote = unionOfLoops(painted.loops, painted.fill, quantizeHalfTwip);
+      if (lote.edges.length === 0) continue;
+      added.push(lote);
+      const t = mergeTracked(acc, lote, quantizeHalfTwip);
+      acc = cleanupShape(t.shape, t.keep);
+    }
   }
 
   // A seleção depois: o preenchimento que estava selecionado (onde ainda está) e o novo.

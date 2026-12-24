@@ -1,0 +1,184 @@
+// Export HTML Canvas: o som da página. O navegador só deixa tocar depois de um gesto: até lá a agenda anda muda, no relógio da imagem, e nenhum AudioContext existe. No gesto a saída abre e o
+// som entra no ponto em que estaria, como um vídeo mudo que se liga. Que som toca é de soundPlay.ts, o que toca é o motor do programa: aqui só se ligam os dois relógios.
+// Numa apresentação o som começado do gesto em diante não perde o começo: o avanço de slide que libera a saída é ouvido inteiro.
+
+import { buttonPassages, type ButtonPassage } from '../../core/button';
+import { advanceClipSounds, joinClipHead, seatClipHead, type HeldButton } from '../../core/htmlCanvas/clipSounds';
+import type { HtmlMovie } from '../../core/htmlCanvas/movie';
+import { buttonSymbolOf, type PlayerState } from '../../core/htmlCanvas/player';
+import { advanceSounds, fillHtmlSounds, openHtmlSounds, SOUND_HEAD_SECONDS, type PageClock, type PageMp3Decoder, type SoundHead } from '../../core/htmlCanvas/sounds';
+import { haltPlaybackSounds, joinSounding, passageSounds, SILENT, type Sounding, type SoundTrack } from '../../core/soundPlay';
+import type { SoundEngine } from '../soundEngine';
+
+/** O contexto tem de andar este tanto e dar estas leituras antes de a diferença entre os relógios valer: nos primeiros 30 ms a leitura erra até 26 ms. */
+const WARM_MS = 100;
+const READINGS = 5;
+/** Depois de aberta, a diferença fica fixa e só é trocada se passar disto, para o som não oscilar com a leitura. */
+const DRIFT_SECONDS = 0.05;
+
+export interface PageSoundState {
+  readonly on: boolean;
+  /** Só com `on`: o instante do contexto de áudio em que o quadro 1 da primeira volta foi (ou teria sido) ouvido, e quando a saída abriu. */
+  readonly origin?: number;
+  readonly since?: number;
+  /** Só numa apresentação com `on`: cada chegada a uma parada, com o instante da imagem e o primeiro em que um som dela pôde começar (contexto de áudio). */
+  readonly visits?: readonly { readonly stop: number; readonly at: number; readonly from: number }[];
+}
+
+export interface PageSound {
+  /** A cada volta do laço, depois dos tiques. `clock.at` e `now` em ms de performance.now; `state` é o do player no tique de `clock`. */
+  follow(clock: PageClock, now: number, state: PlayerState): void;
+  pointer(before: PlayerState, after: PlayerState): void;
+  gesture(): void;
+  /** pause() e seek() da API de teste: o Stream para, o Event vai ao fim. */
+  halt(): void;
+  state(): PageSoundState;
+}
+
+/** Numa apresentação a chave de um Button começa pela tela dele. */
+const screenOf = (key: string): { readonly screen?: number } => {
+  const found = /^S(\d+)\//.exec(key);
+  return found ? { screen: Number(found[1]) } : {};
+};
+
+/** null sem `movie.sound`. Começa a decodificar na hora. */
+export function createPageSound(movie: HtmlMovie, deps: { readonly engine: SoundEngine; readonly decodeMp3: PageMp3Decoder }): PageSound | null {
+  const opened = openHtmlSounds(movie);
+  if (!opened) return null;
+  const { engine } = deps;
+  let filled = false;
+  void fillHtmlSounds(movie, opened, deps.decodeMp3).then(() => (filled = true));
+
+  let head: SoundHead = { sounding: SILENT, next: 0 };
+  /** A lista que o motor já recebeu. */
+  let applied: Sounding = SILENT;
+  let gestured = false;
+  /** Instante do contexto − instante de performance.now, em s; null = a saída ainda não abriu (os cues estão no relógio de performance.now). */
+  let offset: number | null = null;
+  let since = 0;
+  let origin = 0;
+  let warmSince: number | null = null;
+  const readings: number[] = [];
+  /** As passagens de Button feitas depois do gesto e antes de a saída abrir: tocam do começo quando ela abre. */
+  const waiting: { readonly track: SoundTrack; readonly passage: ButtonPassage; readonly screen?: number }[] = [];
+  const slides = !!movie.sound?.screens;
+  /** Numa apresentação: o que começa daqui em diante (relógio de performance.now, s) toca inteiro mesmo com a saída abrindo depois. */
+  let fresh = Infinity;
+  /** A troca de parada que a agenda já viu, e as chegadas (`at` em s de performance.now; `from` no contexto, null = antes de a saída abrir). */
+  let seen: number | null = null;
+  const visits: { stop: number; at: number; from: number | null }[] = [];
+  let resync = false;
+  let lastNow = 0;
+  /** Só com clipes: o relógio da última volta e o ponteiro que a agenda já viu. */
+  let lastClock: PageClock | null = null;
+  let held: HeldButton = { over: null, down: null };
+  const { clips } = opened;
+
+  /** Com clipes a agenda anda as linhas do tempo deles; o Button muda também sem o ponteiro andar (um tween). */
+  const advanceClips = (clock: PageClock, now: number, state: PlayerState, passages: typeof waiting): void => {
+    const shift = offset ?? 0;
+    const at = now / 1000 + shift;
+    const switched = slides && state.show!.since !== seen;
+    const changed = switched || passages.length > 0 || state.over !== held.over || state.down !== held.down;
+    held = { over: state.over, down: state.down };
+    // A saída só é perguntada quando há algo a refazer.
+    const from = changed && offset !== null ? engine.start() : at;
+    if (switched) {
+      seen = state.show!.since;
+      visits.push({ stop: state.show!.stop, at: clock.at / 1000 + (seen - clock.tick) / opened.movie.fps, from: offset === null ? null : from });
+    }
+    head = advanceClipSounds(clips!, head, { tick: clock.tick, frame: clock.frame, at: clock.at / 1000 + shift }, at, at + SOUND_HEAD_SECONDS, { held, from, passages, ...(slides ? { state } : {}) });
+  };
+
+  const apply = (): void => {
+    if (offset === null || head.sounding === applied) return;
+    applied = head.sounding;
+    engine.apply('stage', applied.cues);
+  };
+
+  const read = (now: number): number | null => {
+    const stamp = engine.stamp();
+    if (!stamp || !(stamp.contextTime > 0)) return null;
+    warmSince ??= now;
+    readings.push(stamp.contextTime - stamp.performanceTime / 1000);
+    if (readings.length > READINGS) readings.shift();
+    if (readings.length < READINGS || now - warmSince < WARM_MS) return null;
+    return [...readings].sort((a, b) => a - b)[READINGS >> 1]!;
+  };
+
+  const open = (difference: number, clock: PageClock): void => {
+    offset = difference;
+    since = engine.start();
+    origin = clock.at / 1000 + difference - clock.tick / opened.movie.fps;
+    // Com clipes as passagens que esperavam entram na volta em curso.
+    if (clips) head = joinClipHead(head, difference, since, fresh);
+    else {
+      let sounding = joinSounding(head.sounding, difference, since);
+      for (const w of waiting.splice(0)) sounding = passageSounds(sounding, w.track, w.passage, since);
+      head = { sounding, next: head.next };
+    }
+  };
+
+  const gesture = (): void => {
+    // Sem saída de áudio a página segue muda, sem erro.
+    if (!engine.tap()) return;
+    engine.start();
+    if (!gestured && slides) fresh = movie.sound!.auto ? -Infinity : lastNow / 1000;
+    gestured = true;
+  };
+  // Só o Test Movie: a saída abre sem esperar um gesto.
+  if (movie.sound!.auto) gesture();
+
+  return {
+    follow(clock, now, state) {
+      lastNow = now;
+      lastClock = clock;
+      if (resync) {
+        resync = false;
+        head = clips ? seatClipHead(clips, head, state) : { sounding: head.sounding, next: clock.tick + 1 };
+        held = { over: state.over, down: state.down };
+      }
+      if (gestured) {
+        const difference = read(now);
+        if (difference !== null && filled) {
+          if (offset === null) open(difference, clock);
+          else if (Math.abs(difference - offset) > DRIFT_SECONDS) offset = difference;
+        }
+      }
+      if (clips) advanceClips(clock, now, state, offset === null ? [] : waiting.splice(0));
+      else {
+        const shift = offset ?? 0;
+        const at = now / 1000 + shift;
+        head = advanceSounds(opened.movie, head, { tick: clock.tick, frame: clock.frame, at: clock.at / 1000 + shift }, at, at + SOUND_HEAD_SECONDS);
+      }
+      apply();
+    },
+    pointer(before, after) {
+      if (!gestured) return;
+      const same = (a: string | null, b: string | null): boolean => a === b;
+      const passages: typeof waiting = [];
+      for (const { target, passage } of buttonPassages<string>({ over: before.over, held: before.down }, { over: after.over, held: after.down }, same)) {
+        const track = opened.buttons.get(buttonSymbolOf(target));
+        if (!track) continue;
+        if (offset === null) waiting.push({ track, passage, ...screenOf(target) });
+        else passages.push({ track, passage, ...screenOf(target) });
+      }
+      // Parada (ou antes da primeira volta) não há linha do tempo a refazer: a passagem só toca.
+      if (clips && lastClock && !resync) advanceClips(lastClock, lastNow, after, passages);
+      else for (const p of passages) head = { ...head, sounding: passageSounds(head.sounding, p.track, p.passage, engine.start()) };
+      apply();
+    },
+    gesture,
+    halt() {
+      head = { ...head, sounding: haltPlaybackSounds(head.sounding, offset === null ? lastNow / 1000 : engine.now()) };
+      resync = true;
+      apply();
+    },
+    state() {
+      if (offset === null) return { on: false };
+      if (!slides) return { on: true, origin, since };
+      const at = offset;
+      return { on: true, origin, since, visits: visits.map((v) => ({ stop: v.stop, at: v.at + at, from: Math.max(v.at + at, v.from ?? since) })) };
+    },
+  };
+}

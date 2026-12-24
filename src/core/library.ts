@@ -4,7 +4,7 @@
 
 import { MISSING_BITMAP_FILL_COLOR } from './bitmapFill';
 import type { Doc, FrameElement, Keyframe, LibraryFolder, MediaItem, SymbolItem, SymbolType, Timeline } from './document';
-import { bitmapFillIds, hatchFillIds, type Fill, type Shape } from './shape';
+import { bitmapFillIds, hatchFillIds, withStrokePaint, type Fill, type Shape, type Stroke } from './shape';
 import { fontSymbolRef, isFontSymbolRef, rewriteFontSymbolRuns } from './text/fontSymbol';
 import { compareLibraryNames, libraryCountText, libraryOf, resolveInstances, SYMBOL_KIND_LABELS, symbolKindOf, withSymbolKind, type SymbolKind } from './symbol';
 import { mapScreenTimelines, screenTimelines } from './screenTree';
@@ -355,13 +355,21 @@ function placeSymbol(item: SymbolItem, name: string, target: string | undefined)
 /** O item que o preenchimento cita (o bitmap ou o símbolo da hachura); undefined num sólido ou num gradiente. */
 const citedItem = (f: Fill | null): string | undefined => (f?.bitmap ? f.bitmap.mediaId : f?.hatch && 'symbolId' in f.hatch.source ? f.hatch.source.symbolId : undefined);
 
-/** A forma com os preenchimentos de bitmap e de hachura dos itens de `gone` trocados por sólido vermelho (um Fill novo por Fill de origem); a mesma forma se nenhum usa. */
+/** A forma com os preenchimentos de bitmap e de hachura (e os traços de bitmap) dos itens de `gone` trocados por sólido vermelho (um Fill novo por Fill de origem); a mesma forma se nenhum usa. */
 function solidifyShape(shape: Shape, gone: ReadonlySet<string>): Shape {
   const goneFill = (f: Fill | null): boolean => {
     const id = citedItem(f);
     return id !== undefined && gone.has(id);
   };
-  if (!shape.edges.some((e) => goneFill(e.left) || goneFill(e.right))) return shape;
+  const goneStroke = (s: Stroke | null): boolean => !!s?.bitmap && gone.has(s.bitmap.mediaId);
+  if (!shape.edges.some((e) => goneFill(e.left) || goneFill(e.right) || goneStroke(e.stroke))) return shape;
+  const strokes = new Map<Stroke, Stroke>();
+  const redStroke = (s: Stroke | null): Stroke | null => {
+    if (!s || !goneStroke(s)) return s;
+    let n = strokes.get(s);
+    if (!n) strokes.set(s, (n = withStrokePaint(s, { color: MISSING_BITMAP_FILL_COLOR })));
+    return n;
+  };
   const fills = new Map<Fill, Fill>();
   const red = (f: Fill | null): Fill | null => {
     if (!f || !goneFill(f)) return f;
@@ -369,7 +377,7 @@ function solidifyShape(shape: Shape, gone: ReadonlySet<string>): Shape {
     if (!n) fills.set(f, (n = { color: MISSING_BITMAP_FILL_COLOR }));
     return n;
   };
-  return { edges: shape.edges.map((e) => (goneFill(e.left) || goneFill(e.right) ? { ...e, left: red(e.left), right: red(e.right) } : e)) };
+  return { edges: shape.edges.map((e) => (goneFill(e.left) || goneFill(e.right) || goneStroke(e.stroke) ? { ...e, left: red(e.left), right: red(e.right), stroke: redStroke(e.stroke) } : e)) };
 }
 
 /**
@@ -382,7 +390,7 @@ export function solidifyMissingFills(doc: Doc, gone: ReadonlySet<string>): Doc {
   const mapList = (list: readonly FrameElement[]): readonly FrameElement[] => {
     let changed = false;
     const out = list.map((e): FrameElement => {
-      if (e.instance || e.bitmap) return e;
+      if (e.instance || e.bitmap || e.video) return e;
       const shape = solidifyShape(e.shape, gone);
       const children = mapList(e.elements);
       if (shape === e.shape && children === e.elements) return e;
@@ -491,6 +499,7 @@ export function libraryUseCounts(doc: Doc): ReadonlyMap<string, number> {
           if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1);
         }
       } else if (e.bitmap) counts.set(e.bitmap.mediaId, (counts.get(e.bitmap.mediaId) ?? 0) + 1);
+      else if (e.video) counts.set(e.video.mediaId, (counts.get(e.video.mediaId) ?? 0) + 1);
       else if (e.instance) counts.set(e.instance.symbolId, (counts.get(e.instance.symbolId) ?? 0) + 1);
       else {
         fills(e.shape);
@@ -518,7 +527,7 @@ export function libraryUseCounts(doc: Doc): ReadonlyMap<string, number> {
 
 export interface LibraryRow {
   readonly id: string;
-  readonly kind: 'symbol' | 'folder' | 'bitmap' | 'sound' | 'font';
+  readonly kind: 'symbol' | 'folder' | 'bitmap' | 'sound' | 'font' | 'video';
   readonly name: string;
   /** Recuo: 0 na raiz; sempre 0 na busca. */
   readonly depth: number;
@@ -533,7 +542,7 @@ export interface LibraryRow {
   readonly useCount?: number;
   /** Símbolo com data: segundos (pasta e símbolo sem data: ausente, em branco). */
   readonly modified?: number;
-  /** 'Graphic' | 'Movie Clip' | 'Button' | 'Hatch' | 'Folder' | 'Bitmap' | 'Sound'. */
+  /** 'Graphic' | 'Movie Clip' | 'Button' | 'Hatch' | 'Folder' | 'Bitmap' | 'Sound' | 'Font' | 'Embedded Video'. */
   readonly typeLabel: string;
 }
 
@@ -548,7 +557,7 @@ const cmpNum = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
  */
 export function libraryRows(doc: Doc, sort: LibrarySort, search: string): LibraryRow[] {
   const uses = libraryUseCounts(doc);
-  const label = (e: LibraryEntry): string => (e.kind === 'folder' ? 'Folder' : e.kind === 'media' ? (e.item.kind === 'bitmap' ? 'Bitmap' : e.item.kind === 'font' ? 'Font' : 'Sound') : SYMBOL_KIND_LABELS[symbolKindOf(e.item)]);
+  const label = (e: LibraryEntry): string => (e.kind === 'folder' ? 'Folder' : e.kind === 'media' ? (e.item.kind === 'bitmap' ? 'Bitmap' : e.item.kind === 'font' ? 'Font' : e.item.kind === 'video' ? 'Embedded Video' : 'Sound') : SYMBOL_KIND_LABELS[symbolKindOf(e.item)]);
   const useOf = (e: LibraryEntry): number => (e.kind === 'folder' || (e.kind === 'media' && e.item.kind === 'sound') ? 0 : (uses.get(e.item.id) ?? 0));
   const compare = (a: LibraryEntry, b: LibraryEntry): number => {
     let primary = 0;
@@ -673,12 +682,14 @@ export type LibraryCommand =
   | 'newFolder' | 'rename' | 'delete' | 'duplicate' | 'moveTo' | 'edit' | 'properties'
   | 'expandFolder' | 'collapseFolder' | 'expandAll' | 'collapseAll'
   /** Cut, Copy, Paste (menu do botão direito e atalhos) e Select Unused Items. */
-  | 'cut' | 'copy' | 'paste' | 'selectUnused';
+  | 'cut' | 'copy' | 'paste' | 'selectUnused'
+  /** Play e Stop do preview de um som. */
+  | 'play';
 
 /**
- * Os comandos habilitados com `selected` (menus do painel e do botão direito): rename sem 2+; duplicate só sem pasta e sem 2+; edit e properties sem pasta;
+ * Os comandos habilitados com `selected` (menus do painel e do botão direito): rename sem 2+; duplicate só sem pasta e sem 2+; edit sem pasta nem mídia; properties sem pasta;
  * expandFolder/collapseFolder se alguma pasta selecionada com filhos muda; expandAll/collapseAll se alguma pasta com filhos muda;
- * newFolder, delete e moveTo sempre (sem seleção não fazem nada).
+ * play com um só item selecionado, um som; newFolder, delete e moveTo sempre (sem seleção não fazem nada).
  */
 export function libraryCommands(doc: Doc, selected: readonly string[], opts?: { readOnly?: boolean }): ReadonlySet<LibraryCommand> {
   if (opts?.readOnly) {
@@ -693,11 +704,12 @@ export function libraryCommands(doc: Doc, selected: readonly string[], opts?: { 
   if (selected.some((id) => findLibraryEntry(doc, id))) out.add('cut').add('copy');
   const hasFolder = selected.some((id) => findLibraryEntry(doc, id)?.kind === 'folder');
   if (selected.length < 2) out.add('rename');
-  // Mídia (bitmap, som) não duplica nem abre a edição; o Properties abre a janela dela (só com uma).
+  // Mídia (bitmap, som) não duplica nem abre a edição; o Properties abre a janela dela, ou a de vários itens.
   const hasMedia = selected.some((id) => findLibraryEntry(doc, id)?.kind === 'media');
   if (!hasFolder && !hasMedia && selected.length < 2) out.add('duplicate');
   if (!hasFolder && !hasMedia) out.add('edit');
-  if (!hasFolder && (!hasMedia || selected.length === 1)) out.add('properties');
+  if (!hasFolder) out.add('properties');
+  if (selected.length === 1 && doc.media?.some((m) => m.id === selected[0] && m.kind === 'sound')) out.add('play');
   const canToggle = (ids: readonly string[], open: boolean): boolean => ids.some((id) => canToggleFolder(doc, id, open));
   const all = libraryFoldersOf(doc).map((f) => f.id);
   if (canToggle(selected, true)) out.add('expandFolder');
@@ -715,7 +727,7 @@ function canToggleFolder(doc: Doc, id: string, open: boolean): boolean {
 
 // ---- dependências, itens sem uso ----
 
-/** Os símbolos, bitmaps e sons que a timeline `t` usa diretamente (instâncias, elementos de bitmap, preenchimentos de bitmap e de hachura, em qualquer grupo, e o som de cada keyframe). */
+/** Os símbolos, bitmaps, vídeos e sons que a timeline `t` usa diretamente (instâncias, elementos de bitmap, preenchimentos de bitmap e de hachura, em qualquer grupo, e o som de cada keyframe). */
 function directUses(t: Timeline): { symbols: Set<string>; media: Set<string>; fonts: Set<string> } {
   const symbols = new Set<string>();
   const media = new Set<string>();
@@ -725,6 +737,7 @@ function directUses(t: Timeline): { symbols: Set<string>; media: Set<string>; fo
     for (const e of list) {
       if (e.text) e.text.runs.forEach((r) => isFontSymbolRef(r.postScript) && fonts.add(r.postScript));
       else if (e.bitmap) media.add(e.bitmap.mediaId);
+      else if (e.video) media.add(e.video.mediaId);
       else if (e.instance) symbols.add(e.instance.symbolId);
       else {
         bitmapFillIds(e.shape).forEach((id) => media.add(id));

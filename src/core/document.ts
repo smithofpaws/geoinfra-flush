@@ -126,7 +126,28 @@ export interface FontItem {
   /** pt, como o Size do Properties. */
   readonly size: number;
 }
-export type MediaItem = BitmapItem | SoundItem | FontItem;
+
+/** Vídeo embutido da Library: a stream como o arquivo a guarda (cabeçalho, índice, quadros e som). Nada derivado é guardado. */
+export interface VideoItem {
+  readonly kind: 'video';
+  readonly id: string;
+  readonly name: string;
+  readonly folder?: string;
+  readonly modified?: number;
+  readonly sourcePath?: string;
+  /** Os bytes da stream. Vazio quando o arquivo citava a mídia e a stream faltava ou não se lia. */
+  readonly stream: Uint8Array;
+}
+export type MediaItem = BitmapItem | SoundItem | FontItem | VideoItem;
+
+/** A instância de vídeo: a caixa (0, 0)–(width, height) em px antes da matriz do elemento, o tamanho que o registro da instância guarda. */
+export interface VideoRef {
+  readonly mediaId: string;
+  readonly width: number;
+  readonly height: number;
+  /** Nome da instância. Ausente = vazio (nunca ''). */
+  readonly name?: string;
+}
 
 /** Só para desenhar (applyColorEffects, fadeContent): nunca no documento, no Desfazer nem no .nfl (como InstanceRef.post). */
 export interface BitmapRecolor {
@@ -274,6 +295,8 @@ export interface GroupElement {
   readonly bitmap?: BitmapRef;
   /** Campo de texto. Ausente = não é texto; nunca undefined explícito. Exclusivo com instance, bitmap e drawingObject. */
   readonly text?: TextField;
+  /** Instância de vídeo embutido: exclusivo com instance, bitmap, text e drawingObject. shape vazia, elements []. */
+  readonly video?: VideoRef;
   /**
    * Só no conteúdo de instância que instanceContentOf monta: o último de `elements` é a camada Mask (não é desenhado; a silhueta dele corta) e os de antes são as mascaradas, de baixo
    * para cima. Nunca num keyframe, no .nfl nem no Desfazer (o Break Apart o desfaz). Ausente = grupo comum; nunca `false` nem `undefined` explícito.
@@ -602,6 +625,11 @@ export interface Doc {
    * Não é passo de Desfazer (keepSimpleButtons). Ausente = desligado; nunca `false` nem `undefined` explícitos.
    */
   simpleButtons?: true;
+  /**
+   * Control > Mute Sounds. Do documento e no arquivo (novo desligado), fora do Desfazer (keepSoundsMuted) e sem "*".
+   * Ausente = desligado; nunca `false` nem `undefined` explícitos.
+   */
+  readonly soundsMuted?: true;
   /**
    * View > Preview Mode. Do documento e no arquivo, fora do Desfazer e sem "*" (keepDocumentView). Ausente = 'antiAliasText' (o modo de
    * fábrica, o dos arquivos de antes e dos .fla abertos); nunca o padrão explícito nem `undefined`.

@@ -230,14 +230,23 @@ describe('Export HTML Canvas', () => {
     // A janela de arquivo lista só HTML.
     expect(HTML_EXPORT_FILTERS).toEqual([{ name: 'HTML (*.html, *.htm)', extensions: ['html', 'htm'] }]);
     // Fit to window: de fábrica ligado, lembrado no OK, e arquivo de antes (sem a chave) ou inválido volta à fábrica.
-    expect(FACTORY_HTML_OPTIONS).toEqual({ fitToWindow: true });
-    expect(FACTORY_EXPORT_PREFS.html).toEqual({ fitToWindow: true });
-    const off = rememberHtml(FACTORY_EXPORT_PREFS, { fitToWindow: false });
-    expect(off.html).toEqual({ fitToWindow: false });
+    expect(FACTORY_HTML_OPTIONS).toEqual({ fitToWindow: true, includeSound: true });
+    expect(FACTORY_EXPORT_PREFS.html).toEqual({ fitToWindow: true, includeSound: true });
+    const off = rememberHtml(FACTORY_EXPORT_PREFS, { fitToWindow: false, includeSound: true });
+    expect(off.html).toEqual({ fitToWindow: false, includeSound: true });
     expect(off.png).toBe(FACTORY_EXPORT_PREFS.png);
     expect(parseExportPrefs(serializeExportPrefs(off))).toEqual(off);
-    expect(parseExportPrefs(JSON.stringify({ png: { resolution: 100 } })).html).toEqual({ fitToWindow: true });
-    expect(parseExportPrefs(JSON.stringify({ html: { fitToWindow: 'não' } })).html).toEqual({ fitToWindow: true });
-    expect(parseExportPrefs(JSON.stringify({ html: 3 })).html).toEqual({ fitToWindow: true });
+    expect(parseExportPrefs(JSON.stringify({ png: { resolution: 100 } })).html).toEqual({ fitToWindow: true, includeSound: true });
+    expect(parseExportPrefs(JSON.stringify({ html: { fitToWindow: 'não' } })).html).toEqual({ fitToWindow: true, includeSound: true });
+    expect(parseExportPrefs(JSON.stringify({ html: 3 })).html).toEqual({ fitToWindow: true, includeSound: true });
   });
 });
+
+it('a Include sound é lembrada e nasce ligada', () => {
+  expect(parseExportPrefs(null).html.includeSound).toBe(true);
+  expect(parseExportPrefs(JSON.stringify({ html: { fitToWindow: false } })).html).toEqual({ fitToWindow: false, includeSound: true });
+  expect(parseExportPrefs(JSON.stringify({ html: { includeSound: 'x' } })).html.includeSound).toBe(true);
+  const off = rememberHtml(FACTORY_EXPORT_PREFS, { fitToWindow: true, includeSound: false });
+  expect(parseExportPrefs(serializeExportPrefs(off)).html.includeSound).toBe(false);
+});
+

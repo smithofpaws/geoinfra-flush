@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { IDENTITY } from './affine';
+import { translation } from './affine';
+import { videoAt, videoDoc, videoItem } from './embeddedVideoScenario';
+import { resolveInstances } from './symbol';
+import { lift, noParts } from './selection';
+import { emptyShape } from './shape';
+import { createDocument, type VideoItem } from './document';
 import { frameContentAt, setFrameContent, type Doc, type GroupElement, type MediaItem, type SymbolItem } from './document';
 import { groupBounds, groupsOnly, placeFrameSelection } from './group';
 import { commitStageSelection } from './multiLayer';
-import { stageParts, type PlacedSelection } from './selection';
+import { stageParts, selectAll, type PlacedSelection } from './selection';
 import { hatchFill, rectangleShape, shapeBounds, summarizeShape } from './shape';
 import {
   clipboardBox,
@@ -589,5 +595,53 @@ describe('hachura de símbolo no Copy e no Paste', () => {
     const ids = newUser.timeline.layers[0]!.keyframes[0]!.shape.edges.flatMap((e) => [e.left, e.right]).flatMap((f) => (f?.hatch && 'symbolId' in f.hatch.source ? [f.hatch.source.symbolId] : []));
     expect(ids.length).toBeGreaterThan(0);
     expect(ids.every((id) => id === newTile.id)).toBe(true);
+  });
+});
+
+describe('vídeo embutido no Copy e no Paste', () => {
+  const item = videoItem('media-1', 'spark.flv');
+  const sel = { frame: 0, layer: 0, lifted: lift(emptyShape(), noParts()), groups: [0] } as unknown as PlacedSelection;
+  const source = resolveInstances(videoDoc([item], [videoAt(item, translation(10, 10), 'vid')]));
+
+  it('colar vídeo no mesmo documento cita o mesmo item', () => {
+    const clip = copyStage(source, sel, 1);
+    expect(clip.media.map((m) => m.id)).toEqual(['media-1']);
+    const out = pasteStage(source, null, clip, { layer: 0, frame: 0 }, { kind: 'place' }, KEEP);
+    expect(out?.kind).toBe('pasted');
+    if (out?.kind !== 'pasted') return;
+    expect(out.doc.media).toHaveLength(1);
+    const els = content(out.doc).elements;
+    expect(els).toHaveLength(2);
+    expect(els[1]!.video?.mediaId).toBe('media-1');
+    expect(els[1]!.video?.name).toBe('vid');
+  });
+
+  it('colar vídeo em outro documento leva o item com os bytes', () => {
+    const clip = copyStage(source, sel, 1);
+    const target = createDocument('outro.nfl');
+    const out = pasteStage(target, null, clip, { layer: 0, frame: 0 }, { kind: 'place' }, { sameDocument: false, choice: 'keep', host: null });
+    expect(out?.kind).toBe('pasted');
+    if (out?.kind !== 'pasted') return;
+    const media = out.doc.media!;
+    expect(media).toHaveLength(1);
+    expect(media[0]!.kind).toBe('video');
+    expect((media[0] as VideoItem).stream).toBe(item.stream);
+    expect(content(out.doc).elements[0]!.video?.mediaId).toBe(media[0]!.id);
+  });
+});
+
+describe('traço com bitmap', () => {
+  it('colar em outro documento traz o bitmap do traço para a Library', () => {
+    const item: MediaItem = { kind: 'bitmap', id: 'media-7', name: 'a.png', width: 4, height: 3, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) } };
+    const stroke = { color: '#00000000', thickness: 8, bitmap: { mediaId: 'media-7', matrix: IDENTITY } };
+    const shape = rectangleShape({ left: 10, top: 10, right: 60, bottom: 60 }, null, stroke);
+    const src: Doc = { ...setFrameContent(createDocument('a'), 0, 0, { shape, elements: [] }), media: [item] };
+    const clip = copyStage(src, { layer: 0, frame: 0, lifted: selectAll(shape), groups: [] } as PlacedSelection, 1);
+    const out = pasteStage(createDocument('b'), null, clip, { layer: 0, frame: 0 }, { kind: 'inPlace' } as never, { sameDocument: false, choice: 'keep', host: null })!;
+    if (out.kind !== 'pasted') throw new Error('não colou');
+    const media = out.doc.media!;
+    expect(media.map((m) => m.name)).toEqual(['a.png']);
+    const pasted = commitStageSelection(out.doc, out.selection).timelines[0]!.layers[0]!.keyframes[0]!.shape;
+    expect(pasted.edges.every((e) => e.stroke!.bitmap!.mediaId === media[0]!.id)).toBe(true);
   });
 });

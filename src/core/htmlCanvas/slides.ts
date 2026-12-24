@@ -47,11 +47,15 @@ export function slideGo(stop: number, count: number, command: SlideCommand): num
   }
 }
 
-/** O quadro (a partir de 0) de uma timeline de `length` quadros no tique `tick`: todas tocam em loop desde o tique 0, também as que não estão na tela. */
-export function slideScreenFrame(length: number, tick: number): number {
+/**
+ * O quadro (a partir de 0) de uma timeline de `length` quadros no tique `tick`. `first` = o tique em que a tela apareceu pela primeira vez (-1 = ainda não): como o original, até aparecer ela
+ * espera no segundo quadro, e dele anda em loop, à vista ou não. Com 0 (a tela à vista desde o começo do filme) é o tique mod os quadros.
+ */
+export function slideScreenFrame(length: number, tick: number, first = 0): number {
   const n = Math.max(1, Math.trunc(length));
   const t = Math.max(0, Math.trunc(tick));
-  return t % n;
+  if (first < 0 || t <= first) return Math.min(t, 1) % n;
+  return (1 + t - Math.max(first, 1)) % n;
 }
 
 /** "3 / 12" (a parada a partir de 0). */

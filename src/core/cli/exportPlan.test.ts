@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blankKeyframe, createDocument, drawOnLayer, type Doc } from '../document';
+import { blankKeyframe, createDocument, drawOnLayer, FACTORY_FRAME_SOUND, type Doc } from '../document';
 import { EXPORT_ALERTS, FACTORY_EXPORT_PREFS, type ExportPrefs } from '../exportDialog';
 import { runFileTool, videoUnavailableText, type McpFileEnv, type McpFilePlan } from '../mcp/files';
 import { openDoc, worldOf } from '../mcp/mcpFixtures';
@@ -42,7 +42,7 @@ const REMEMBERED: ExportPrefs = {
   jpeg: { resolution: 96, include: 'full', quality: 80, progressive: true },
   gif: { resolution: 36, colors: 64, interlace: true, transparent: false, smooth: true, dither: false, animation: 5 },
   video: { width: 200, quality: 70 },
-  html: { fitToWindow: false },
+  html: { fitToWindow: false, includeSound: false },
 };
 
 describe('planCliExport', () => {
@@ -73,8 +73,8 @@ describe('planCliExport', () => {
       expect(plan(doc, 'gif', e).job).toEqual({ kind: 'gif', doc, options: (gif.request as { options: unknown }).options });
       for (const format of ['mp4', 'webm'] as const) {
         const m = mcp(doc, e, 'export_movie', { path: `/out/a.${format}` }, 'movie');
-        const request = m.request as { format: string; size: { width: number; height: number }; quality: number };
-        expect(plan(doc, format, e).job, format).toEqual({ kind: 'video', doc, format, size: request.size, quality: request.quality });
+        const request = m.request as { format: string; size: { width: number; height: number }; quality: number; sound: 'disable' | 'mono' | 'stereo' };
+        expect(plan(doc, format, e).job, format).toEqual({ kind: 'video', doc, format, size: request.size, quality: request.quality, sound: request.sound });
       }
       expect(mcp(doc, e, 'export_movie', { path: '/out/a.swf' }, 'movie').request).toEqual({ format: 'swf' });
       expect(plan(doc, 'swf', e).job).toEqual({ kind: 'swf', doc, settings: publishSettingsOf(doc), deviceFaces: false });
@@ -185,5 +185,17 @@ describe('cliFileWarnings', () => {
 
   it('cliWarningLines põe o prefixo em cada linha do Output e não repete o de quem já o tem', () => {
     expect(cliWarningLines(['uma', 'Warning: duas'])).toEqual(['Warning: uma', 'Warning: duas']);
+  });
+});
+
+describe('o som do vídeo', () => {
+  it('o vídeo leva o som proposto', () => {
+    const base = createDocument('a');
+    const item = { kind: 'sound', id: 's', name: 's', rate: 1, bits: 8, stereo: false, sampleCount: 10, samples: new Uint8Array(10) } as const;
+    const [layer] = base.timelines[0]!.layers;
+    const keyframes = layer!.keyframes.map((k) => ({ ...k, sound: { ...FACTORY_FRAME_SOUND, mediaId: 's' } }));
+    const doc: Doc = { ...base, media: [item], timelines: [{ ...base.timelines[0]!, layers: [{ ...layer!, keyframes }] }] };
+    expect(plan(doc, 'mp4').job).toMatchObject({ kind: 'video', sound: 'mono' });
+    expect(plan(base, 'webm').job).toMatchObject({ sound: 'disable' });
   });
 });

@@ -28,6 +28,8 @@ export interface HistoryStep<T> {
    * não medido (o último passo feito, o que pode crescer).
    */
   bytes?: number;
+  /** O Refazer deste passo devolve o estado de depois com estes campos trocados (o Ctrl+Y do Break Apart de várias camadas). Segue o passo no undo, no redo e no travel. */
+  redoWith?: Partial<T>;
 }
 
 export interface History<T> {
@@ -79,7 +81,7 @@ export function setUndoLevels<T>(h: History<T>, levels: number): History<T> {
  * passo: devolve `h` sem mudança (o estado de antes continua o do primeiro toque, e um Ctrl+Z desfaz todos). Senão empilha o passo
  * com o nome, descarta o que tinha sido desfeito e corta o mais antigo além do limite. `step` ausente = `{ name: '' }`.
  */
-export function record<T>(h: History<T>, before: T, step: StepRecord = { name: '' }): History<T> {
+export function record<T>(h: History<T>, before: T, step: StepRecord & { readonly redoWith?: Partial<T> } = { name: '' }): History<T> {
   if (step.merge !== undefined && step.merge === h.merge && h.past.length > 0 && h.future.length === 0) {
     // A soma das setas soma também o deslocamento que o Replay repete; sem `replay` na soma, nada muda.
     if (!step.replay) return h;
@@ -98,7 +100,7 @@ export function record<T>(h: History<T>, before: T, step: StepRecord = { name: '
 }
 
 /** O passo de pilha de um StepRecord: só leva os campos que o record tem. */
-const newStep = <T>(id: number, state: T, step: StepRecord): HistoryStep<T> => ({
+const newStep = <T>(id: number, state: T, step: StepRecord & { readonly redoWith?: Partial<T> }): HistoryStep<T> => ({
   id,
   state,
   name: step.name,
@@ -106,6 +108,7 @@ const newStep = <T>(id: number, state: T, step: StepRecord): HistoryStep<T> => (
   ...(step.keepsLibrary ? { keepsLibrary: true as const } : {}),
   ...(step.scene ? { scene: step.scene } : {}),
   ...(step.replay ? { replay: step.replay } : {}),
+  ...(step.redoWith ? { redoWith: step.redoWith } : {}),
 });
 
 /**
@@ -144,7 +147,7 @@ export function redo<T>(h: History<T>, present: T): { history: History<T>; prese
   const next = h.future[0];
   if (next === undefined) return null;
   const done: HistoryStep<T> = { ...next, state: present };
-  return { history: { ...h, past: [...h.past, done], future: h.future.slice(1), merge: null, swallowUndo: false }, present: next.state };
+  return { history: { ...h, past: [...h.past, done], future: h.future.slice(1), merge: null, swallowUndo: false }, present: next.redoWith ? { ...next.state, ...next.redoWith } : next.state };
 }
 
 /** O passo que o último undo (o primeiro do future) ou redo (o último do past) aplicado em `h` atravessou. */
@@ -172,6 +175,23 @@ export function setLastReplay<T>(h: History<T>, replay: readonly ReplayOp[]): Hi
   const last = h.past.at(-1);
   if (last === undefined) return h;
   return { ...h, past: [...h.past.slice(0, -1), { ...last, replay }] };
+}
+
+/**
+ * Troca o estado de todos os passos, feitos e desfeitos, por `f(estado)`: o que muda fora do Desfazer (os bitmaps da janela de vários
+ * itens). Nome, id, soma, engolir e o resto de cada passo ficam. Nenhum estado mudou: o próprio `h`.
+ */
+export function mapStates<T>(h: History<T>, f: (state: T) => T): History<T> {
+  let changed = false;
+  const map = (step: HistoryStep<T>): HistoryStep<T> => {
+    const state = f(step.state);
+    if (state === step.state) return step;
+    changed = true;
+    return { ...step, state };
+  };
+  const past = h.past.map(map);
+  const future = h.future.map(map);
+  return changed ? { ...h, past, future } : h;
 }
 
 /**

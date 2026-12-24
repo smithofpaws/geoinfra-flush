@@ -6,7 +6,7 @@ import { frameSelectionOf, hasShapeParts, placeFrameSelection, type FrameEdit, t
 import { transformCommandOnFrame } from './groupTransform';
 import type { HistoryRow } from './history';
 import { stepLook, transformCommandStepAction, type StepAction } from './historyPanel';
-import { moveStageSelection, repaintStageSelection } from './multiLayer';
+import { moveStageSelection, repaintStageSelection, transformStageCommand } from './multiLayer';
 import type { ReplayOp } from './replayOp';
 import { toggleSelectedParts } from './repaint';
 import { commitSelection, isMultiLayer, mainKeyFrame, placeStageSelection, stagePartFrame, stageParts, type PlacedSelection, type StagePart } from './selection';
@@ -173,7 +173,15 @@ export function runReplay(view: Doc, selection: PlacedSelection | null, ops: rea
         missingSelection = true;
         continue;
       }
-      if (isMultiLayer(sel)) continue;
+      // Várias camadas: a mesma transformação do palco, com a camada atual que ela escolhe.
+      if (isMultiLayer(sel)) {
+        const staged = transformStageCommand(doc, sel, op.command);
+        if (!staged) continue;
+        doc = staged.doc;
+        sel = staged.selection;
+        if (staged.current !== null) current = staged.current;
+        continue;
+      }
       const content = frameContentAt(doc, sel.layer, sel.frame);
       const edit = content && transformCommandOnFrame(content, frameSelectionOf(sel), op.command);
       if (!edit) continue;

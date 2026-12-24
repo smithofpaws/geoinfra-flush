@@ -3,15 +3,15 @@
 // Puro e imutável; nada daqui entra no documento nem no Desfazer. As chaves curtas (c, m, o, x, z...) são do arquivo, não da interface.
 
 import type { Matrix } from '../affine';
-import type { InstanceRef } from '../document';
+import type { InstanceRef, SoundEnvelopePoint, SoundSync } from '../document';
 import type { Fill, Stroke } from '../shape';
 import type { Gradient } from '../gradient';
 import type { TextField } from '../text/field';
 import type { FontMappingPrefs, FontStyleName } from '../text/fonts';
 import type { FontFaceInfo } from '../text/sfnt';
 
-/** A versão do formato dos dados: a página sempre leva o player do mesmo build (readHtmlMovie recusa outra). Mudou a forma dos dados → sobe (2: a apresentação, `slides`; 3: `slides.start`). */
-export const HTML_MOVIE_VERSION = 3;
+/** A versão do formato dos dados: a página sempre leva o player do mesmo build (readHtmlMovie recusa outra). Mudou a forma dos dados → sobe (2: a apresentação, `slides`; 3: `slides.start`; 4: `sound`). */
+export const HTML_MOVIE_VERSION = 4;
 /** Coordenadas (pontos, controles, tx e ty) em inteiros de 1/1000 px: a grade de twips (1/20 px = 50) volta exata. */
 export const HTML_COORD_UNIT = 1000;
 /**
@@ -29,10 +29,17 @@ export type HtmlMatrix = readonly [number, number, number, number, number, numbe
 
 /** O gradiente do modelo com a matriz em HtmlMatrix. */
 export type HtmlGradient = Omit<Gradient, 'matrix'> & { readonly matrix: HtmlMatrix };
-/** O Fill do modelo (sem `solid`: só o Info o usa), com o gradiente em HtmlGradient. */
-export type HtmlFillRecord = Omit<Fill, 'gradient' | 'solid'> & { readonly gradient?: HtmlGradient };
-/** O Stroke do modelo, com o gradiente em HtmlGradient. */
-export type HtmlStrokeRecord = Omit<Stroke, 'gradient'> & { readonly gradient?: HtmlGradient };
+/** Pintura de bitmap: `b` = índice em bitmaps; `m` = [a, b, c, d, tx, ty] com os números exatos (a amostragem depende da fração). A cor trocada a página refaz. */
+export interface HtmlBitmapPaint {
+  readonly b: number;
+  readonly m: readonly [number, number, number, number, number, number];
+  readonly clipped?: true;
+}
+
+/** O Fill do modelo (sem `solid`: só o Info o usa), com o gradiente em HtmlGradient e o bitmap em HtmlBitmapPaint. */
+export type HtmlFillRecord = Omit<Fill, 'gradient' | 'solid' | 'bitmap'> & { readonly gradient?: HtmlGradient; readonly bitmap?: HtmlBitmapPaint };
+/** O Stroke do modelo, com o gradiente em HtmlGradient e o bitmap em HtmlBitmapPaint. */
+export type HtmlStrokeRecord = Omit<Stroke, 'gradient' | 'bitmap'> & { readonly gradient?: HtmlGradient; readonly bitmap?: HtmlBitmapPaint };
 
 /** Fill ou Stroke do modelo (sem `solid`), com a matriz do gradiente em HtmlMatrix. */
 export type HtmlPaint = { readonly fill: HtmlFillRecord } | { readonly stroke: HtmlStrokeRecord };
@@ -84,6 +91,39 @@ export interface HtmlSlides {
   readonly start?: number;
 }
 
+export interface HtmlSoundItem {
+  readonly rate: 0 | 1 | 2 | 3;
+  readonly bits: 8 | 16;
+  readonly stereo: boolean;
+  /** Amostras por canal. */
+  readonly count: number;
+  /** data:audio/wav ou data:audio/mpeg, em base64. */
+  readonly uri: string;
+}
+/** f = quadro do filme, n = duração, i = índice em `items`, y = Sync, r = Repeat. `s` só quando o envelope ou o trecho muda o som. */
+export interface HtmlSoundKey {
+  readonly f: number;
+  readonly n: number;
+  readonly i: number;
+  readonly y: SoundSync;
+  readonly r: number;
+  readonly s?: { readonly in: number; readonly out: number; readonly e: readonly SoundEnvelopePoint[] };
+}
+export interface HtmlSound {
+  readonly items: readonly HtmlSoundItem[];
+  readonly keys: readonly HtmlSoundKey[];
+  /** Por id de símbolo usado como Button: os quadros dele e os keyframes com som. */
+  readonly buttons: Readonly<Record<string, { readonly n: number; readonly keys: readonly HtmlSoundKey[] }>>;
+  /** Por id de símbolo usado como Movie Clip: os quadros dele e os keyframes com som. Ausente = nenhum clipe com som. */
+  readonly clips?: Readonly<Record<string, { readonly n: number; readonly keys: readonly HtmlSoundKey[] }>>;
+  /** Só com `clips`: de um Button vive só o estado à vista (ActionScript 1.0 e 2.0). Ausente = Up, Over e Down vivem juntos. */
+  readonly oneState?: true;
+  /** Só numa apresentação, em paralelo a `slides.screens`: os keyframes com som de cada tela (`f` = quadro da tela). `keys` fica vazio. */
+  readonly screens?: readonly (readonly HtmlSoundKey[])[];
+  /** A saída abre sem gesto. Só o Test Movie escreve. */
+  readonly auto?: true;
+}
+
 export interface HtmlMovie {
   readonly v: typeof HTML_MOVIE_VERSION;
   readonly width: number;
@@ -121,6 +161,8 @@ export interface HtmlMovie {
   readonly fonts: HtmlFonts;
   /** Só numa apresentação: com ela, `scenes` são as timelines das telas (uma por tela, na ordem de `slides.screens`), que tocam todas ao mesmo tempo, não em sequência. */
   readonly slides?: HtmlSlides;
+  /** Só com Include sound e algum som a tocar. */
+  readonly sound?: HtmlSound;
 }
 
 /** O caminho de um elemento: `L<linha>` na cena (base) ou `G<índice>` no símbolo (base vazia), seguido dos índices através de grupos e conteúdos de Graphic. O build e o player contam igual. */
@@ -169,6 +211,10 @@ function pathSegments(path: readonly unknown[]): number | null {
   }
   return segments;
 }
+
+/** A chave de uma instância: a de quem a contém, o caminho, o símbolo e, num Movie Clip, o nascimento. O player e o som usam a mesma. */
+export const htmlInstanceKey = (prefix: string, path: string, symbolId: string, birth?: number): string =>
+  birth === undefined ? `${prefix}${path}@${symbolId}` : `${prefix}${path}@${symbolId}@${birth}`;
 
 interface HtmlElementLike {
   readonly k: string;
@@ -231,6 +277,13 @@ export function readHtmlMovie(json: unknown): HtmlMovieRead {
     segmentsOf.push(n);
   }
   for (const [i, paint] of paints.entries()) if (!isObject(paint) || !(isObject(paint.fill) !== isObject(paint.stroke))) return fail(`Paint ${i} is not valid.`);
+  for (const [i, paint] of paints.entries()) {
+    const record = ((paint as Record<string, unknown>).fill ?? (paint as Record<string, unknown>).stroke) as Record<string, unknown>;
+    const b = record.bitmap;
+    if (b === undefined) continue;
+    const ok = isObject(b) && isIndex(b.b, bitmaps.length) && Array.isArray(b.m) && b.m.length === 6 && b.m.every(isFiniteNumber);
+    if (!ok) return fail(`Paint ${i} has a bitmap that is not valid.`);
+  }
   for (const [i, shape] of shapes.entries()) {
     if (!isObject(shape) || !isIndex(shape.p, paths.length) || !Array.isArray(shape.s)) return fail(`Shape ${i} is not valid.`);
     if (shape.s.length !== segmentsOf[shape.p as number]! * 3 || !shape.s.every((n) => isIndex(n, paints.length + 1))) return fail(`Shape ${i} does not match its path.`);
@@ -291,7 +344,63 @@ export function readHtmlMovie(json: unknown): HtmlMovieRead {
     const bad = slidesProblem(json.slides, scenes.length);
     if (bad) return fail(bad);
   }
+  if (json.sound !== undefined) {
+    const lengths = (scenes as { frames: unknown[] }[]).map((s) => s.frames.length);
+    const bad = soundProblem(
+      json.sound,
+      lengths.reduce((a, b) => a + b, 0),
+      new Map((symbols as unknown as HtmlMovie['symbols']).map((s) => [s.id, s.frames.length])),
+      json.slides === undefined ? null : (json.slides as HtmlSlides).screens.map((s) => lengths[s.scene]!),
+    );
+    if (bad) return fail(bad);
+  }
   return { ok: true, movie: json as unknown as HtmlMovie };
+}
+
+const isCount = (v: unknown): boolean => isInt(v) && v >= 0;
+const SOUND_SYNCS: readonly unknown[] = ['event', 'start', 'stop', 'stream'];
+
+/** O que há de errado no `sound` de um filme de `frames` quadros com os símbolos dados (id → quadros) e, numa apresentação, as telas (quadros de cada uma), ou null. */
+function soundProblem(sound: unknown, frames: number, symbols: ReadonlyMap<string, number>, screens: readonly number[] | null): string | null {
+  if (!isObject(sound) || !Array.isArray(sound.items) || !Array.isArray(sound.keys) || !isObject(sound.buttons)) return 'The sound data is not valid.';
+  const items = sound.items as unknown[];
+  for (const [i, s] of items.entries()) {
+    const ok = isObject(s) && isIndex(s.rate, 4) && (s.bits === 8 || s.bits === 16) && typeof s.stereo === 'boolean' && isCount(s.count) && typeof s.uri === 'string';
+    if (!ok) return `Sound ${i} is not valid.`;
+  }
+  const keysProblem = (keys: unknown[], total: number): boolean => {
+    let last = 0;
+    return keys.every((k) => {
+      if (!isObject(k) || !isIndex(k.f, total) || !isInt(k.n) || k.n < 1 || (k.f as number) + k.n > total || (k.f as number) < last) return false;
+      last = k.f as number;
+      if (!isIndex(k.i, items.length) || !SOUND_SYNCS.includes(k.y) || !isIndex(k.r, 65536)) return false;
+      const s = k.s;
+      if (s === undefined) return true;
+      return isObject(s) && isFiniteNumber(s.in) && isFiniteNumber(s.out) && Array.isArray(s.e) && s.e.every((p) => isObject(p) && isFiniteNumber(p.at) && isFiniteNumber(p.left) && isFiniteNumber(p.right));
+    });
+  };
+  if (!keysProblem(sound.keys as unknown[], frames)) return 'The sound keyframes are not valid.';
+  for (const b of Object.values(sound.buttons)) {
+    if (!isObject(b) || !isInt(b.n) || b.n < 1 || !Array.isArray(b.keys) || !keysProblem(b.keys, b.n)) return 'The button sounds are not valid.';
+  }
+  const bad = 'The movie clip sounds are not valid.';
+  if (sound.clips !== undefined) {
+    if (!isObject(sound.clips) || Object.keys(sound.clips).length === 0) return bad;
+    for (const [id, c] of Object.entries(sound.clips)) {
+      if (!isObject(c) || c.n !== symbols.get(id) || !Array.isArray(c.keys) || !keysProblem(c.keys, c.n as number)) return bad;
+    }
+  }
+  if (sound.oneState !== undefined && (sound.clips === undefined || sound.oneState !== true)) return bad;
+  const slideBad = 'The slide sounds are not valid.';
+  if (screens === null) {
+    if (sound.screens !== undefined) return slideBad;
+  } else {
+    const own = sound.screens;
+    if ((sound.keys as unknown[]).length > 0 || !Array.isArray(own) || own.length !== screens.length) return slideBad;
+    if (!own.every((keys, i) => Array.isArray(keys) && keysProblem(keys, screens[i]!))) return slideBad;
+  }
+  if (sound.auto !== undefined && sound.auto !== true) return 'The sound data is not valid.';
+  return null;
 }
 
 /** O que há de errado nos `slides` (a forma e os índices), ou null. As mensagens são para a página, em inglês. */

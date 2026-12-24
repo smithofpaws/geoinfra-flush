@@ -2,7 +2,7 @@
 // correspondente faria com os mesmos pontos e a mesma barra (shapeFromDrag, penSegmentShape, newTextField) e entra no documento pelos mesmos
 // caminhos (drawOnLayer, drawObjectOnLayer, drawIntoObject, addTextElement): a fusão do original fica com o core. Puro e imutável.
 import { cubicToSegments, type Cubic } from '../cubic';
-import { frameContentAt, keyframeAt, drawOnLayer, setFrameContent, type Doc } from '../document';
+import { type GroupElement, frameContentAt, keyframeAt, drawOnLayer, setFrameContent, type Doc } from '../document';
 import { drawIntoObject, drawObjectOnLayer } from '../drawingObject';
 import { shapeFromDrag, type DragOptions } from '../drawingTools';
 import { curveSeg, lineSeg, samePoint, type Point, type Segment } from '../geometry';
@@ -11,13 +11,13 @@ import { placeFrameSelection } from '../group';
 import { drawStepAction, type StepAction } from '../historyPanel';
 import { INTERPOLATED_DRAW_TEXT, drawingNotice, isFolder } from '../layers';
 import { commitStageSelection } from '../multiLayer';
-import { penSegmentShape } from '../pen';
+import { penSegmentOver, penSegmentShape } from '../pen';
 import { closedPathShape } from '../planar';
 import { toolbarStyle } from '../repaint';
 import type { PlacedSelection } from '../selection';
 import { DEFAULT_OVAL_OPTIONS, ovalFieldValue, ovalSpan, type OvalField, type OvalOptions } from '../ovalOptions';
 import { RECTANGLE_RADIUS_LIMIT, ZERO_RADII, cornerRadiusValue, type CornerRadii } from '../rectangleOptions';
-import type { Fill, Shape, Stroke } from '../shape';
+import { emptyShape, type Fill, type Shape, type Stroke } from '../shape';
 import { clampFontSize, styleFlagsOf } from '../text/textProps';
 import { addTextElement, newTextFieldWithText, textColorOf, type TextToolAttributes } from '../text/textTool';
 import { faceInFamily, faceStyleName, isDeviceName, type FontEnvironment } from '../text/fonts';
@@ -264,17 +264,19 @@ export function drawPath(view: Doc, at: DrawTarget, env: McpEditEnv, args: Args)
 
   let next = base;
   let created: string | null;
+  // Os segmentos da Pen centram o bitmap do traço no que o destino já tem; o caminho preenchido é um desenho só e já vem centrado.
+  const over = (shape: Shape, before: Shape): Shape => (fill ? shape : penSegmentOver(shape, before));
   if (objectDrawing) {
-    const first = drawObjectOnLayer(next, layer.value, at.frame, shapes[0]!);
+    const first = drawObjectOnLayer(next, layer.value, at.frame, over(shapes[0]!, emptyShape()));
     if (!first) return failOutcome('Nothing to draw: the path is empty.');
     next = first.doc;
     for (const shape of shapes.slice(1)) {
       const content = frameContentAt(next, layer.value, at.frame)!;
-      next = setFrameContent(next, layer.value, at.frame, drawIntoObject(content, first.index, shape));
+      next = setFrameContent(next, layer.value, at.frame, drawIntoObject(content, first.index, over(shape, (content.elements[first.index] as GroupElement).shape)));
     }
     created = objectIdAt(next.timelines[0]!, layer.value, at.frame, first.index);
   } else {
-    for (const shape of shapes) next = drawOnLayer(next, layer.value, at.frame, shape);
+    for (const shape of shapes) next = drawOnLayer(next, layer.value, at.frame, over(shape, frameContentAt(next, layer.value, at.frame)?.shape ?? emptyShape()));
     if (next === base) return failOutcome('Nothing to draw: the path is empty.');
     created = objectIdAt(next.timelines[0]!, layer.value, at.frame, 'shape');
   }

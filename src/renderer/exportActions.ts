@@ -23,13 +23,13 @@ import {
   type ExportPrefs,
   type GifExportOptions,
   type JpegExportOptions,
-  type PngExportOptions,
-} from '../core/exportDialog';
+  type PngExportOptions, type HtmlExportPrefs } from '../core/exportDialog';
 import type { Doc } from '../core/document';
 import { exportAreaSizes, exportPlan, exportTooLarge, type ExportRequest, type ExportSource } from '../core/exportImage';
 import { IMAGE_PROGRESS_TITLE, imageStepsTotal } from '../core/exportImageFile';
 import { hatchOutputLines } from '../core/hatchConvert';
 import { HTML_PROGRESS_TITLE, htmlOutputLines, htmlStepsTotal } from '../core/htmlCanvas/exportHtml';
+import { htmlHasSound } from '../core/htmlCanvas/sounds';
 import { fileNameOf, type DocumentFile } from '../core/session';
 import { folderStartDirs, type FolderPref } from '../core/extraOptions';
 import { withExportProgress, type ExportProgress } from './exportProgress';
@@ -52,7 +52,10 @@ export interface ExportOptionsRequest {
 export interface ExportHtmlRequest {
   readonly title: string;
   readonly fitToWindow: boolean;
-  answer(result: { readonly title: string; readonly fitToWindow: boolean } | null): void;
+  readonly includeSound: boolean;
+  /** Há som para levar; sem ele a caixa fica desmarcada e desabilitada e o lembrado não muda. */
+  readonly hasSound: boolean;
+  answer(result: { readonly title: string; readonly fitToWindow: boolean; readonly includeSound: boolean } | null): void;
 }
 
 export interface ExportActionsDeps {
@@ -164,11 +167,13 @@ export function useExportActions(deps: ExportActionsDeps): ExportActions {
     }
   }
 
-  const askHtml = (title: string, fitToWindow: boolean) =>
-    new Promise<{ readonly title: string; readonly fitToWindow: boolean } | null>((resolve) => {
+  const askHtml = (title: string, remembered: HtmlExportPrefs, hasSound: boolean) =>
+    new Promise<{ readonly title: string; readonly fitToWindow: boolean; readonly includeSound: boolean } | null>((resolve) => {
       setHtmlOptions({
         title,
-        fitToWindow,
+        fitToWindow: remembered.fitToWindow,
+        includeSound: remembered.includeSound,
+        hasSound,
         answer: (result) => {
           setHtmlOptions(null);
           resolve(result);
@@ -203,13 +208,13 @@ export function useExportActions(deps: ExportActionsDeps): ExportActions {
       target = resolveHtmlPath(chosen);
       // A pasta fica lembrada no Save, mesmo que a janela de opções seja cancelada (como as outras exportações).
       store({ ...prefs, dir: folderOf(target) });
-      const answer = await askHtml(htmlTitleOf(target), prefs.html.fitToWindow);
+      const answer = await askHtml(htmlTitleOf(target), prefs.html, htmlHasSound(doc));
       if (!answer) return;
-      store(rememberHtml(prefs, { fitToWindow: answer.fitToWindow }));
+      store(rememberHtml(prefs, { fitToWindow: answer.fitToWindow, includeSound: answer.includeSound }));
       const player = await loadPlayerSource();
-      const options = { title: answer.title, fitToWindow: answer.fitToWindow, slideNumber: latest.current.slideNumber?.() ?? false };
+      const options = { title: answer.title, fitToWindow: answer.fitToWindow, includeSound: answer.includeSound, slideNumber: latest.current.slideNumber?.() ?? false };
       // O Yes do Cancel não grava nada (a página pela metade não serve): o Worker devolve sem bytes e o arquivo não é escrito.
-      await withExportProgress(setProgress, HTML_PROGRESS_TITLE, htmlStepsTotal(doc), async (r) => {
+      await withExportProgress(setProgress, HTML_PROGRESS_TITLE, htmlStepsTotal(doc, options.includeSound), async (r) => {
         const out = await r.run({ kind: 'html', doc, options, player });
         if (!out?.bytes || !out.html) return;
         const written = await api.writeBinaryFile(target, out.bytes);

@@ -21,6 +21,47 @@ export const NEW_FEATURES_TITLE = 'New Features';
 /** Da mais nova para a mais velha; a do package.json é obrigatória (teste): subir a versão sem escrever a entrada quebra o npm test. */
 export const RELEASE_NOTES: readonly ReleaseNotes[] = [
   {
+    version: '0.17.0',
+    notes: [
+      {
+        text: 'Sounds play: the Timeline, dragging the playhead, Play All Scenes, the Library preview and buttons with Enable Simple Buttons play the sound as set on the keyframe (Event, Start, Stop, Stream, Repeat and Loop), and Control > Mute Sounds turns it off.',
+      },
+      {
+        text: 'Sound effects: the Effect list in Properties > Sound works (one channel alone, fades from side to side or in volume, and Custom), and so does the Edit Envelope window, with volume points for each channel, In and Out points, zoom, seconds or frames, and playback.',
+      },
+      {
+        text: 'SWF files and Test Movie have sound: Publish Settings > Set... chooses the Audio stream and Audio event compression (MP3, ADPCM, Raw or Disable), and Override sound settings makes them win over each sound. Speech is written as ADPCM, with a line in the Output panel.',
+      },
+      {
+        text: 'Export HTML Canvas has sound: with Include sound, the sounds of keyframes, movie clips and buttons go inside the page (Event, Start, Stop and Stream, Repeat, Loop and the envelope) and start at the first click or key. Stream sounds do not follow the movie if the page stops or falls behind.',
+      },
+      {
+        text: 'Slide presentations have sound in the exported page and in Test Movie: the sounds of a slide start when it appears and stop when it leaves. For a continuous sound, put it on frame 1 of the presentation screen with Sync set to Event and Loop, or on a parent screen to play while one of its slides is in view.',
+      },
+      {
+        text: 'MP4 and WebM videos carry the sound of the document (AAC and Opus): the export window has a Sound format list (Disable, 44kHz Mono, 44kHz Stereo), and export_movie in MCP takes a sound option. Without an AAC encoder the MP4 is written without sound, with a line in the Output panel.',
+      },
+      {
+        text: 'A selection that covers several layers works with Group, Ungroup, Break Apart, W and H in Properties, Modify > Arrange, Modify > Transform, Modify > Combine Objects and Alt+drag to copy, each as one Undo step.',
+      },
+      {
+        text: 'Strokes can use a bitmap: the stroke box of the Color panel has the Bitmap type, for the selected stroke and for the next ones drawn, and NFL and FLA files and the exports that keep bitmap fills keep it.',
+      },
+      {
+        text: 'The Eyedropper with a selection on the stage repaints the selection with what it picks: bitmap, solid color, gradient, stroke or alpha.',
+      },
+      {
+        text: 'Properties with two or more items selected in the Library opens one window for all of them (bitmaps, sounds, symbols or mixed), and OK applies the checked fields to every item.',
+      },
+      {
+        text: 'FLA files with embedded video open with the video in the Library and its place on the stage as a box without the picture, and saving NFL or FLA files keeps the video whole.',
+      },
+      {
+        text: 'FLA documents in the previous file format that lost a frame because of a text field, or did not open because a page had more than 32,766 objects, now open whole.',
+      },
+    ],
+  },
+  {
     version: '0.16.0',
     notes: [
       {
@@ -222,7 +263,7 @@ export const FLUSH_ONLY_FEATURES: readonly FlushOnlyFeature[] = [
   {
     id: 'html-canvas',
     title: 'HTML Canvas',
-    text: 'Export HTML Canvas writes a single .html file with the movie and its player.',
+    text: 'Export HTML Canvas writes a single .html file with the movie, its sounds and its player.',
   },
   {
     id: 'xfl',

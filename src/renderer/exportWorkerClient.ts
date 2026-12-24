@@ -8,7 +8,11 @@
 import { createExportQueue, createSwfMemo, frameHash, stoppedBeforeStart, type ExportJob, type FromExportWorker, type GateState, type ToExportWorker } from '../core/exportJob';
 import { gifMovieOf } from '../core/gifExport';
 import type { HatchConversionReport } from '../core/hatchConvert';
+import type { SoundReplacement } from '../core/swfSoundPlan';
 import { exportHtml, type HtmlExportReport } from '../core/htmlCanvas/exportHtml';
+import { mp3ForPage } from '../core/htmlCanvas/sounds';
+import { mp3Info } from '../core/soundImport';
+import { decodeMp3 } from './mp3Decode';
 import type { RgbaImage } from '../core/png';
 import { swfStepsTotal } from '../core/swfExport';
 import type { FontFaceInfo } from '../core/text/sfnt';
@@ -17,10 +21,11 @@ import { exportBytes } from './exportImage';
 import { ensureBitmaps } from './bitmapCache';
 import { ensureFonts, exportFontPayload } from './fontCache';
 import { htmlBitmapData } from './htmlCanvas/bitmapData';
-import { exportHashFrames, exportWorkerOn, noteExportRun, noteSpareWorker, noteWorkerStarted, noteWorkerTerminated, type ExportRunKind } from './exportProbe';
+import { exportAudioOn, exportHashFrames, exportWorkerOn, noteExportRun, noteSpareWorker, noteWorkerStarted, noteWorkerTerminated, type ExportRunKind } from './exportProbe';
 import { setExportRunning } from './framePrefetch';
 import { gifBytes } from './gifBytes';
 import { swfExported } from './swfBytes';
+import type { VideoSoundLoss } from '../core/videoSound';
 import { encodeVideo } from './videoEncode';
 
 export interface ExportRunResult {
@@ -34,6 +39,10 @@ export interface ExportRunResult {
   readonly html?: HtmlExportReport;
   /** O que a conversão da hachura fez (só com hachura no documento): o Output avisa a que passou do teto de densidade. */
   readonly hatch?: HatchConversionReport;
+  /** Os sons que o SWF gravou em outro formato (MP3 e Speech): o Output diz. */
+  readonly sounds?: readonly SoundReplacement[];
+  /** O vídeo pedido com som que saiu sem ele: o Output diz. */
+  readonly soundLost?: VideoSoundLoss;
   /** Onde o desenho e o encoder rodaram: o Worker ou a janela (a sonda do e2e desliga o Worker; o vídeo sem VideoEncoder no Worker cai na janela). */
   readonly path: 'worker' | 'main';
 }
@@ -46,13 +55,34 @@ export interface ExportRun {
 /** O intervalo mínimo entre duas atualizações da barra: cada uma refaz o App, e a barra a 10 por segundo já anda suave. */
 const PROGRESS_MIN_MS = 100;
 
-type Outcome = { readonly bytes: Uint8Array | null; readonly frames: number; readonly complete: boolean; readonly deviceFaces?: readonly FontFaceInfo[]; readonly html?: HtmlExportReport; readonly hatch?: HatchConversionReport };
+type Outcome = { readonly bytes: Uint8Array | null; readonly frames: number; readonly complete: boolean; readonly deviceFaces?: readonly FontFaceInfo[]; readonly html?: HtmlExportReport; readonly hatch?: HatchConversionReport; readonly sounds?: readonly SoundReplacement[]; readonly soundLost?: VideoSoundLoss };
 
 /** A fila das exportações do programa, da interface e do MCP: uma de cada vez, na ordem de chegada. */
 const exportQueue = createExportQueue();
 
 /** O tipo que a sonda guarda: o formato do arquivo (gif, mp4, webm, swf, png, jpeg, svg ou dxf). */
 const kindOf = (job: ExportJob): ExportRunKind => (job.kind === 'gif' ? 'gif' : job.kind === 'swf' ? 'swf' : job.kind === 'html' ? 'html' : job.kind === 'image' ? job.request.format : job.format);
+
+/** Por arquivo MP3: o navegador deixou de decodificá-lo? */
+const undecodable = new WeakMap<Uint8Array, Promise<boolean>>();
+
+/**
+ * Os MP3 que não decodificam (a página os leva em WAV). Conferido na janela: o Worker não tem OfflineAudioContext. Cada arquivo é tentado uma vez.
+ */
+async function wavSoundsOf(job: ExportJob): Promise<string[]> {
+  if (job.kind !== 'html' || !job.options.includeSound) return [];
+  const out: string[] = [];
+  for (const item of job.doc.media ?? []) {
+    if (item.kind !== 'sound' || !item.mp3 || !mp3ForPage(item)) continue;
+    let failed = undecodable.get(item.mp3);
+    if (!failed) {
+      const info = mp3Info(item.mp3)!;
+      undecodable.set(item.mp3, (failed = decodeMp3(item.mp3, info.rateHz, info.channels, info.sampleCount).then(() => false, () => true)));
+    }
+    if (await failed) out.push(item.id);
+  }
+  return out;
+}
 
 /** O Worker nasce de um blob (Vite `?worker&inline`), carregado na primeira exportação: a página do programa vem de file:// e o blob não depende da origem. */
 async function spawnWorker(): Promise<Worker> {
@@ -161,8 +191,11 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
       hatch = report;
     };
     if (job.kind === 'swf') {
-      const made = await swfExported(job.doc, job.settings, job.deviceFaces, onHatch);
-      return { bytes: made.bytes, frames: made.frames, complete: true, ...(made.deviceFaces ? { deviceFaces: made.deviceFaces } : {}), ...(hatch ? { hatch } : {}) };
+      let sounds: readonly SoundReplacement[] | undefined;
+      const made = await swfExported(job.doc, job.settings, job.deviceFaces, onHatch, (replaced) => {
+        sounds = replaced;
+      });
+      return { bytes: made.bytes, frames: made.frames, complete: true, ...(made.deviceFaces ? { deviceFaces: made.deviceFaces } : {}), ...(hatch ? { hatch } : {}), ...(sounds ? { sounds } : {}) };
     }
     if (job.kind === 'image') {
       const bytes = await exportBytes(job.source, job.request, await ensureFonts(job.doc), onHatch);
@@ -172,10 +205,10 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
       // O mesmo exportHtml do Worker, na janela (a sonda do e2e com o Worker desligado): fontes, bitmaps decodificados e o gate da pergunta do Cancel.
       const [env, payload] = [await ensureFonts(job.doc), await exportFontPayload(job.doc)];
       await ensureBitmaps(job.doc);
-      const made = await exportHtml(job.doc, job.options, { fonts: env, payload, bitmap: htmlBitmapData, player: job.player, gate, progress: onProgress, onHatch });
+      const made = await exportHtml(job.doc, job.options, { fonts: env, payload, bitmap: htmlBitmapData, player: job.player, gate, progress: onProgress, onHatch, wavSounds: await wavSoundsOf(job) });
       return { bytes: made.bytes, frames: made.report.movieFrames, complete: made.bytes !== null, html: made.report, ...(hatch ? { hatch } : {}) };
     }
-    return encodeVideo(job.doc, videoMovieOf(job.doc, job.format, job.size, job.quality), { gate, progress: onProgress, ...(onFrame ? { onFrame } : {}) });
+    return encodeVideo(job.doc, videoMovieOf(job.doc, job.format, job.size, job.quality), { gate, progress: onProgress, sound: job.sound, audio: exportAudioOn(), ...(onFrame ? { onFrame } : {}) });
   };
 
   /** null = o Worker não tem VideoEncoder: o chamador exporta pela janela. */
@@ -186,17 +219,21 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
     let sent: ExportJob = job;
     // O relatório da hachura do arquivo que o memo já tem (o Worker, com o arquivo pronto, não converte nada e não o devolve).
     let known: HatchConversionReport | undefined;
+    // E os sons trocados, que o segundo Test Movie do mesmo documento avisa de novo.
+    let knownSounds: readonly SoundReplacement[] | undefined;
     if (job.kind === 'swf') {
       const plan = swfMemo.plan(job, fonts);
       known = plan.kind === 'full' ? undefined : plan.hatch;
+      knownSounds = plan.kind === 'full' ? undefined : plan.sounds;
       if (plan.kind === 'done') {
         const total = swfStepsTotal(job.doc, job.deviceFaces);
         onProgress(total, total);
         marks.done = epochNow();
-        return { bytes: plan.bytes, frames: plan.frames, complete: true, frameHashes: [], ...(plan.deviceFaces ? { deviceFaces: plan.deviceFaces } : {}), ...(known ? { hatch: known } : {}) };
+        return { bytes: plan.bytes, frames: plan.frames, complete: true, frameHashes: [], ...(plan.deviceFaces ? { deviceFaces: plan.deviceFaces } : {}), ...(known ? { hatch: known } : {}), ...(knownSounds ? { sounds: knownSounds } : {}) };
       }
       if (plan.kind === 'faces') sent = { ...job, built: plan.bytes };
     }
+    const wavSounds = await wavSoundsOf(job);
     const w = await takeWorker();
     marks.spawned = epochNow();
     worker = w;
@@ -245,8 +282,9 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
           for (const [name, at] of Object.entries(m.marks ?? {})) marks[`w.${name}`] = at;
           close();
           const hatch = m.hatch ?? known;
-          if (job.kind === 'swf' && m.complete && m.bytes) swfMemo.store(job, fonts, { bytes: m.bytes, frames: m.frames, ...(m.deviceFaces ? { deviceFaces: m.deviceFaces } : {}), ...(hatch ? { hatch } : {}) });
-          resolve({ bytes: m.bytes, frames: m.frames, complete: m.complete, frameHashes: m.frameHashes ?? [], ...(m.deviceFaces ? { deviceFaces: m.deviceFaces } : {}), ...(m.html ? { html: m.html } : {}), ...(hatch ? { hatch } : {}) });
+          const sounds = m.sounds ?? knownSounds;
+          if (job.kind === 'swf' && m.complete && m.bytes) swfMemo.store(job, fonts, { bytes: m.bytes, frames: m.frames, ...(m.deviceFaces ? { deviceFaces: m.deviceFaces } : {}), ...(hatch ? { hatch } : {}), ...(sounds ? { sounds } : {}) });
+          resolve({ bytes: m.bytes, frames: m.frames, complete: m.complete, frameHashes: m.frameHashes ?? [], ...(m.deviceFaces ? { deviceFaces: m.deviceFaces } : {}), ...(m.html ? { html: m.html } : {}), ...(hatch ? { hatch } : {}), ...(sounds ? { sounds } : {}), ...(m.soundLost ? { soundLost: m.soundLost } : {}) });
         } else if (m.type === 'unsupported') {
           close();
           resolve(null);
@@ -256,7 +294,7 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
       w.onmessageerror = () => fail('O Worker de exportação devolveu uma mensagem ilegível.');
       // O clone do documento pode falhar (DataCloneError): o erro sobe como o do Worker, com o Worker terminado (nenhum fica vivo).
       try {
-        w.postMessage({ type: 'start', job: sent, fonts, hashFrames } satisfies ToExportWorker);
+        w.postMessage({ type: 'start', job: sent, fonts, hashFrames, ...(wavSounds.length ? { wavSounds } : {}), ...(exportAudioOn() ? {} : { audio: false as const }) } satisfies ToExportWorker);
         marks.posted = epochNow();
         // Um Cancel dado antes de o Worker existir vale desde o começo.
         if (state !== 'go') w.postMessage({ type: 'gate', state } satisfies ToExportWorker);
@@ -270,7 +308,7 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
     marks.begun = epochNow();
     const note = (path: 'worker' | 'main', done: Outcome, frameHashes: readonly string[]): ExportRunResult => {
       noteExportRun({ path, kind, origin, frames: done.frames, complete: done.complete, bytes: done.bytes?.length ?? 0, frameHashes, marks: { ...marks, done: marks.done ?? epochNow() } });
-      return { bytes: done.bytes, frames: done.frames, complete: done.complete, path, ...(done.deviceFaces ? { deviceFaces: done.deviceFaces } : {}), ...(done.html ? { html: done.html } : {}), ...(done.hatch ? { hatch: done.hatch } : {}) };
+      return { bytes: done.bytes, frames: done.frames, complete: done.complete, path, ...(done.deviceFaces ? { deviceFaces: done.deviceFaces } : {}), ...(done.html ? { html: done.html } : {}), ...(done.hatch ? { hatch: done.hatch } : {}), ...(done.sounds ? { sounds: done.sounds } : {}), ...(done.soundLost ? { soundLost: done.soundLost } : {}) };
     };
     // Um Yes dado antes da vez (a janela já fechou, ver `send`): nem as fontes (IPC) nem o Worker, que nasceria só para parar no 1º gate.
     if (state === 'stop') return note(pathOf(), stoppedBeforeStart(job), []);

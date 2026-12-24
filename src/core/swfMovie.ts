@@ -18,10 +18,12 @@ import { isFolder } from './layers';
 import { buttonStateFrame, classicMiddleAt, shownLayerAt, shownSymbolFrame, symbolFrameCount, type ButtonState } from './looping';
 import { maskClipAt, isTweenPart } from './mask';
 import type { PlayerVersion, ScriptVersion } from './publish';
+import { planSwfSound, soundCarriers, type SwfMovieSound, type SwfSoundSettings } from './swfSoundPlan';
 import { emptyShape, type BitmapFill, type CapType, type JoinType, type Shape } from './shape';
 import { isTweenFrame, pairTween, tweenFraction, tweenFrameShape, tweenSources, tweenState } from './shapeTween';
 import { definitionKey, swfMorphOf, swfStyleGroups } from './swfShape';
 import type { FontEnvironment } from './text/fonts';
+import { withoutVideos } from './embeddedVideo';
 import { swfFontsOf } from './text/swfFont';
 import { swfTextOf, type SwfFontUse } from './text/swfText';
 
@@ -29,7 +31,7 @@ import { swfTextOf, type SwfFontUse } from './text/swfText';
 export type SwfSlot = readonly number[];
 export const slotKey = (s: SwfSlot): string => s.join('.');
 
-/** O que pinta um traço ou um morph: cor ou degradê (bitmap só preenche formas). */
+/** O que pinta um morph: cor ou degradê (bitmap só pinta formas paradas). */
 export type SwfPaint =
   | { readonly kind: 'solid'; readonly color: string }
   | { readonly kind: 'gradient'; readonly gradient: Gradient; readonly matrix: Matrix };
@@ -43,7 +45,7 @@ export type SwfFill =
 export interface SwfLine {
   /** px; Hairline = 0,05 (1 twip). */
   readonly width: number;
-  readonly paint: SwfPaint;
+  readonly paint: SwfFill;
   readonly cap: CapType;
   readonly join: JoinType;
   readonly miter: number;
@@ -51,6 +53,7 @@ export interface SwfLine {
   readonly noVScale: boolean;
   readonly hinting: boolean;
 }
+export type SwfMorphLine = SwfLine & { readonly paint: SwfPaint };
 /** Índices 1-based nas listas do grupo; 0 = nada. fill0 = lado esquerdo e fill1 = lado direito no sentido a→b, y para baixo. */
 export interface SwfEdge {
   readonly seg: Segment;
@@ -72,7 +75,7 @@ export interface SwfMorphPath {
   readonly start: readonly Segment[];
   readonly end: readonly Segment[];
   readonly fill?: readonly [SwfPaint, SwfPaint];
-  readonly line?: readonly [SwfLine, SwfLine];
+  readonly line?: readonly [SwfMorphLine, SwfMorphLine];
 }
 export interface SwfMorphDef {
   readonly kind: 'morph';
@@ -223,8 +226,12 @@ export interface SwfMovie {
   readonly definitions: ReadonlyMap<string, SwfDefinition>;
   /** O File Info do documento (ausente sem File Info); vai na XMP da tag Metadata. */
   readonly fileInfo?: FileInfo;
+  /** Ausente = o filme não leva som. */
+  readonly sound?: SwfMovieSound;
 }
 export interface SwfBuildOptions {
+  /** As escolhas de som das Publish Settings; ausente = o filme sai mudo (a captura de um quadro, as faces de dispositivo). */
+  readonly sound?: SwfSoundSettings;
   readonly includeHiddenLayers: boolean;
   /** Player: abaixo de 8 os filtros e o Blending não vão (decisão 5). */
   readonly player: PlayerVersion;
@@ -274,7 +281,8 @@ export function swfSnapshot(movie: SwfMovie, frame: number): SwfMovie {
   const at = Math.max(0, Math.min(frame, movie.frames.length - 1));
   // O quadro é de uma cena só; a tag de cenas do filme de um quadro tem essa cena em 0.
   const scene = [...movie.scenes].reverse().find((s) => s.start <= at) ?? movie.scenes[0];
-  return { ...movie, scenes: [{ name: scene?.name ?? 'Scene 1', start: 0 }], frames: [movie.frames[at] ?? { placements: [] }] };
+  const { sound: _sound, ...silent } = movie;
+  return { ...silent, scenes: [{ name: scene?.name ?? 'Scene 1', start: 0 }], frames: [movie.frames[at] ?? { placements: [] }] };
 }
 
 /** A caixa de todos os quadros de cada sprite de mais de um quadro, levada pela matriz e aumentada de 2 px (a área que depende do tempo). */
@@ -336,6 +344,8 @@ interface Ctx {
   /** O que cada campo de texto pede das fontes (a união vira as DefineFont3 no fim) e os símbolos de fonte da Library. */
   readonly fontUses: SwfFontUse[];
   readonly fontItems: readonly FontItem[];
+  /** A instância sem desenho que vai ao filme pelo som (soundCarriers); null = filme sem som. */
+  readonly carries: ReturnType<typeof soundCarriers> | null;
 }
 
 /** Onde o conteúdo está: a base do slot, a matriz e o efeito acumulados dos Graphic de fora, e a corrida de formas aberta. */
@@ -505,7 +515,7 @@ function emitText(e: FrameElement, lv: Level, ctx: Ctx, slotTail: readonly numbe
 
 /** `seg` é o número do segmento do nível (o da corrida de formas que o elemento abre) e `path` o caminho de índices dentro de grupos (o slot de uma instância). */
 function emitElement(e: FrameElement, lv: Level, ctx: Ctx, seg: number, path: readonly number[]): void {
-  if (isEmptyInstance(e) || isLoopBlank(e)) return;
+  if (isLoopBlank(e) || (isEmptyInstance(e) && !ctx.carries?.(e.instance!.symbolId, e.instance!.type))) return;
   if (e.text) emitText(e, lv, ctx, [seg, ...path]);
   else if (e.bitmap) addBitmap(e, lv, ctx, seg);
   else if (e.instance) emitInstance(e, lv, ctx, [seg, ...path]);
@@ -634,8 +644,10 @@ const memo = new WeakMap<Doc, WeakMap<object, Map<string, SwfMovie>>>();
  * O mesmo filme do buildSwfMovie, montado com um yield por quadro do filme (todas as cenas, na ordem; o valor é quantos já foram montados). As fontes e o memo entram
  * no passo final (o return). Memo: se o filme (doc, opts) já está nele, devolve-o sem yield; senão monta e o guarda no fim. Puro; não muta o documento.
  */
-export function* buildSwfMovieSteps(doc: Doc, opts: SwfBuildOptions): Generator<number, SwfMovie, void> {
-  const key = `${opts.includeHiddenLayers}|${opts.player}|${opts.script ?? 3}`;
+export function* buildSwfMovieSteps(source: Doc, opts: SwfBuildOptions): Generator<number, SwfMovie, void> {
+  // O vídeo embutido não vai ao filme (nem a profundidade dos objetos o conta): o documento sem ele é o que se exporta.
+  const doc = withoutVideos(source);
+  const key = `${opts.includeHiddenLayers}|${opts.player}|${opts.script ?? 3}|${opts.sound ? JSON.stringify(opts.sound) : ''}`;
   let byEnv = memo.get(doc);
   if (!byEnv) memo.set(doc, (byEnv = new WeakMap()));
   let byOpts = byEnv.get(opts.fonts ?? NO_FONTS);
@@ -645,7 +657,7 @@ export function* buildSwfMovieSteps(doc: Doc, opts: SwfBuildOptions): Generator<
   const smoothing = new Map((doc.media ?? []).flatMap((m) => (m.kind === 'bitmap' ? [[m.id, m.smoothing === true] as const] : [])));
   // O arquivo não tem hachura: ela entra como o vetor recortado (a cópia convertida; o memo acima segue pelo documento de partida).
   const flat = convertHatchDocument(doc).doc;
-  const ctx: Ctx = { library: flat.library ?? [], opts, definitions: new Map(), sprites: new Map(), buttons: new Map(), smoothing, exact: null, time: 0, fontUses: [], fontItems: (doc.media ?? []).filter((m): m is FontItem => m.kind === 'font') };
+  const ctx: Ctx = { library: flat.library ?? [], opts, definitions: new Map(), sprites: new Map(), buttons: new Map(), smoothing, exact: null, time: 0, fontUses: [], fontItems: (doc.media ?? []).filter((m): m is FontItem => m.kind === 'font'), carries: opts.sound ? soundCarriers(doc, opts.sound, opts.includeHiddenLayers) : null };
   // As cenas em sequência (as definições são do filme todo): o rótulo de cada quadro vem da cena dele e o índice em `frames` já é o quadro do filme.
   const frames: SwfFrame[] = [];
   const scenes: { name: string; start: number }[] = [];
@@ -658,7 +670,9 @@ export function* buildSwfMovieSteps(doc: Doc, opts: SwfBuildOptions): Generator<
   }
   // As fontes: a união dos usos do filme todo, montada depois de percorrer tudo (a letra de uma cena aparece na fonte uma vez só).
   if (ctx.fontUses.length) for (const [fontKey, font] of swfFontsOf(ctx.fontUses, opts.fonts!)) ctx.definitions.set(fontKey, font);
-  const movie: SwfMovie = { width: doc.width, height: doc.height, frameRate: doc.frameRate, background: doc.backgroundColor, scenes, frames, definitions: ctx.definitions, ...(doc.fileInfo ? { fileInfo: doc.fileInfo } : {}) };
+  const used = { sprites: new Set(ctx.sprites.values()), buttons: new Set(ctx.buttons.keys()) };
+  const sound = opts.sound ? planSwfSound(doc, used, opts.sound, opts.includeHiddenLayers) : null;
+  const movie: SwfMovie = { width: doc.width, height: doc.height, frameRate: doc.frameRate, background: doc.backgroundColor, scenes, frames, definitions: ctx.definitions, ...(doc.fileInfo ? { fileInfo: doc.fileInfo } : {}), ...(sound ? { sound } : {}) };
   // Outra montagem do mesmo filme pode ter terminado enquanto esta estava parada: o primeiro a entrar no memo fica, como no buildSwfMovie de antes.
   const raced = byOpts.get(key);
   if (raced) return raced;

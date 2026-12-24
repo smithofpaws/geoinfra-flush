@@ -1,3 +1,4 @@
+import { removeSelectionTransform } from './groupTransform';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { applyMatrix, compose, invert, rotateAbout, scaleAbout, translation, type Matrix } from './affine';
@@ -1301,5 +1302,18 @@ describe('Envelope em elementos', () => {
     expect(aligned.envelope).toBeUndefined();
     expect(aligned.groups).toEqual([0]);
     expect(alignDistortedFrameSelection(sel)).toBe(sel);
+  });
+});
+
+describe('Remove Transform da forma solta', () => {
+  it('removeSelectionTransform: a forma solta transformada volta, também sozinha numa camada; sem transformação é null', () => {
+    const c = content(rect(100, 60, 300, 160));
+    const loose: FrameSelection = { lifted: selectAll(c.shape), groups: [] };
+    expect(removeSelectionTransform(c, loose)).toBeNull();
+    const turned = { ...loose, lifted: applyTransformCommand(loose.lifted, 'Rotate 90° CW') };
+    const back = removeSelectionTransform(c, turned)!;
+    const b = shapeBounds(back.selection!.lifted.floating)!;
+    closeBox(b, 100, 60, 300, 160);
+    expect(removeSelectionTransform(c, back.selection)).toBeNull();
   });
 });

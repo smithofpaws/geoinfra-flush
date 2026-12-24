@@ -6,7 +6,7 @@ import type { Doc, FrameElement, SymbolItem, SymbolType } from './document';
 import { pickableLayers } from './document';
 import type { Point } from './geometry';
 import { hitsGroup, isLocked, isLoopBlank } from './group';
-import { buttonStateElement } from './looping';
+import { buttonStateElement, type ButtonPress } from './looping';
 import { frameCellWidth } from './timelineView';
 
 /** Os rótulos dos quatro primeiros quadros da Timeline de um Button. */
@@ -77,6 +77,66 @@ export function simpleButtonAt(doc: Doc, frame: number, p: Point): ButtonTarget 
     }
   }
   return null;
+}
+
+/** As quatro passagens do mouse num Button: entrar, apertar, soltar dentro e sair. */
+export type ButtonPassage = 'up' | 'over' | 'down' | 'hit';
+
+/** O ponteiro sobre os botões. `held` = o botão que recebeu o aperto, 'outside' = apertado fora de um botão, null = solto. */
+export interface ButtonPointer<T = ButtonTarget> {
+  readonly over: T | null;
+  readonly held: T | 'outside' | null;
+}
+
+export const BUTTON_POINTER_IDLE: ButtonPointer = { over: null, held: null };
+
+const sameTarget = (a: ButtonTarget | null, b: ButtonTarget | null): boolean => a === b || (!!a && !!b && a.layer === b.layer && a.index === b.index);
+
+/** As passagens que a mudança do ponteiro dispara, na ordem. Voltar do Down ao Over não é passagem. */
+export function buttonPassages<T = ButtonTarget>(
+  before: ButtonPointer<T>,
+  after: ButtonPointer<T>,
+  same: (a: T | null, b: T | null) => boolean = sameTarget as unknown as (a: T | null, b: T | null) => boolean,
+): readonly { readonly target: T; readonly passage: ButtonPassage }[] {
+  const out: { target: T; passage: ButtonPassage }[] = [];
+  const add = (target: T, passage: ButtonPassage): void => void out.push({ target, passage });
+  const held = before.held;
+  if (held === 'outside') {
+    if (after.held === null && after.over) add(after.over, 'over');
+  } else if (held) {
+    const was = same(before.over, held as T);
+    const is = same(after.over, held as T);
+    if (after.held !== null) {
+      if (!was && is) add(held as T, 'down');
+    } else if (is) {
+      add(held as T, 'hit');
+    } else {
+      add(held as T, 'up');
+      if (after.over) add(after.over, 'over');
+    }
+  } else if (after.held === null) {
+    if (!same(before.over, after.over)) {
+      if (before.over) add(before.over, 'up');
+      if (after.over) add(after.over, 'over');
+    }
+  } else if (after.held !== 'outside') {
+    add(after.held as T, 'down');
+  }
+  return out;
+}
+
+/** O estado que o palco desenha: apertado sobre si = down; solto sobre um botão = over; o resto nada. */
+export function buttonPressOf(p: ButtonPointer): ButtonPress | null {
+  if (p.held === 'outside') return null;
+  if (p.held) return sameTarget(p.over, p.held) ? { ...p.held, state: 'down' } : null;
+  return p.over ? { ...p.over, state: 'over' } : null;
+}
+
+/** O símbolo da instância em `at`; null se não é instância ou o símbolo não existe. */
+export function buttonSymbolAt(doc: Doc, frame: number, at: ButtonTarget): SymbolItem | null {
+  const k = doc.timelines[0]?.layers[at.layer]?.keyframes.find((x) => frame >= x.start && frame < x.start + x.duration);
+  const id = k?.elements[at.index]?.instance?.symbolId;
+  return (id !== undefined && doc.library?.find((s) => s.id === id)) || null;
 }
 
 /** Liga ou desliga Enable Simple Buttons (a chave some desligada). Mesmo objeto se já está assim. */

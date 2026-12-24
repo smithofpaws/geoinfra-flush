@@ -5,12 +5,15 @@ import { describe, expect, it } from 'vitest';
 import { barBitmapFill, bitmapSizesOf } from './bitmapFill';
 import { bitmapElement } from './bitmap';
 import type { BitmapItem, FrameContent, GroupElement, MediaItem } from './document';
-import { NO_PIXEL_COLORS, eyedropperOnContent, pixelColorSource, type PixelColorSource } from './eyedropper';
+import { NO_PIXEL_COLORS, eyedropperOnContent, eyedropperOnElements, eyedropperOnStage, pixelColorSource, type EyedropperClick, type PixelColorSource } from './eyedropper';
 import { emptyShape, rectangleShape, type Fill, type Shape } from './shape';
 import { toolbarAfterEyedropper, toolbarStyle, DEFAULT_TOOLBAR } from './repaint';
 import { bucketStepAction, stepRecord } from './historyPanel';
 import { FACTORY_LOCK_FILL, bucketClick, lockFillAfterEyedropper } from './lockFill';
-import { IDENTITY } from './affine';
+import { IDENTITY, translation } from './affine';
+import { createDocument, setFrameContent } from './document';
+import { repaintStageSelection, selectAllOnLayers } from './multiLayer';
+import { fakeEnvironment, sampleField, sampleRun, textElement } from './text/fixtures';
 
 const item = (id: string, over: Partial<BitmapItem> = {}): BitmapItem => ({
   kind: 'bitmap',
@@ -124,5 +127,34 @@ describe('eyedropperOnContent', () => {
     // O balde seguinte pinta com a matriz da origem (Lock Fill ligado), uma linha "Fill Bitmap" por clique.
     const painted = bucketClick(c, [250, 70], fill, 3, { gap: 'none', pixel: 1 }, lock);
     expect(painted.result.kind).toBe('painted');
+  });
+});
+
+describe('eyedropperOnStage', () => {
+  const fonts = fakeEnvironment();
+  const object: GroupElement = { kind: 'group', drawingObject: true, shape: rectangleShape({ left: 0, top: 0, right: 40, bottom: 40 }, { color: '#00ff00' }, null), elements: [], matrix: translation(100, 0) };
+  const group: GroupElement = { kind: 'group', shape: emptyShape(), elements: [object] };
+  const text = textElement(sampleField({ area: { minX: 0, minY: 0, maxX: 60, maxY: 100 }, runs: [sampleRun({ characters: 'A', postScript: 'Fake', face: 'Fake', size: 100, fillColor: '#cc3366' })] }), { matrix: translation(200, 0) });
+  const base = rectangleShape({ left: 0, top: 100, right: 40, bottom: 140 }, { color: '#999999' }, null);
+  const doc = setFrameContent(createDocument(), 0, 0, content(base, [object, text]));
+  const click = (p: [number, number], onStage = true): EyedropperClick => ({ frame: 0, p, tolerance: 3, colorOf: NO_PIXEL_COLORS, fonts, onStage });
+  const sel = selectAllOnLayers(doc, 0).selection!;
+
+  it('com seleção o clique pega o fundo, o Drawing Object e a letra; sem seleção, não', () => {
+    expect(eyedropperOnStage(doc, sel, click([120, 20]))).toEqual({ kind: 'fill', fill: { color: '#00ff00' } });
+    expect(eyedropperOnStage(doc, sel, click([230, 50]))).toEqual({ kind: 'text', color: '#cc3366' });
+    expect(eyedropperOnStage(doc, sel, click([400, 300]))).toEqual({ kind: 'fill', fill: { color: doc.backgroundColor } });
+    expect(eyedropperOnStage(doc, sel, click([400, 300], false))).toBeNull();
+    for (const p of [[120, 20], [230, 50], [400, 300]] as const) expect(eyedropperOnStage(doc, null, click([...p])), `${p}`).toBeNull();
+    expect(eyedropperOnStage(doc, null, click([20, 120]))).toEqual({ kind: 'fill', fill: { color: '#999999' } });
+    // Grupo comum não deixa pegar nem o que está embaixo, nem o fundo.
+    expect(eyedropperOnElements(content(base, [group]), [120, 20], 3, NO_PIXEL_COLORS, fonts)).toEqual({ kind: 'blocked' });
+  });
+
+  it('a origem é o desenho como aparece, com a seleção repintada', () => {
+    const edit = repaintStageSelection(doc, sel, { kind: 'fillColor', color: '#123456' })!;
+    const before = JSON.stringify(edit.doc);
+    expect(eyedropperOnStage(edit.doc, edit.selection, click([20, 120]))).toEqual({ kind: 'fill', fill: { color: '#123456' } });
+    expect(JSON.stringify(edit.doc)).toBe(before);
   });
 });

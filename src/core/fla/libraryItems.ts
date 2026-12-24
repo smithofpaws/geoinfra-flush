@@ -19,6 +19,7 @@ import {
   type SymbolType,
   type Timeline,
   type TweenPart,
+  type VideoItem,
 } from '../document';
 import { soundFormatOf } from '../sound';
 import { FLA_MP3_FORMAT, soundCompressionFromFla } from './mediaRecord';
@@ -42,6 +43,8 @@ export interface FlaRefs {
   /** Onde a imagem fica no espaço da matriz (FlaBitmapStream.natural) dos bitmaps que não têm a caixa de sempre (o colado de outro programa no CS3), por `n`. */
   /** n da stream `M n` → id do SoundItem (só os sons lidos). */
   readonly sound?: ReadonlyMap<number, string>;
+  /** n da stream `M n` → id do VideoItem. */
+  readonly video?: ReadonlyMap<number, string>;
   readonly mediaNatural?: ReadonlyMap<number, NonNullable<FlaBitmapStream['natural']>>;
   readonly missing: { count: number };
 }
@@ -176,6 +179,33 @@ export function bitmapFromFla(el: Extract<FlaElement, { kind: 'bitmap' }>, paren
     shape: emptyShape(),
     elements: [],
     bitmap: { mediaId, width: 0, height: 0 },
+    ...(matrix ? { matrix } : {}),
+    ...(el.locked ? { locked: true as const } : {}),
+    ...(pivot ? { pivot } : {}),
+  };
+}
+
+/**
+ * Uma instância de vídeo no palco: referência ao item pelo `n`; a caixa vem do registro da instância (largura e altura em twips ÷ 20), não da stream.
+ * A matriz absoluta leva o canto da caixa (esquerda, cima) para a translação, como o bitmap faz com o `natural` (o canto foi 0 em tudo que se viu).
+ * Item que não existe: null. Nome só se não vazio.
+ */
+export function videoFromFla(el: Extract<FlaElement, { kind: 'video' }>, parent: Matrix, refs: FlaRefs): GroupElement | null {
+  const mediaId = refs.video?.get(el.media);
+  if (mediaId === undefined) {
+    refs.missing.count++;
+    return null;
+  }
+  const flat = flaMatrix(el.matrix);
+  const [left, right, top, bottom] = el.box;
+  const absolute = left === 0 && top === 0 ? flat : { ...flat, tx: flat.tx + (flat.a * left + flat.c * top) / 20, ty: flat.ty + (flat.b * left + flat.d * top) / 20 };
+  const matrix = relativeMatrix(parent, absolute);
+  const pivot = pivotFromFla(el.point, absolute);
+  return {
+    kind: 'group',
+    shape: emptyShape(),
+    elements: [],
+    video: { mediaId, width: (right - left) / 20, height: (bottom - top) / 20, ...(el.name !== '' ? { name: el.name } : {}) },
     ...(matrix ? { matrix } : {}),
     ...(el.locked ? { locked: true as const } : {}),
     ...(pivot ? { pivot } : {}),
@@ -331,6 +361,11 @@ function mediaItemFromFla(entry: FlaTree['media'][number], id: string, folder: s
     };
     return item;
   }
+  if (e.info.kind === 'video') {
+    // O item existe mesmo com a stream ruim (bytes vazios): o aviso conta o que não se lê.
+    const video: VideoItem = { kind: 'video', ...common, stream: entry.video ?? new Uint8Array(0) };
+    return video;
+  }
   const format = soundFormatOf(e.info.format & ~FLA_MP3_FORMAT);
   if (!entry.samples || !format) return null;
   // O MP3 importado (formato com 0x20) leva o arquivo e o PCM provisório da prévia (a interface o troca pelo decodificado); a Compression vem do registro.
@@ -388,6 +423,7 @@ export function libraryFromFla(
     symbol: new Map(tree.symbols.map((s, i) => [s.entry.n, symbolId[i]!])),
     media: new Map(tree.media.flatMap((m, i) => (mediaItems[i]?.kind === 'bitmap' ? [[m.entry.n, mediaId[i]!] as const] : []))),
     sound: new Map(tree.media.flatMap((m, i) => (mediaItems[i]?.kind === 'sound' ? [[m.entry.n, mediaId[i]!] as const] : []))),
+    video: new Map(tree.media.flatMap((m, i) => (mediaItems[i]?.kind === 'video' ? [[m.entry.n, mediaId[i]!] as const] : []))),
     mediaNatural: new Map(tree.media.flatMap((m, i) => (mediaItems[i]?.kind === 'bitmap' && m.bitmap?.natural ? [[m.entry.n, m.bitmap.natural] as const] : []))),
     missing: { count: 0 },
   };

@@ -399,7 +399,7 @@ describe('Gradient Transform no preenchimento de bitmap', () => {
     const other = tiled({ ...START, tx: 10 });
     const shape = { edges: [...rectangleShape({ left: 100, top: 80, right: 200, bottom: 160 }, fill, null).edges, ...rectangleShape({ left: 300, top: 80, right: 400, bottom: 160 }, fill, null).edges, ...rectangleShape({ left: 100, top: 200, right: 200, bottom: 300 }, other, null).edges] };
     const next = { ...START, tx: 205, ty: 175 };
-    const out = retargetTiled(shape, fill, next);
+    const out = retargetTiled(shape, { kind: 'fill', fill }, next);
     const at = (s: Shape, i: number) => s.edges[i * 4]!.right!.bitmap!;
     expect(at(out, 0).matrix).toEqual(next);
     expect(at(out, 1).matrix).toEqual(next);
@@ -409,8 +409,8 @@ describe('Gradient Transform no preenchimento de bitmap', () => {
     expect(out.edges.map((e) => e.seg)).toEqual(shape.edges.map((e) => e.seg));
     expect(at(out, 0).mediaId).toBe('media-1');
     // A mesma matriz ou um preenchimento que não é de bitmap: a mesma forma.
-    expect(retargetTiled(shape, fill, START)).toBe(shape);
-    expect(retargetTiled(shape, { color: '#ff0000' }, next)).toBe(shape);
+    expect(retargetTiled(shape, { kind: 'fill', fill }, START)).toBe(shape);
+    expect(retargetTiled(shape, { kind: 'fill', fill: { color: '#ff0000' } }, next)).toBe(shape);
 
     // No quadro: a seleção parada refeita com repainted, o conteúdo não muda; o Drawing Object recebe a matriz sem incorporar a dele.
     const content = contentOf(bitmapRect());
@@ -552,7 +552,7 @@ describe('Gradient Transform no preenchimento de hachura', () => {
     expect(pick.selection!.lifted.original.edges.find((e) => e.right?.hatch)!.right!.hatch!.matrix).toEqual(START);
     expect(moved.selection!.lifted.original.edges.map((e) => e.seg)).toEqual(pick.selection!.lifted.original.edges.map((e) => e.seg));
     // Voltar a mesma matriz não muda a forma (retargetTiled devolve a mesma).
-    expect(retargetTiled(shape, fill, tiledFillMatrix(target), target.period)).toBe(shape);
+    expect(retargetTiled(shape, { kind: 'fill', fill }, tiledFillMatrix(target), target.period)).toBe(shape);
     // Drawing Object: a hachura anda sem incorporar a matriz do objeto.
     const el: GroupElement = { kind: 'group', drawingObject: true, shape: rect(fill), elements: [], matrix: { a: 1, b: 0, c: 0, d: 1, tx: 20, ty: 10 } };
     const objContent = contentOf(emptyShape(), [el]);
@@ -575,5 +575,27 @@ describe('Gradient Transform no preenchimento de hachura', () => {
     // A pronta não depende da Library: sempre tem alças. A matriz sem inversa não tem ladrilho.
     expect(gradientPickAt(contentOf(rect(byPreset())), [150, 100], 3, NO_BITMAPS, hatchBoxesOf([])).target).not.toBeNull();
     expect(gradientPickAt(contentOf(rect(byPreset({ ...START, a: 0, d: 0 }))), [150, 100], 3, NO_BITMAPS).target).toBeNull();
+  });
+});
+
+describe('as alças do ladrilho num traço com bitmap', () => {
+  const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 10, ty: 20 };
+  const tiled = { color: '#00000000', thickness: 8, bitmap: { mediaId: 'media-1', matrix } };
+  const other = { color: '#ff0000', thickness: 2 };
+  const sizes = () => ({ width: 120, height: 80 });
+
+  it('o alvo é o ladrilho sob o clique, o arraste muda só esse traço e uma aresta de outro traço fica intacta', () => {
+    const shape: Shape = { edges: [...rectangleShape({ left: 100, top: 100, right: 300, bottom: 200 }, null, tiled).edges, ...rectangleShape({ left: 500, top: 100, right: 600, bottom: 200 }, null, other).edges] };
+    const content = contentOf(shape);
+    const pick = gradientPickAt(content, [250, 100], 2, sizes);
+    const target = pick.target!;
+    expect(target.paint.kind).toBe('stroke');
+    expect(isTiledTarget(target)).toBe(true);
+    expect(target.tile).toEqual(bitmapTileAt(matrix, sizes(), [250, 100]));
+    const next = { ...matrix, tx: 40 };
+    const out = retargetTiled(shape, target.paint, next);
+    expect(out.edges[0]!.stroke!.bitmap!.matrix).toEqual(next);
+    expect(out.edges[4]).toBe(shape.edges[4]);
+    expect(retargetTiled(shape, target.paint, matrix)).toBe(shape);
   });
 });

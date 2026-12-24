@@ -19,6 +19,8 @@ import { TRANSFORM_COMMANDS } from '../core/freeTransform';
 import { REMOVE_TRANSFORM_LABEL } from '../core/groupTransform';
 import { SCALE_AND_ROTATE_LABEL } from '../core/transformPanel';
 import { EDIT_MENU_LABELS } from '../core/editInPlace';
+import type { Timeline } from '../core/document';
+import type { PlaybackClock, SoundActions } from './soundActions';
 import type { LayerDialogState } from './components/LayerDialogs';
 import { CLIPBOARD_MENU_COMMANDS, FRAME_MENU_COMMANDS, TWEEN_MENU_COMMANDS } from './frameActions';
 import { ARRANGE_LABELS, COMBINE_LABELS, LOCK_LABELS } from './menus';
@@ -46,7 +48,9 @@ interface Args {
   setState: (next: FramesStageState) => void;
   endNudge: () => void;
   /** O filme inteiro (playsAllScenes): os comprimentos (sceneLengths do documento real) e a cena atual; null = só a cena (símbolo, 1 cena, desligado). */
-  movie: { readonly lengths: readonly number[]; readonly scene: number } | null;
+  movie: { readonly lengths: readonly number[]; readonly scene: number; readonly timelines: readonly Timeline[] } | null;
+  /** O som da reprodução: começa, para e, quando há, dá o relógio da imagem. */
+  sounds: SoundActions;
   /**
    * Põe a cena `to.scene` atual, saindo de `left` (a cena deixada lembra o estado dela), com enterPlaybackScene no quadro `to.frame`; sem passo, sem halt,
    * síncrono (flushSync). Devolve o estado de palco da cena nova (o laço continua a partir dele).
@@ -82,6 +86,8 @@ export function usePlayback(args: Args): PlaybackActions {
   const shown = useRef(0);
   /** A cena que está na tela tocando: muda quando a reprodução entra noutra cena. */
   const playScene = useRef(0);
+  /** O relógio do som desta reprodução; null = a imagem anda pelo performance.now. */
+  const soundClock = useRef<PlaybackClock | null>(null);
 
   const put = (next: FramesStageState) => {
     latest.current = { ...latest.current, state: next };
@@ -100,6 +106,7 @@ export function usePlayback(args: Args): PlaybackActions {
     const pb = running.current;
     if (!pb) return false;
     running.current = null;
+    latest.current.sounds.halt();
     // Sincrono: o gesto que vem depois (Step, célula, comando) já enxerga o quadro em que parou.
     flushSync(() => {
       setPlayback(null);
@@ -117,6 +124,12 @@ export function usePlayback(args: Args): PlaybackActions {
     const begun = movie ? beginMoviePlayback(latest.current.state, movie.lengths, movie.scene, performance.now()) : beginPlayback(latest.current.state, performance.now());
     if (!begun) return;
     latest.current.endNudge();
+    soundClock.current = latest.current.sounds.begin({
+      from: begun.playback.from,
+      loop: begun.playback.loop,
+      fps: begun.playback.fps,
+      timelines: movie ? movie.timelines : [latest.current.state.doc.timelines[0]!],
+    });
     running.current = begun.playback;
     shown.current = begun.playback.from;
     playScene.current = movie?.scene ?? 0;
@@ -152,11 +165,13 @@ export function usePlayback(args: Args): PlaybackActions {
     let raf = 0;
     const tick = () => {
       if (running.current !== playback) return;
-      const { frame, done } = playbackFrameAt(playback, performance.now());
+      const clock = soundClock.current;
+      const { frame, done } = playbackFrameAt(clock ? { ...playback, startedAt: clock.startedAt() } : playback, performance.now());
       // Com o filme inteiro o quadro é do filme: a cena e o quadro local vêm de playbackPosition (a reprodução entra na cena que o relógio manda).
       const pos = playbackPosition(playback, frame, playScene.current);
       if (done) {
         running.current = null;
+        latest.current.sounds.end();
         setPlayback(null);
         shown.current = frame;
         enterIfOther(pos);

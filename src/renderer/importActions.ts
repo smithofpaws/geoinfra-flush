@@ -34,7 +34,8 @@ import { svgTextFaces } from '../core/svg/svgTextPlacement';
 import type { LibraryConflictChoice } from '../core/stageClipboard';
 import type { SymbolDialogState } from './components/SymbolDialogs';
 import { ensureFontFaces, fontEnvironment, loadedFontCatalog } from './fontCache';
-import { decodeImage, decodeMp3, deflate } from './importDecode';
+import { decodeImage, deflate } from './importDecode';
+import { decodeMp3 } from './mp3Decode';
 
 type StepPlan = Extract<ImportPlan, { kind: 'step' }>;
 

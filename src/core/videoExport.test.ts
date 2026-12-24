@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { createDocument, type Doc } from './document';
+import { createDocument, FACTORY_FRAME_SOUND, SOUND_LOOP, type Doc } from './document';
+import { movieSoundOf } from './movieSound';
+import { SOUND_PADDING } from './videoSound';
 import { exportSource } from './exportImage';
 import type { RgbaImage } from './png';
 import {
@@ -18,6 +20,7 @@ import {
   type EncodedSample,
   type VideoExportDeps,
   type VideoMovie,
+  type VideoSoundDeps,
 } from './videoExport';
 import { readVideoFile } from './videoFile';
 
@@ -228,5 +231,83 @@ describe('exportVideo', () => {
     const [a, b] = [await run(), await run()];
     expect(Array.from(a)).toEqual(Array.from(b));
     expect(doc).toEqual(clone);
+  });
+});
+
+describe('exportVideo com som', () => {
+  /** Um documento de `frames` quadros a 24 fps com um Event em Loop. */
+  const soundDoc = (frames: number): Doc => {
+    const doc = docOf(frames);
+    const item = { kind: 'sound', id: 's', name: 's', rate: 3, bits: 8, stereo: false, sampleCount: 4410, samples: new Uint8Array(4410).fill(192) } as const;
+    const [layer, ...rest] = doc.timelines[0]!.layers;
+    const keyframes = layer!.keyframes.map((k, i) => (i === 0 ? { ...k, sound: { ...FACTORY_FRAME_SOUND, mediaId: 's', repeat: SOUND_LOOP } } : k));
+    return { ...doc, media: [item], timelines: [{ ...doc.timelines[0]!, layers: [{ ...layer!, keyframes }, ...rest] }] };
+  };
+
+  /** Um encoder de áudio falso: guarda o PCM entregue e devolve um pacote por bloco do codec. */
+  function fakeSound(doc: Doc, format: 'mp4' | 'webm') {
+    const pcm: number[] = [];
+    const sizes: number[] = [];
+    const head = Uint8Array.from([...'OpusHead'].map((c) => c.charCodeAt(0)).concat([1, 2, 312 & 255, 312 >> 8, 0x44, 0xac, 0, 0, 0, 0, 0]));
+    const deps: VideoSoundDeps = {
+      sound: movieSoundOf(doc, 2),
+      encode: async ([left]) => {
+        sizes.push(left!.length);
+        for (const v of left!) pcm.push(v);
+      },
+      finish: async () => ({ packets: Array.from({ length: Math.ceil(pcm.length / 900) + 2 }, () => Uint8Array.of(1)), description: format === 'mp4' ? Uint8Array.of(0x12, 0x10) : head }),
+    };
+    return { deps, pcm, sizes };
+  }
+
+  it('o som vai quadro a quadro, depois da imagem, com o silêncio da frente e o de trás', async () => {
+    for (const format of ['mp4', 'webm'] as const) {
+      const doc = soundDoc(12);
+      const movie = videoMovieOf(doc, format, { width: 64, height: 48 }, 100);
+      const audio = fakeSound(doc, format);
+      const r = await exportVideo(movie, { ...fake(movie).deps, sound: audio.deps });
+      const { lead, tail } = SOUND_PADDING[format];
+      expect(audio.pcm.length).toBe(lead + 22050 + tail);
+      expect([audio.pcm[lead], audio.pcm[lead + 22049]]).toEqual([0.5, 0.5]);
+      expect([...audio.pcm.slice(0, lead), ...audio.pcm.slice(lead + 22050)].every((v) => v === 0)).toBe(true);
+      const file = readVideoFile(r.bytes!);
+      expect(file.sound!.durationSeconds).toBeCloseTo(0.5, 4);
+      expect(file.sound!.channels).toBe(2);
+    }
+  });
+
+  it('um quadro longo é entregue em pedaços de até 1 s', async () => {
+    const doc = { ...soundDoc(1), frameRate: 0.4 };
+    const movie = videoMovieOf(doc, 'webm', { width: 64, height: 48 }, 100);
+    const audio = fakeSound(doc, 'webm');
+    await exportVideo(movie, { ...fake(movie).deps, sound: audio.deps });
+    expect(audio.sizes).toEqual([44100, 44100, 22050, 1764]);
+  });
+
+  it('parado no meio, o som vai até o fim do último quadro entregue', async () => {
+    const doc = soundDoc(48);
+    const movie = videoMovieOf(doc, 'mp4', { width: 64, height: 48 }, 100);
+    const audio = fakeSound(doc, 'mp4');
+    let calls = 0;
+    const r = await exportVideo(movie, { ...fake(movie, { gate: () => (++calls === 13 ? 'stop' : 'go') }).deps, sound: audio.deps });
+    expect(audio.pcm.length).toBe(1024 + 22050 + 1024);
+    const file = readVideoFile(r.bytes!);
+    expect([file.frames, file.sound!.durationSeconds]).toEqual([12, 0.5]);
+  });
+
+  it('parado antes do primeiro quadro não sai arquivo nem vai som ao encoder', async () => {
+    const doc = soundDoc(5);
+    const movie = videoMovieOf(doc, 'mp4', { width: 64, height: 48 }, 100);
+    const audio = fakeSound(doc, 'mp4');
+    const r = await exportVideo(movie, { ...fake(movie, { gate: () => 'stop' }).deps, sound: audio.deps });
+    expect([r.bytes, audio.pcm.length]).toEqual([null, 0]);
+  });
+
+  it('sem som as chamadas são as mesmas', async () => {
+    const movie = videoMovieOf(soundDoc(3), 'mp4', { width: 64, height: 48 }, 100);
+    const { deps, log } = fake(movie);
+    const r = await exportVideo(movie, deps);
+    expect(log).toEqual(['render 0', 'encode 0', 'progress 1/3', 'render 1', 'encode 1', 'progress 2/3', 'render 2', 'encode 2', 'progress 3/3']);
+    expect(readVideoFile(r.bytes!).sound).toBeNull();
   });
 });

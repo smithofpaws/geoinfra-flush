@@ -5,7 +5,7 @@
 
 import { cubicToSegments, type Cubic } from './cubic';
 import { lineSeg, quantize, samePoint, type Point } from './geometry';
-import { fitDrawnPaints } from './gradientPlace';
+import { centeredStroke, fitDrawnPaints, penBitmapAnchor } from './gradientPlace';
 import { exceedsDragThreshold } from './lasso';
 import { splitSelfCrossings } from './planar';
 import type { CubicRun, FreeHandles, Shape, Stroke } from './shape';
@@ -377,6 +377,22 @@ export function penSegmentShape(segment: Cubic, stroke: Stroke, free?: FreeHandl
   const shape: Shape = { edges: cubicToSegments(segment).map((seg) => ({ seg, left: null, right: null, stroke, run })) };
   // O gradiente do traço da Pen ganha uma matriz por segmento, sem a espessura.
   return fitDrawnPaints(shape.edges.length > 1 ? splitSelfCrossings(shape) : shape, { penSegment: true });
+}
+
+/**
+ * O segmento (penSegmentShape) com o bitmap do traço centrado no que a forma de destino já tinha antes dele (penBitmapAnchor); sem traço de bitmap, o mesmo
+ * objeto. `before` = o desenho solto ou o do Drawing Object em que ele entra (vazio num objeto novo).
+ */
+export function penSegmentOver(segment: Shape, before: Shape): Shape {
+  if (!segment.edges.some((e) => e.stroke?.bitmap)) return segment;
+  const anchor = penBitmapAnchor(before);
+  const strokes = new Map<Stroke, Stroke>();
+  const placed = (t: Stroke): Stroke => {
+    let n = strokes.get(t);
+    if (!n) strokes.set(t, (n = centeredStroke(t, anchor)));
+    return n;
+  };
+  return { edges: segment.edges.map((e) => (e.stroke ? { ...e, stroke: placed(e.stroke) } : e)) };
 }
 
 /**

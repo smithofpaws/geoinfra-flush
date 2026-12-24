@@ -320,6 +320,9 @@ export const BENCH_LIMITS: readonly BenchLimit[] = [
   undoStep('passo-pintar', 'pintar'),
   undoStep('passo-apagar', 'apagar'),
   undoStep('passo-desenhar', 'desenhar'),
+  // 30 s de som de 44 kHz estéreo: o de fábrica (16 kbps mono, com troca de taxa) e 128 kbps estéreo, 20 vezes mais rápido que tocar.
+  core('mp3-fabrica', 'Codificar 30 s de som em MP3 (16 kbps mono)', 500),
+  core('mp3-128', 'Codificar 30 s de som em MP3 (128 kbps estéreo)', 1500),
   stage('retangulo-selecao', 'Palco: retângulo de seleção', 'p95'),
   stage('retangulo-soltar', 'Palco: soltar o retângulo', 'max'),
   stage('mover', 'Palco: mover uma seleção', 'p95'),

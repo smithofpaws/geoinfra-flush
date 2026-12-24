@@ -16,10 +16,13 @@ import {
   type VideoEncoderOutput,
   type VideoExportDeps,
   type VideoExportResult,
+  type VideoSoundDeps,
   type VideoFormat,
   type VideoMovie,
 } from '../core/videoExport';
 import { videoColorOf } from '../core/videoFile';
+import { MIX_HZ, movieSoundOf, type MixChannels } from '../core/movieSound';
+import { audioEncoderSettings, videoSoundPlan, type VideoSound, type VideoSoundLoss } from '../core/videoSound';
 import { renderExportImage } from './exportImage';
 
 /** Quantos quadros podem esperar dentro do encoder antes de a entrega esperar o `dequeue`. */
@@ -45,6 +48,70 @@ export function videoFormatsAvailable(): Promise<readonly VideoFormat[]> {
   return available;
 }
 
+/** Quantos pedaços de PCM podem esperar dentro do encoder de áudio. */
+const MAX_AUDIO_QUEUE = 4;
+
+/** Se esta máquina codifica o áudio deste formato (no Linux o Chromium não tem AAC). */
+async function canEncodeSound(format: VideoFormat): Promise<boolean> {
+  if (typeof AudioEncoder === 'undefined') return false;
+  try {
+    return (await AudioEncoder.isConfigSupported(audioEncoderSettings(format, 2) as AudioEncoderConfig)).supported === true;
+  } catch {
+    return false;
+  }
+}
+
+/** O `AudioEncoder` do Chromium ao lado do de vídeo: PCM planar em sequência entra, pacotes e a configuração saem. */
+function soundEncoder(doc: Doc, format: VideoFormat, channels: MixChannels): { readonly deps: VideoSoundDeps; close(): void } {
+  const packets: Uint8Array[] = [];
+  let description: Uint8Array | null = null;
+  let failure: Error | null = null;
+  let at = 0;
+  const encoder = new AudioEncoder({
+    output: (chunk, meta) => {
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      packets.push(data);
+      const given = meta?.decoderConfig?.description;
+      if (given && !description) description = new Uint8Array(ArrayBuffer.isView(given) ? given.buffer.slice(given.byteOffset, given.byteOffset + given.byteLength) : given.slice(0));
+    },
+    error: (e) => {
+      failure ??= e instanceof Error ? e : new Error(String(e));
+    },
+  });
+  encoder.configure(audioEncoderSettings(format, channels) as AudioEncoderConfig);
+  const close = (): void => {
+    if (encoder.state !== 'closed') encoder.close();
+  };
+  return {
+    close,
+    deps: {
+      sound: movieSoundOf(doc, channels),
+      encode: async (pcm) => {
+        if (failure) throw failure;
+        const frames = pcm[0]!.length;
+        const data = new Float32Array(frames * channels);
+        pcm.forEach((plane, c) => data.set(plane, c * frames));
+        const audio = new AudioData({ format: 'f32-planar', sampleRate: MIX_HZ, numberOfFrames: frames, numberOfChannels: channels, timestamp: Math.round((at * 1e6) / MIX_HZ), data });
+        at += frames;
+        try {
+          encoder.encode(audio);
+        } finally {
+          audio.close();
+        }
+        while (encoder.encodeQueueSize > MAX_AUDIO_QUEUE && !failure) await new Promise<void>((r) => encoder.addEventListener('dequeue', () => r(), { once: true }));
+        if (failure) throw failure;
+      },
+      finish: async () => {
+        await encoder.flush();
+        close();
+        if (failure) throw failure;
+        return { packets, description: description ?? new Uint8Array(0) };
+      },
+    },
+  };
+}
+
 const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
 
 /**
@@ -52,8 +119,14 @@ const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
  * `dequeue` enquanto encodeQueueSize > 2 e cedendo a vez à interface a cada quadro; finish = flush + close. Guarda cada EncodedVideoChunk (copyTo), o description e a cor do
  * primeiro decoderConfig.
  * Roda na janela e dentro do Worker de exportação (o mesmo código); `onFrame` vê cada imagem entregue ao encoder (a sonda do e2e guarda o hash dela).
+ * Com `sound` diferente de Disable, o som do documento vai pelo AudioEncoder; sem encoder para o formato (ou com o filme longo demais) o vídeo sai sem som e
+ * `soundLost` diz por quê. `audio` false = como numa máquina sem encoder de áudio (a sonda do e2e).
  */
-export async function encodeVideo(doc: Doc, movie: VideoMovie, control: Pick<VideoExportDeps, 'gate' | 'progress'> & { onFrame?(image: RgbaImage, frame: number): void }): Promise<VideoExportResult> {
+export async function encodeVideo(
+  doc: Doc,
+  movie: VideoMovie,
+  control: Pick<VideoExportDeps, 'gate' | 'progress'> & { onFrame?(image: RgbaImage, frame: number): void; readonly sound: VideoSound; readonly audio?: boolean },
+): Promise<VideoExportResult & { readonly soundLost?: VideoSoundLoss }> {
   const settings = videoEncoderSettings(movie) as VideoEncoderConfig;
   if (typeof VideoEncoder === 'undefined' || !(await VideoEncoder.isConfigSupported(settings)).supported) throw new Error('The video encoder does not accept these settings.');
 
@@ -84,9 +157,12 @@ export async function encodeVideo(doc: Doc, movie: VideoMovie, control: Pick<Vid
   const waitForRoom = async () => {
     while (encoder.encodeQueueSize > MAX_QUEUE && !failure) await new Promise<void>((r) => encoder.addEventListener('dequeue', () => r(), { once: true }));
   };
-  const { onFrame, ...flow } = control;
+  const { onFrame, sound, audio, ...flow } = control;
+  const planned = videoSoundPlan(movie, sound, sound !== 'disable' && audio !== false && (await canEncodeSound(movie.format)));
+  const track = planned && 'channels' in planned ? soundEncoder(doc, movie.format, planned.channels) : null;
   const deps: VideoExportDeps = {
     ...flow,
+    ...(track ? { sound: track.deps } : {}),
     render: (k): RgbaImage => renderExportImage(movieFrameSource(doc, k), movie.plan, doc.backgroundColor),
     encode: async (image, k, key) => {
       if (failure) throw failure;
@@ -115,8 +191,10 @@ export async function encodeVideo(doc: Doc, movie: VideoMovie, control: Pick<Vid
     },
   };
   try {
-    return await exportVideo(movie, deps);
+    const result = await exportVideo(movie, deps);
+    return planned && 'lost' in planned && result.bytes ? { ...result, soundLost: planned.lost } : result;
   } catch (err) {
+    track?.close();
     try {
       if (encoder.state !== 'closed') encoder.close();
     } catch {

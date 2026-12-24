@@ -11,6 +11,7 @@ import { publishSettingsOf } from '../publish';
 import { htmlCanvasExportable } from '../slideshow';
 import type { VideoFormat } from '../videoExport';
 import { CLI_FORMATS, type CliFormat } from './args';
+import { proposedVideoSound } from '../videoSound';
 
 /** O que o main entrega à janela escondida (caminhos absolutos, parâmetros já juntos). */
 export interface CliJob {
@@ -89,12 +90,12 @@ export function planCliExport(doc: Doc, job: Pick<CliJob, 'output' | 'format' | 
       if (!env.videoFormats.includes(format)) return fail(videoUnavailableText(format, env.videoFormats));
       const checked = checkVideoFields(openVideoFields(env.exportPrefs.video, doc), format);
       if (!checked.ok) return fail(checked.alert);
-      return done({ kind: 'video', doc, format, size: checked.size, quality: checked.quality });
+      return done({ kind: 'video', doc, format, size: checked.size, quality: checked.quality, sound: proposedVideoSound(doc, null) });
     }
     case 'swf':
       return done({ kind: 'swf', doc, settings: publishSettingsOf(doc), deviceFaces: false });
     case 'html':
-      return done({ kind: 'html', doc, options: { title: htmlTitleOf(output), fitToWindow: env.exportPrefs.html.fitToWindow, slideNumber: env.slideNumber }, player: env.player });
+      return done({ kind: 'html', doc, options: { title: htmlTitleOf(output), fitToWindow: env.exportPrefs.html.fitToWindow, slideNumber: env.slideNumber, includeSound: env.exportPrefs.html.includeSound }, player: env.player });
   }
 }
 

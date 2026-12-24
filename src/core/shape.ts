@@ -115,6 +115,8 @@ export interface Stroke {
   color: string;
   /** Tinta em gradiente (a mesma regra de Fill.gradient). */
   gradient?: Gradient;
+  /** Tinta em bitmap (a mesma regra de Fill.bitmap): `color` é a amostra BITMAP_FILL_SAMPLE. Nunca junto de `gradient`. */
+  bitmap?: BitmapFill;
   thickness: number;
   /** Pontas e cantos; sem valor = os padrões do original (round, round, miter 3). */
   cap?: CapType;
@@ -266,13 +268,13 @@ export function sameFill(f: Fill | null, g: Fill | null): boolean {
 /** O preenchimento em gradiente `g`; `color` é a do 1º ponteiro (amostra); `solid` só entra quando dado. */
 export const gradientFill = (g: Gradient, solid?: string): Fill => ({ color: g.stops[0]!.color, gradient: g, ...(solid ? { solid } : {}) });
 
-/** A pintura (cor e gradiente) de um traço, como um Fill. */
-export const strokePaintOf = (s: Stroke): Fill => (s.gradient ? { color: s.color, gradient: s.gradient } : { color: s.color });
+/** A pintura (cor, gradiente ou bitmap) de um traço, como um Fill. */
+export const strokePaintOf = (s: Stroke): Fill => (s.gradient ? { color: s.color, gradient: s.gradient } : s.bitmap ? { color: s.color, bitmap: s.bitmap } : { color: s.color });
 
-/** O traço com a pintura trocada; sem gradiente a chave some. */
+/** O traço com a pintura trocada; a chave do que `paint` não tem some. */
 export function withStrokePaint(s: Stroke, paint: Fill): Stroke {
-  const { gradient: _old, ...rest } = s;
-  return paint.gradient ? { ...rest, color: paint.color, gradient: paint.gradient } : { ...rest, color: paint.color };
+  const { gradient: _old, bitmap: _tile, ...rest } = s;
+  return { ...rest, color: paint.color, ...(paint.gradient ? { gradient: paint.gradient } : paint.bitmap ? { bitmap: paint.bitmap } : {}) };
 }
 
 const paintKeys = new WeakMap<Fill, string>();
@@ -683,20 +685,19 @@ export function cleanupShape(shape: Shape, keep?: ReadonlySet<number>): Shape {
   return joinCollinear({ edges: shape.edges.filter((e, i) => e.stroke || !sameFill(e.left, e.right) || keep?.has(i)) });
 }
 
+/** Espessura, pontas, cantos, miter, padrão, Sharp corners, Scale e Hinting iguais (valores efetivos), sem olhar a tinta. */
+export const sameStrokeStyle = (s: Stroke, t: Stroke): boolean =>
+  s.thickness === t.thickness &&
+  strokeCap(s) === strokeCap(t) &&
+  strokeJoin(s) === strokeJoin(t) &&
+  strokeMiter(s) === strokeMiter(t) &&
+  samePattern(s.pattern, t.pattern) &&
+  !!s.sharpCorners === !!t.sharpCorners &&
+  strokeScale(s) === strokeScale(t) &&
+  !!s.hinting === !!t.hinting;
+
 export const sameStroke = (s: Stroke | null, t: Stroke | null) =>
-  s === t ||
-  (s !== null &&
-    t !== null &&
-    s.color === t.color &&
-    sameGradient(s.gradient, t.gradient) &&
-    s.thickness === t.thickness &&
-    strokeCap(s) === strokeCap(t) &&
-    strokeJoin(s) === strokeJoin(t) &&
-    strokeMiter(s) === strokeMiter(t) &&
-    samePattern(s.pattern, t.pattern) &&
-    !!s.sharpCorners === !!t.sharpCorners &&
-    strokeScale(s) === strokeScale(t) &&
-    !!s.hinting === !!t.hinting);
+  s === t || (s !== null && t !== null && s.color === t.color && sameGradient(s.gradient, t.gradient) && sameBitmapFill(s.bitmap, t.bitmap) && sameStrokeStyle(s, t));
 
 /**
  * Junta duas retas em sequência numa só quando o vértice entre elas não toca mais nada, elas estão
@@ -811,11 +812,11 @@ function flipEdge(e: Edge): Edge {
 }
 
 /**
- * Troca os preenchimentos e traços com gradiente por `f`, mantendo o compartilhamento (um Map por chamada). Com `bitmap`, a matriz dos preenchimentos de bitmap também
- * é trocada; sem ele os preenchimentos de bitmap ficam como estão.
+ * Troca os preenchimentos e traços com gradiente por `f`, mantendo o compartilhamento (um Map por chamada). Com `bitmap`, a matriz dos preenchimentos e traços de bitmap
+ * também é trocada; sem ele os de bitmap ficam como estão.
  */
 export function mapGradients(shape: Shape, f: (g: Gradient) => Gradient, bitmap?: (m: Matrix) => Matrix): Shape {
-  const hasBitmap = bitmap !== undefined && shape.edges.some((e) => e.left?.bitmap || e.right?.bitmap || e.left?.hatch || e.right?.hatch);
+  const hasBitmap = bitmap !== undefined && shape.edges.some((e) => e.left?.bitmap || e.right?.bitmap || e.left?.hatch || e.right?.hatch || e.stroke?.bitmap);
   if (!hasBitmap && !shape.edges.some((e) => e.left?.gradient || e.right?.gradient || e.stroke?.gradient)) return shape;
   const fills = new Map<Fill, Fill>();
   const strokes = new Map<Stroke, Stroke>();
@@ -834,9 +835,9 @@ export function mapGradients(shape: Shape, f: (g: Gradient) => Gradient, bitmap?
     return n;
   };
   const strokeOf = (x: Stroke | null): Stroke | null => {
-    if (!x?.gradient) return x;
+    if (!x || (!x.gradient && !(bitmap && x.bitmap))) return x;
     let n = strokes.get(x);
-    if (!n) strokes.set(x, (n = { ...x, gradient: f(x.gradient) }));
+    if (!n) strokes.set(x, (n = x.bitmap ? { ...x, bitmap: { ...x.bitmap, matrix: bitmap!(x.bitmap.matrix) } } : { ...x, gradient: f(x.gradient!) }));
     return n;
   };
   return { edges: shape.edges.map((e) => ({ ...e, left: fillOf(e.left), right: fillOf(e.right), stroke: strokeOf(e.stroke) })) };
@@ -847,8 +848,9 @@ export function mapGradients(shape: Shape, f: (g: Gradient) => Gradient, bitmap?
  * nenhum dos dois ou quando nada muda.
  */
 function mapTiledFills(shape: Shape, f: (b: BitmapFill) => BitmapFill, g: (h: HatchFill) => HatchFill = (h) => h): Shape {
-  if (!shape.edges.some((e) => e.left?.bitmap || e.right?.bitmap || e.left?.hatch || e.right?.hatch)) return shape;
+  if (!shape.edges.some((e) => e.left?.bitmap || e.right?.bitmap || e.left?.hatch || e.right?.hatch || e.stroke?.bitmap)) return shape;
   const fills = new Map<Fill, Fill>();
+  const strokes = new Map<Stroke, Stroke>();
   let changed = false;
   const fillOf = (x: Fill | null): Fill | null => {
     if (!x?.bitmap && !x?.hatch) return x;
@@ -866,7 +868,18 @@ function mapTiledFills(shape: Shape, f: (b: BitmapFill) => BitmapFill, g: (h: Ha
     }
     return n;
   };
-  const edges = shape.edges.map((e) => ({ ...e, left: fillOf(e.left), right: fillOf(e.right) }));
+  const strokeOf = (x: Stroke | null): Stroke | null => {
+    if (!x?.bitmap) return x;
+    let n = strokes.get(x);
+    if (!n) {
+      const b = f(x.bitmap);
+      n = b === x.bitmap ? x : { ...x, bitmap: b };
+      if (n !== x) changed = true;
+      strokes.set(x, n);
+    }
+    return n;
+  };
+  const edges = shape.edges.map((e) => ({ ...e, left: fillOf(e.left), right: fillOf(e.right), stroke: strokeOf(e.stroke) }));
   return changed ? { edges } : shape;
 }
 
@@ -908,12 +921,13 @@ export function hatchFillIds(shape: Shape): string[] {
   return [...ids];
 }
 
-/** Os `mediaId` dos preenchimentos de bitmap da forma (sem repetir). */
+/** Os `mediaId` dos preenchimentos e traços de bitmap da forma (sem repetir). */
 export function bitmapFillIds(shape: Shape): string[] {
   const ids = new Set<string>();
   for (const e of shape.edges) {
     if (e.left?.bitmap) ids.add(e.left.bitmap.mediaId);
     if (e.right?.bitmap) ids.add(e.right.bitmap.mediaId);
+    if (e.stroke?.bitmap) ids.add(e.stroke.bitmap.mediaId);
   }
   return [...ids];
 }

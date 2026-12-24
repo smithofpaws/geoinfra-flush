@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { IDENTITY } from './affine';
+import { translation } from './affine';
+import { videoAt, videoDoc, videoItem } from './embeddedVideoScenario';
 import { MISSING_BITMAP_FILL_COLOR } from './bitmapFill';
 import { createDocument, frameContentAt, setFrameContent, type Doc, type FrameElement, type GroupElement, type MediaItem, type SymbolItem } from './document';
 import { bitmapFill, hatchFill, mergeShapes, rectangleShape, type Fill, type Shape } from './shape';
@@ -776,5 +778,73 @@ describe('arrastar da Library', () => {
   it('libraryDropStaysAtRoot não muta o documento', () => {
     const doc = deepFreeze(scene3());
     expect(() => libraryDropStaysAtRoot(doc, [idOf(doc, 'Alfa')])).not.toThrow();
+  });
+});
+
+describe('vídeo embutido na Library', () => {
+  const item = videoItem('media-1', 'spark.flv');
+  const doc = resolveInstances(videoDoc([item, videoItem('media-2', 'sobra.flv')], [videoAt(item, translation(1, 1)), videoAt(item, translation(5, 5))]));
+
+  it('vídeo na Library: Type Embedded Video, Use Count das instâncias, Duplicate desligado', () => {
+    const rows = libraryRows(doc, { column: 'name', descending: false }, '');
+    expect(rows.map((r) => [r.name, r.kind, r.typeLabel, r.useCount])).toEqual([
+      ['sobra.flv', 'video', 'Embedded Video', 0],
+      ['spark.flv', 'video', 'Embedded Video', 2],
+    ]);
+    const c = libraryCommands(doc, ['media-1']);
+    expect(c.has('duplicate')).toBe(false);
+    expect(c.has('edit')).toBe(false);
+    expect(c.has('properties')).toBe(true);
+    expect(c.has('rename')).toBe(true);
+  });
+
+  it('o vídeo usado não é item sem uso e o sem instância é', () => {
+    expect(unusedLibraryItems(doc)).toEqual(['media-2']);
+    expect(libraryDependencies(doc, ['media-1']).media.map((m) => m.id)).toEqual(['media-1']);
+  });
+
+  it('apagar o item tira as instâncias e apagar as instâncias deixa o item', () => {
+    const gone = deleteLibraryItems(doc, ['media-1'])!;
+    expect(gone.doc.media!.map((m) => m.id)).toEqual(['media-2']);
+    expect(gone.doc.timelines[0]!.layers[0]!.keyframes[0]!.elements).toHaveLength(0);
+  });
+});
+
+describe('Properties com vários itens', () => {
+  it('libraryCommands: Properties habilitado com várias mídias e desabilitado com pasta', () => {
+    const media = ['a', 'b'].map((id) => ({ kind: 'bitmap' as const, id, name: `${id}.png`, width: 1, height: 1, compression: 'lossless' as const, data: { format: 'lossless' as const, hasAlpha: true, zlib: new Uint8Array(1) } }));
+    const folder = createLibraryFolder({ ...scene3(), media }, undefined, 'A');
+    expect(libraryCommands(folder.doc, ['a', 'b']).has('properties')).toBe(true);
+    expect(libraryCommands(folder.doc, ['a', idOf(folder.doc, 'Alfa')]).has('properties')).toBe(true);
+    expect(libraryCommands(folder.doc, ['a', 'b', folder.id]).has('properties')).toBe(false);
+  });
+});
+
+describe('apagar bitmap com traços usando', () => {
+  it('apagar o bitmap deixa o traço vermelho, com a espessura e o estilo, em cenas, símbolos, grupos e Drawing Objects', () => {
+    const item: MediaItem = { kind: 'bitmap', id: 'media-1', name: 'a.png', width: 4, height: 3, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(1) } };
+    const stroke = { color: '#00000000', thickness: 8, pattern: { kind: 'dotted' as const, space: 3 }, bitmap: { mediaId: 'media-1', matrix: IDENTITY } };
+    const shape = rectangleShape({ left: 0, top: 0, right: 40, bottom: 40 }, null, stroke);
+    const base = createDocument();
+    const group: GroupElement = { kind: 'group', shape, elements: [], drawingObject: true };
+    const layer = base.timelines[0]!.layers[0]!;
+    const symbol: SymbolItem = { id: 'symbol-1', name: 'Sym', symbolType: 'graphic', timeline: { name: 'Sym', layers: [{ ...layer, keyframes: [{ ...layer.keyframes[0]!, shape }] }] } };
+    const doc: Doc = { ...setFrameContent(base, 0, 0, { shape, elements: [group] }), media: [item], library: [symbol] };
+    const { doc: after } = deleteLibraryItems(doc, ['media-1'])!;
+    const content = frameContentAt(after, 0, 0)!;
+    for (const s of [content.shape, content.elements[0]!.shape, after.library![0]!.timeline.layers[0]!.keyframes[0]!.shape]) {
+      for (const e of s.edges) expect(e.stroke).toEqual({ color: MISSING_BITMAP_FILL_COLOR, thickness: 8, pattern: stroke.pattern });
+    }
+  });
+});
+
+describe('Play do preview', () => {
+  it('Play só com um som selecionado', () => {
+    const sound: MediaItem = { kind: 'sound', id: 'media-1', name: 's.wav', rate: 2, bits: 16, stereo: false, sampleCount: 1, samples: new Uint8Array(2) };
+    const doc: Doc = { ...scene3(), media: [sound] };
+    expect(libraryCommands(doc, ['media-1']).has('play')).toBe(true);
+    expect(libraryCommands(doc, ['media-1', idOf(doc, 'Alfa')]).has('play')).toBe(false);
+    expect(libraryCommands(doc, [idOf(doc, 'Alfa')]).has('play')).toBe(false);
+    expect(libraryCommands(doc, ['media-1'], { readOnly: true }).has('play')).toBe(false);
   });
 });

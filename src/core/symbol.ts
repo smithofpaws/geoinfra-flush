@@ -354,6 +354,7 @@ const sameContent = (e: FrameElement, c: FrameContent): boolean => e.shape === c
 export function resolveInstances(doc: Doc): Doc {
   const byId = new Map((doc.library ?? []).map((i) => [i.id, i]));
   const bitmaps = new Map((doc.media ?? []).flatMap((m) => (m.kind === 'bitmap' ? [[m.id, m] as const] : [])));
+  const videos = new Set((doc.media ?? []).flatMap((m) => (m.kind === 'video' ? [m.id] : [])));
   const sounds = new Set((doc.media ?? []).flatMap((m) => (m.kind === 'sound' ? [m.id] : [])));
   const resolved = new Map<string, SymbolItem>();
   const visiting = new Set<string>();
@@ -380,6 +381,8 @@ export function resolveInstances(doc: Doc): Doc {
       if (!item) return null;
       return e.bitmap.width === item.width && e.bitmap.height === item.height ? e : { ...e, bitmap: { ...e.bitmap, width: item.width, height: item.height } };
     }
+    // O vídeo tem o tamanho da própria instância; item que não existe (ou não é vídeo) tira o elemento.
+    if (e.video) return videos.has(e.video.mediaId) ? e : null;
     if (e.instance) {
       const item = resolveItem(e.instance.symbolId);
       if (!item) return null;

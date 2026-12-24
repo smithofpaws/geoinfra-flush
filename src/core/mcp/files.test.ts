@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDocument } from '../document';
+import { createDocument, FACTORY_FRAME_SOUND } from '../document';
 import { FACTORY_EXPORT_PREFS, EXPORT_ALERTS, type ExportPrefs } from '../exportDialog';
 import { exportAreaSizes, exportPlan, exportSource } from '../exportImage';
 import { gifMovieOf } from '../gifExport';
@@ -275,12 +275,12 @@ describe('export_movie', () => {
     expect(err({ path: 'C:\\out\\a.swf', animation: 1 })).toBe("Invalid arguments: swf has no options (it uses the document's Publish Settings).");
     // Fábrica: Width 320, Maintain aspect ratio marcada (Height 233 = 320 x 400 / 550), Quality 100.
     const factory = ok({ path: 'C:\\out\\a.webm' });
-    expect(factory.request).toEqual({ format: 'webm', size: { width: 320, height: 233 }, quality: 100 });
-    expect(factory.options).toEqual({ width: 320, height: 233, quality: 100 });
-    expect(ok({ path: 'C:\\out\\a.webm', width: 160 }).request).toEqual({ format: 'webm', size: { width: 160, height: 116 }, quality: 100 });
+    expect(factory.request).toEqual({ format: 'webm', size: { width: 320, height: 233 }, quality: 100, sound: 'disable' });
+    expect(factory.options).toEqual({ width: 320, height: 233, quality: 100, sound: 'disable' });
+    expect(ok({ path: 'C:\\out\\a.webm', width: 160 }).request).toEqual({ format: 'webm', size: { width: 160, height: 116 }, quality: 100, sound: 'disable' });
     expect(ok({ path: 'C:\\out\\a.mp4', height: 200 }).request).toMatchObject({ format: 'mp4', size: { width: 275, height: 200 } });
     const both = ok({ path: 'C:\\out\\a.webm', width: 100, height: 300, quality: 40 });
-    expect(both.request).toEqual({ format: 'webm', size: { width: 100, height: 300 }, quality: 40 });
+    expect(both.request).toEqual({ format: 'webm', size: { width: 100, height: 300 }, quality: 40, sound: 'disable' });
     const movie = videoMovieOf(doc, 'webm', { width: 100, height: 300 }, 40);
     expect([both.width, both.height, both.frames]).toEqual([movie.width, movie.height, movie.frameCount]);
     // O MP4 grava lados pares (encodedVideoSize): o tamanho do resultado é o gravado.
@@ -301,6 +301,23 @@ describe('export_movie', () => {
     expect(err({ path: 'C:\\out\\a.webm' }, env({ videoFormats: [] }))).toBe('This computer cannot encode WebM video. Use GIF or SWF.');
     expect(err({ path: 'C:\\out\\a.avi' })).toBe('Invalid arguments: path must end with .swf, .gif, .mp4 or .webm.');
     expect(err({ path: 'a.gif' })).toBe('Invalid arguments: path must be absolute.');
+  });
+
+  it('export_movie: sound em MP4 e WebM, a proposta por todas as cenas e o erro nos outros formatos', () => {
+    const item = { kind: 'sound', id: 's', name: 's', rate: 1, bits: 8, stereo: true, sampleCount: 10, samples: new Uint8Array(20) } as const;
+    const base = createDocument('a');
+    const [layer] = base.timelines[0]!.layers;
+    const keyframes = layer!.keyframes.map((k) => ({ ...k, sound: { ...FACTORY_FRAME_SOUND, mediaId: 's' } }));
+    // O som só está na segunda cena.
+    const doc = { ...base, media: [item], timelines: [base.timelines[0]!, { name: 'Scene 2', layers: [{ ...layer!, keyframes }] }] };
+    const w = worldOf([openDoc(1, doc)]);
+    const movie = (args: Record<string, unknown>) => ok({ path: 'C:\\out\\a.webm', ...args }, env(), w);
+    expect(movie({}).request).toMatchObject({ sound: 'stereo' });
+    expect(movie({ path: 'C:\\out\\a.mp4', sound: 'mono' }).request).toMatchObject({ sound: 'mono' });
+    expect(movie({ sound: 'disable' }).options).toMatchObject({ sound: 'disable' });
+    expect(err({ path: 'C:\\out\\a.webm', sound: 'Stereo' })).toBe('Invalid arguments: sound must be "disable", "mono" or "stereo".');
+    expect(err({ sound: 'mono' })).toBe('Invalid arguments: sound is only for mp4 and webm.');
+    expect(err({ path: 'C:\\out\\a.swf', sound: 'mono' })).toBe("Invalid arguments: swf has no options (it uses the document's Publish Settings).");
   });
 
   it('export_movie: todas as cenas e o documento de trás', () => {
@@ -326,9 +343,12 @@ describe('export_html', () => {
     expect(plain).toMatchObject({ kind: 'html', document: 1, path: 'C:\\out\\a.html', overwrite: false, options: { title: 'a', fitToWindow: true }, width: 550, height: 400, frames: 1 });
     expect(ok({ path: 'C:\\out\\Aula 02.htm' }).options.title).toBe('Aula 02');
     // O que a janela lembra manda no padrão; o argumento manda sobre ele.
-    const off = env({ exportPrefs: { ...FACTORY_EXPORT_PREFS, html: { fitToWindow: false } } });
+    const off = env({ exportPrefs: { ...FACTORY_EXPORT_PREFS, html: { fitToWindow: false, includeSound: false } } });
     expect(ok({}, off).options.fitToWindow).toBe(false);
     expect(ok({ fitToWindow: true }, off).options.fitToWindow).toBe(true);
+    // O Include sound do mesmo jeito: ligado de fábrica, o lembrado no padrão, o pedido por cima.
+    expect([plain.options.includeSound, ok({}, off).options.includeSound, ok({ includeSound: true }, off).options.includeSound, ok({ includeSound: false }).options.includeSound]).toEqual([true, false, true, false]);
+    expect(err({ includeSound: 'sim' })).toBe('Invalid arguments: includeSound must be a boolean.');
     expect(ok({ title: 'Minha <aula>', fitToWindow: false, overwrite: true })).toMatchObject({ overwrite: true, options: { title: 'Minha <aula>', fitToWindow: false } });
     // O documento de trás e todas as cenas.
     const doc = createDocument('a');
@@ -359,6 +379,7 @@ describe('export_html', () => {
       storedFrames: 1,
       title: 'a',
       fitToWindow: true,
+      includeSound: true,
       bytes: 1234,
       output: ['a.html: written, 1.2 KB (movie 1.0 KB, bitmaps 0 bytes, fonts 0 bytes, player 200 bytes).'],
     });

@@ -2,15 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import type { ExportHtmlRequest } from '../exportActions';
 
 /**
- * A janela Export HTML Canvas (extensão do Flush): Title (o título da página, proposto pelo nome do arquivo) e a caixa Fit to window (o canvas ocupa a janela mantendo a proporção do palco).
+ * A janela Export HTML Canvas (extensão do Flush): Title (o título da página, proposto pelo nome do arquivo) a caixa Fit to window (o canvas ocupa a janela mantendo a proporção do palco) e a Include sound (os sons vão na página).
  * Enter = OK e Esc = Cancel. Modal dentro da janela, com as classes da Export Image; cores só pelos tokens de styles.css.
  */
 export function ExportHtmlDialog({ request }: { request: ExportHtmlRequest }) {
   const [title, setTitle] = useState(request.title);
   const [fit, setFit] = useState(request.fitToWindow);
+  const [sound, setSound] = useState(request.includeSound);
   const closed = useRef(false);
-  const latest = useRef({ title, fit });
-  latest.current = { title, fit };
+  const latest = useRef({ title, fit, sound });
+  latest.current = { title, fit, sound };
 
   const cancel = () => {
     if (closed.current) return;
@@ -20,7 +21,7 @@ export function ExportHtmlDialog({ request }: { request: ExportHtmlRequest }) {
   const ok = () => {
     if (closed.current) return;
     closed.current = true;
-    request.answer({ title: latest.current.title, fitToWindow: latest.current.fit });
+    request.answer({ title: latest.current.title, fitToWindow: latest.current.fit, includeSound: latest.current.sound });
   };
 
   useEffect(() => {
@@ -64,6 +65,10 @@ export function ExportHtmlDialog({ request }: { request: ExportHtmlRequest }) {
             <label className="exp-check">
               <input type="checkbox" data-field="fit" checked={fit} onChange={(e) => setFit(e.target.checked)} />
               Fit to window
+            </label>
+            <label className="exp-check">
+              <input type="checkbox" data-field="sound" checked={request.hasSound && sound} disabled={!request.hasSound} onChange={(e) => setSound(e.target.checked)} />
+              Include sound
             </label>
           </div>
         </div>

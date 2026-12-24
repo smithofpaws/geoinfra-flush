@@ -9,6 +9,7 @@ import { gridApply } from './fixedMatrix';
 import { segmentBounds, type Box, type Segment } from './geometry';
 import { groupBounds, instanceRegistration, isEmptyInstance, isLoopBlank, placedElement, placedFrame, type PlacedFrame } from './group';
 import { bitmapBox } from './bitmap';
+import { videoBox } from './embeddedVideo';
 import { strokeJoin, strokeMiter, shapeBounds, type Shape, type Stroke } from './shape';
 import type { StrokeBatch } from './strokePaint';
 import { drawnThickness, isHairline } from './strokeStyle';
@@ -139,6 +140,10 @@ function build(e: FrameElement, pixel: number, layoutOf: LayoutOf | undefined, d
   }
   if (e.bitmap) {
     const box = bitmapBox(e);
+    return box && grown(box, pixel);
+  }
+  if (e.video) {
+    const box = videoBox(e);
     return box && grown(box, pixel);
   }
   const plan = rasterOf(e, false);

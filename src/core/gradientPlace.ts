@@ -3,7 +3,7 @@
 // imutável: só troca o Fill/Stroke das arestas, nunca a geometria.
 
 import type { Matrix } from './affine';
-import { boxMatrix, circleMatrix, withMatrix, type Gradient } from './gradient';
+import { boxMatrix, circleMatrix, withMatrix, type Gradient, gradientLookKey } from './gradient';
 import { barBitmapFill, bitmapCenteredAt, lockedBitmapMatrix, type BarBitmap } from './bitmapFill';
 import { gridMatrix } from './fixedMatrix';
 import { halfDownTwips, segmentBounds, type Box, type Point, type Segment } from './geometry';
@@ -58,18 +58,19 @@ function paintMatrix(g: Gradient, box: Box, segs: readonly Segment[], extra: num
  * maior distância às âncoras e controles (radial; `oval`: ovalRadialRadius); bitmap: 1:1 centrado nessa caixa (`lock`: a matriz travada
  * dividida por 20; `brush`: como veio, a base centrada na origem do palco). Traço: caixa das arestas com traço mais meia
  * espessura (linear) ou maior distância + e/2 (radial; `oval`: f(M) + e/2). `penSegment`: traço sem a espessura, radial = meia
- * diagonal. Sem gradiente nem bitmap, a própria forma.
+ * diagonal. Traço de bitmap: 1:1 centrado na caixa das arestas com ele, sem a espessura; com `penSegment` fica na base (penSegmentOver o põe no lugar).
+ * Sem gradiente nem bitmap, a própria forma.
  */
 export function fitDrawnPaints(
   shape: Shape,
   rule: { oval?: number; penSegment?: true; /** os preenchimentos com esta matriz, como está (Lock Fill do Brush) */ lock?: Matrix; /** o bitmap fica como veio (Brush) */ brush?: true } = {},
 ): Shape {
-  if (!shape.edges.some((e) => e.left?.gradient || e.right?.gradient || e.stroke?.gradient || e.left?.bitmap || e.right?.bitmap)) return shape;
+  if (!shape.edges.some((e) => e.left?.gradient || e.right?.gradient || e.stroke?.gradient || e.left?.bitmap || e.right?.bitmap || e.stroke?.bitmap)) return shape;
   const fills = new Map<Fill, Fill>();
   const strokes = new Map<Stroke, Stroke>();
   for (const e of shape.edges) {
     for (const f of [e.left, e.right]) if ((f?.gradient || f?.bitmap) && !fills.has(f)) fills.set(f, f);
-    if (e.stroke?.gradient && !strokes.has(e.stroke)) strokes.set(e.stroke, e.stroke);
+    if ((e.stroke?.gradient || e.stroke?.bitmap) && !strokes.has(e.stroke)) strokes.set(e.stroke, e.stroke);
   }
   for (const f of fills.keys()) {
     const segs = shape.edges.filter((e) => e.left === f || e.right === f).map((e) => e.seg);
@@ -84,6 +85,11 @@ export function fitDrawnPaints(
   for (const t of strokes.keys()) {
     const segs = shape.edges.filter((e) => e.stroke === t).map((e) => e.seg);
     const box = boxOfSegs(segs)!;
+    if (t.bitmap) {
+      // O bitmap do traço fica no meio do próprio desenho, sem a espessura; o segmento da Pen espera o que já havia (penSegmentOver).
+      if (!rule.penSegment) strokes.set(t, centeredStroke(t, boxCenter(box)));
+      continue;
+    }
     const half = rule.penSegment ? 0 : t.thickness / 2;
     let radius: number | undefined;
     if (rule.oval !== undefined) radius = ovalRadialRadius(rule.oval);
@@ -97,6 +103,49 @@ export function fitDrawnPaints(
     stroke: e.stroke && (strokes.get(e.stroke) ?? e.stroke),
   }));
   return { edges };
+}
+
+/** O traço (com o bitmap na base da barra) com o bitmap centrado em `c`. */
+export function centeredStroke(stroke: Stroke, c: Point): Stroke {
+  return stroke.bitmap ? { ...stroke, bitmap: bitmapCenteredAt({ color: stroke.color, bitmap: stroke.bitmap }, c).bitmap! } : stroke;
+}
+
+/**
+ * O traço com o bitmap (na base da barra) centrado na caixa de TODAS as arestas de `whole`, com ou sem traço, sem a espessura: o que o original faz ao pôr
+ * o bitmap num traço que já existe (Color e Ink Bottle). Sem bitmap ou com `whole` vazia, o próprio traço.
+ */
+export function centeredStrokeBitmap(stroke: Stroke, whole: Shape): Stroke {
+  const box = stroke.bitmap ? boxOfSegs(whole.edges.map((e) => e.seg)) : null;
+  return box ? centeredStroke(stroke, boxCenter(box)) : stroke;
+}
+
+/**
+ * O ponto em que a Pen centra o bitmap de um segmento, pelo que a forma já tinha: [0, 0] (a origem) numa forma vazia; senão o meio da caixa do desenho ligado
+ * (vértices em comum) que tem a primeira aresta, trocada pela do mais de fora que o contém. Com ou sem traço.
+ */
+export function penBitmapAnchor(before: Shape): Point {
+  const parent = new Map<string, string>();
+  const find = (k: string): string => {
+    let at = k;
+    for (let p = parent.get(at); p !== undefined && p !== at; p = parent.get(at)) at = p;
+    if (at !== k) parent.set(k, at);
+    return at;
+  };
+  const key = (p: Point) => `${p[0]},${p[1]}`;
+  for (const e of before.edges) {
+    const [a, b] = [find(key(e.seg.a)), find(key(e.seg.b))];
+    if (!parent.has(a)) parent.set(a, a);
+    parent.set(b, a);
+  }
+  const boxes = new Map<string, Box>();
+  for (const e of before.edges) {
+    const k = find(key(e.seg.a));
+    boxes.set(k, union(boxes.get(k) ?? null, segmentBounds(e.seg)));
+  }
+  let box = boxes.values().next().value;
+  if (!box) return [0, 0];
+  for (const other of boxes.values()) if (other.minX <= box.minX && other.minY <= box.minY && other.maxX >= box.maxX && other.maxY >= box.maxY) box = other;
+  return boxCenter(box);
 }
 
 /** Ink Bottle: o traço na caixa das arestas `segs` mais a meia espessura; linear e radial com a mesma matriz (elipse). */
@@ -167,12 +216,14 @@ export function fitBucketFill(fill: Fill, region: readonly Segment[], click: Poi
  * dela (linear) ou ao círculo da maior distância (radial). `keep`: o lado que já tem gradiente fica com a matriz dele.
  * Devolve sideKey → Fill (um objeto por região).
  */
-export function fittedSideFills(shape: Shape, sides: ReadonlySet<string> | 'all', g: Gradient, keep: boolean, solid?: string): Map<string, Fill> {
+export function fittedSideFills(shape: Shape, sides: ReadonlySet<string> | 'all', g: Gradient, keep: boolean, solid?: string, others = false): Map<string, Fill> {
   const out = new Map<string, Fill>();
   for (const face of shapeFaces(shape)) {
     const inFace: EdgeSide[] = face.loops.flat();
     const mine = inFace.filter((es) => sides === 'all' || sides.has(sideKey(es)));
     if (!mine.length) continue;
+    // `others`: a região que já tem este gradiente (sem contar a matriz) fica inteira como está.
+    if (others && mine.some((es) => { const old = shape.edges[es.edge]![es.side]?.gradient; return !!old && gradientLookKey(old) === gradientLookKey(g); })) continue;
     const segs = inFace.map((es) => directedSeg(shape, es));
     const box = boxOfSegs(segs)!;
     const fresh: Fill = { color: g.stops[0]!.color, gradient: paintMatrix(g, box, segs, 0), ...(solid ? { solid } : {}) };
@@ -190,13 +241,14 @@ export function fittedSideFills(shape: Shape, sides: ReadonlySet<string> | 'all'
  * Repintar com bitmap: para cada região (shapeFaces) com lados em `sides` ('all' = todas), o bitmap 1:1 centrado na caixa dela (a caixa
  * exata das arestas, buracos incluídos). Devolve sideKey → Fill (um objeto por região).
  */
-export function fittedSideBitmapFills(shape: Shape, sides: ReadonlySet<string> | 'all', bar: BarBitmap): Map<string, Fill> {
+export function fittedSideBitmapFills(shape: Shape, sides: ReadonlySet<string> | 'all', bar: BarBitmap, others = false): Map<string, Fill> {
   const out = new Map<string, Fill>();
   const base = barBitmapFill(bar);
   for (const face of shapeFaces(shape)) {
     const inFace: EdgeSide[] = face.loops.flat();
     const mine = inFace.filter((es) => sides === 'all' || sides.has(sideKey(es)));
     if (!mine.length) continue;
+    if (others && mine.some((es) => shape.edges[es.edge]![es.side]?.bitmap?.mediaId === bar.mediaId)) continue;
     const fresh = bitmapCenteredAt(base, boxCenter(boxOfSegs(inFace.map((es) => directedSeg(shape, es)))!));
     for (const es of mine) out.set(sideKey(es), fresh);
   }

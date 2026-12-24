@@ -33,8 +33,8 @@ export interface ExportProbeStats {
 declare global {
   interface Window {
     probeExport?: {
-      /** worker false = o caminho de hoje (GIF: gifBytes síncrono sem janela; vídeo: encodeVideo na janela com a janela de progresso; SWF por exportSwf e imagem por exportBytes, na janela). hash false = sem frameHash (as medidas). */
-      set(o: { worker?: boolean; hash?: boolean }): void;
+      /** worker false = o caminho de hoje (GIF: gifBytes síncrono sem janela; vídeo: encodeVideo na janela com a janela de progresso; SWF por exportSwf e imagem por exportBytes, na janela). hash false = sem frameHash (as medidas). audio false = o vídeo como numa máquina sem encoder de áudio. */
+      set(o: { worker?: boolean; hash?: boolean; audio?: boolean }): void;
       stats(): ExportProbeStats;
       reset(): void;
     };
@@ -44,6 +44,7 @@ declare global {
 let installed = false;
 let workerOn = true;
 let hashOn = true;
+let audioOn = true;
 let runs: ExportRunStats[] = [];
 let windows: string[] = [];
 let started = 0;
@@ -54,6 +55,8 @@ let spare = 0;
 export const exportWorkerOn = (): boolean => workerOn;
 /** Os hashes dos quadros só são calculados com a sonda instalada e o hash ligado (de fábrica na sonda). */
 export const exportHashFrames = (): boolean => installed && hashOn;
+/** Há encoder de áudio para o vídeo (de fábrica); só a sonda finge que não. */
+export const exportAudioOn = (): boolean => audioOn;
 
 export function noteExportRun(run: ExportRunStats): void {
   if (installed) runs.push(run);
@@ -93,6 +96,7 @@ export function installExportProbe(): void {
     set(o) {
       if (o.worker !== undefined) workerOn = o.worker;
       if (o.hash !== undefined) hashOn = o.hash;
+      if (o.audio !== undefined) audioOn = o.audio;
     },
     stats: exportProbeStats,
     reset: resetExportProbe,

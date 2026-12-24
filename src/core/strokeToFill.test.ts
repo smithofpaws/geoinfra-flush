@@ -148,3 +148,24 @@ describe('strokeOutlineLoops com minWidth', () => {
     expect(dflt.maxY - dflt.minY).toBeCloseTo(CLF_MIN_WIDTH_PX, 6);
   });
 });
+
+describe('o traço com bitmap', () => {
+  const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 10, ty: 20 };
+  const tiled = withStroke({ color: '#00000000', bitmap: { mediaId: 'media-1', matrix } });
+  const bitmapsOf = (shape: Shape) => [...new Set(shape.edges.flatMap((e) => [e.left, e.right]).flatMap((f) => (f?.bitmap ? [f.bitmap.matrix] : [])))];
+  const converted = (stroke: Stroke) => {
+    const shape = lineShape([0, 0], [100, 0], stroke);
+    return convertLinesToFillsShape(shape, selectAll(shape).parts)!.shape;
+  };
+
+  it('vira preenchimento com a mesma matriz', () => {
+    expect(bitmapsOf(converted(tiled))).toEqual([matrix]);
+  });
+
+  it('no Dotted é um preenchimento por ponto, com a matriz deslocada pelo centro dele', () => {
+    const found = bitmapsOf(converted({ ...tiled, pattern: { kind: 'dotted', space: 40 } }));
+    expect(found.length).toBeGreaterThan(1);
+    expect(found.every((m) => Math.abs(m.ty - matrix.ty) < 0.05)).toBe(true);
+    expect(new Set(found.map((m) => m.tx)).size).toBe(found.length);
+  });
+});

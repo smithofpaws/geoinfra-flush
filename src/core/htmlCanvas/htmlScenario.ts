@@ -1,7 +1,7 @@
 // Export HTML Canvas: documentos montados no teste (e só nele): forma parada, Classic Tween de instância, Movie Clip de quatro quadros, Movie Clip dentro de Movie Clip, Button dentro de
 // Movie Clip, campo Input e campo com link. Nada daqui entra no app.
 import { IDENTITY, type Matrix } from '../affine';
-import { blankKeyframe, createDocument, createLayer, type BitmapItem, type Doc, type FrameElement, type InstanceRef, type Keyframe, type Layer, type SymbolItem, type SymbolType, type Timeline } from '../document';
+import { blankKeyframe, createDocument, createLayer, type BitmapItem, type Doc, type FrameElement, type InstanceRef, type Keyframe, type Layer, type SymbolItem, type SymbolType, type Timeline, type MediaItem } from '../document';
 import { screensDocument } from '../screensScenario';
 import { resolveInstances } from '../symbol';
 import { emptyShape, rectangleShape, type Shape } from '../shape';
@@ -101,4 +101,14 @@ export function slidesDocument(): Doc {
   };
   const screens = base.screens!.screens.map((s) => (s.timeline && own[s.name] ? { ...s, timeline: own[s.name]! } : s));
   return resolveInstances({ ...base, library: [mc, btn], media: [media], screens: { ...base.screens!, screens } });
+}
+
+/** Uma apresentação de telas Slide dadas pela mãe (null = a raiz, a primeira), com a mídia e a Library. */
+export function deckDocument(screens: readonly { readonly name: string; readonly parent: string | null; readonly timeline: Timeline }[], media: readonly MediaItem[], library: readonly SymbolItem[] = [], frameRate = 10): Doc {
+  const idOf = (name: string): string => `screen-${screens.findIndex((s) => s.name === name) + 1}`;
+  const tree = {
+    sceneName: 'Scene 1',
+    screens: screens.map((s, i) => ({ id: idOf(s.name), name: s.name, parent: s.parent === null ? null : idOf(s.parent), screenType: 'Slide' as const, matrix: at(0, 0), params: [], ...(i ? { timeline: s.timeline } : {}) })),
+  };
+  return resolveInstances({ ...createDocument(), frameRate, media: [...media], timelines: [screens[0]!.timeline], screens: tree, ...(library.length ? { library: [...library] } : {}) });
 }

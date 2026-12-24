@@ -5,13 +5,15 @@ import { emptyShape } from './shape';
 import { sampleField, textElement } from './text/fixtures';
 import type { StepAction } from './historyPanel';
 import { currentKeys } from './multiFrame';
-import { commitStageSelection, stageSelectionBox } from './multiLayer';
-import type { PlacedSelection } from './selection';
+import { commitStageSelection, selectAllOnLayers, stageSelectionBox } from './multiLayer';
+import { buildFrameScene } from './frameScenario';
+import { placeStageSelection, type PlacedSelection } from './selection';
 import {
   STAGE_CONTEXT_MENUS,
   STAGE_MENU_OUT_OF_SCOPE,
   STAGE_MENU_ROUTES,
   stageBreakApartAction,
+  stageSelectionBreakApartAction,
   stageContextMenu,
   stageContextMode,
   stageContextPick,
@@ -111,7 +113,7 @@ describe('stageMenuTarget', () => {
   });
 
   it('o tamanho das listas é o do original: 15, 25, 26, 24, 24, 37, 28 e, do texto, 29, 21 e 9', () => {
-    expect(Object.fromEntries(Object.entries(STAGE_CONTEXT_MENUS).map(([k, v]) => [k, v.length]))).toEqual({ empty: 15, shape: 25, group: 26, drawingObject: 24, mixed: 24, instance: 37, bitmap: 28, staticText: 29, dynamicText: 21, textEdit: 9 });
+    expect(Object.fromEntries(Object.entries(STAGE_CONTEXT_MENUS).map(([k, v]) => [k, v.length]))).toEqual({ empty: 15, shape: 25, group: 26, drawingObject: 24, mixed: 24, instance: 37, bitmap: 28, video: 28, staticText: 29, dynamicText: 21, textEdit: 9 });
   });
 });
 
@@ -275,6 +277,24 @@ describe('stageBreakApartAction', () => {
     // Grupo e Drawing Object juntos: o menu principal.
     const both = start([['selectall']]);
     expect(stageBreakApartAction(content, { lifted: both.selection!.lifted, groups: both.selection!.groups ?? [] })).toBe('modify.breakApart');
+  });
+});
+
+describe('stageSelectionBreakApartAction', () => {
+  it('stageSelectionBreakApartAction: Ungroup só se toda parte é de grupos comuns; uma parte dá o mesmo que stageBreakApartAction', () => {
+    const { doc } = buildFrameScene([
+      ['oval', [330, 40, 430, 120], '#0000ff', '#000000'], ['selectall'], ['group'], ['deselect'],
+      ['layer'],
+      ['oval', [40, 280, 140, 360], '#ffcc00', '#000000'], ['selectall'], ['group'], ['deselect'],
+      ['rect', [200, 150, 400, 300], '#00ff00', '#000000'],
+    ]);
+    const all = selectAllOnLayers(doc, 0).selection!;
+    // O desenho solto da camada de cima vem junto: o menu principal.
+    expect(stageSelectionBreakApartAction(doc, all)).toBe('modify.breakApart');
+    const groups = placeStageSelection(0, [0, 1].map((layer) => ({ layer, selection: groupsOnly(frameContentAt(doc, layer, 0)!.shape, [0]) })), 0)!;
+    expect(stageSelectionBreakApartAction(doc, groups)).toBe('modify.ungroup');
+    const one = placeStageSelection(0, [{ layer: 1, selection: groupsOnly(frameContentAt(doc, 1, 0)!.shape, [0]) }], 1)!;
+    expect(stageSelectionBreakApartAction(doc, one)).toBe(stageBreakApartAction(frameContentAt(doc, 1, 0)!, groupsOnly(frameContentAt(doc, 1, 0)!.shape, [0])));
   });
 });
 

@@ -4,7 +4,7 @@
 //. Código puro e imutável; o gesto reusa as zonas e as
 // matrizes (freeTransform.ts).
 
-import { applyMatrix, IDENTITY, invert, isIdentity, scaleAbout, type Matrix } from './affine';
+import { applyMatrix, compose, IDENTITY, invert, isIdentity, scaleAbout, translation, type Matrix } from './affine';
 import type { FrameContent, FrameElement } from './document';
 import { applyProjective, distortQuad, distortShape, isStrictlyConvex, projectiveFromQuads, quadOrientation, type Projective } from './distort';
 import {
@@ -459,6 +459,28 @@ export type SizeAxis = 'w' | 'h';
 const roundHalfUp = (v: number): number => Math.floor(v + 0.5 + 1e-7);
 
 /**
+ * A conta 16.16 do W/H num elemento: fx/fy = fator em 1/65536 (null = eixo parado), left/top = a borda da caixa em twips; `keepTranslation` = o
+ * ponto de registro fica (instância sozinha). Identidade → sem a chave `matrix`.
+ */
+export function scaleElementFixed(e: FrameElement, fx: number | null, fy: number | null, left: number, top: number, keepTranslation = false): FrameElement {
+  const g = gridMatrix(e.matrix ?? IDENTITY);
+  let [A, B, C, D] = [g.a, g.b, g.c, g.d].map((v) => roundHalfUp(v * FIXED_ONE)) as [number, number, number, number];
+  let [TX, TY] = [roundHalfUp(g.tx * 20), roundHalfUp(g.ty * 20)];
+  if (fx !== null) {
+    A = roundHalfUp((fx * A) / FIXED_ONE);
+    C = roundHalfUp((fx * C) / FIXED_ONE);
+    if (!keepTranslation) TX = roundHalfUp((fx * TX) / FIXED_ONE) + left - roundHalfUp((fx * left) / FIXED_ONE);
+  }
+  if (fy !== null) {
+    B = roundHalfUp((fy * B) / FIXED_ONE);
+    D = roundHalfUp((fy * D) / FIXED_ONE);
+    if (!keepTranslation) TY = roundHalfUp((fy * TY) / FIXED_ONE) + top - roundHalfUp((fy * top) / FIXED_ONE);
+  }
+  const next: Matrix = { a: A / FIXED_ONE, b: B / FIXED_ONE, c: C / FIXED_ONE, d: D / FIXED_ONE, tx: TX / 20, ty: TY / 20 };
+  return isIdentity(next) ? withoutMatrix(e) : { ...e, matrix: next };
+}
+
+/**
  * W/H na conta do original, alvos em twips inteiros: `target.w`/`target.h` = largura/altura alvo da caixa da seleção
  * (selectionBox). Para cada eixo pedido e diferente do atual, f = arred(65536·alvo/atual) e, em cada elemento selecionado, com
  * A..D, TX, TY = gridMatrix(e.matrix ?? IDENTITY) em unidades: W → A' = arred(f·A/65536), C' = arred(f·C/65536),
@@ -485,24 +507,7 @@ export function resizeSelectionToTwips(content: FrameContent, sel: FrameSelectio
   // Numa instância sozinha o ponto de registro (a translação) fica parado.
   const only = sel.groups.length === 1 ? content.elements[sel.groups[0]!] : undefined;
   const registrationStays = !!only && isSymbolLike(only);
-  const elements = content.elements.map((e, i) => {
-    if (!picked.has(i)) return e;
-    const g = gridMatrix(e.matrix ?? IDENTITY);
-    let [A, B, C, D] = [g.a, g.b, g.c, g.d].map((v) => roundHalfUp(v * FIXED_ONE)) as [number, number, number, number];
-    let [TX, TY] = [roundHalfUp(g.tx * 20), roundHalfUp(g.ty * 20)];
-    if (fx !== null) {
-      A = roundHalfUp((fx * A) / FIXED_ONE);
-      C = roundHalfUp((fx * C) / FIXED_ONE);
-      if (!registrationStays) TX = roundHalfUp((fx * TX) / FIXED_ONE) + left - roundHalfUp((fx * left) / FIXED_ONE);
-    }
-    if (fy !== null) {
-      B = roundHalfUp((fy * B) / FIXED_ONE);
-      D = roundHalfUp((fy * D) / FIXED_ONE);
-      if (!registrationStays) TY = roundHalfUp((fy * TY) / FIXED_ONE) + top - roundHalfUp((fy * top) / FIXED_ONE);
-    }
-    const next: Matrix = { a: A / FIXED_ONE, b: B / FIXED_ONE, c: C / FIXED_ONE, d: D / FIXED_ONE, tx: TX / 20, ty: TY / 20 };
-    return isIdentity(next) ? withoutMatrix(e) : { ...e, matrix: next };
-  });
+  const elements = content.elements.map((e, i) => (picked.has(i) ? scaleElementFixed(e, fx, fy, left, top, registrationStays) : e));
   if (elements.every((e, i) => e === content.elements[i])) return null;
   // A seleção múltipla leva a caixa e o ponto pela mesma escala, com o canto de cima à esquerda parado.
   const about = scaleAbout([left / 20, top / 20], (fx ?? FIXED_ONE) / FIXED_ONE, (fy ?? FIXED_ONE) / FIXED_ONE);
@@ -588,6 +593,46 @@ export function removeElementTransform(e: FrameElement): FrameElement {
   if (tx === 0 && ty === 0) return withoutMatrix(e);
   if (m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1 && m.tx === tx && m.ty === ty) return e;
   return { ...e, matrix: { a: 1, b: 0, c: 0, d: 1, tx, ty } };
+}
+
+/** A inversa da parte linear; null se é a identidade (a sobra de ponto flutuante de um Remove Transform também) ou não tem inversa. */
+function undoableLinear(m: Matrix): Matrix | null {
+  const near = Math.abs(m.a - 1) < 1e-9 && Math.abs(m.b) < 1e-9 && Math.abs(m.c) < 1e-9 && Math.abs(m.d - 1) < 1e-9;
+  return near ? null : invert({ ...m, tx: 0, ty: 0 });
+}
+
+/**
+ * A parte solta levantada volta à forma do momento da seleção: o inverso da parte linear da transformação aplicada depois
+ * (`lifted.transform.applied`), em volta do centro da caixa dela (sem traço) truncado para baixo ao twip. O mesmo objeto se não há nada
+ * aplicado, se a aplicada é a identidade ou não tem inversa.
+ */
+export function removeLooseTransform(content: FrameContent, sel: FrameSelection): LiftedSelection {
+  const applied = sel.lifted.transform?.applied;
+  if (!applied) return sel.lifted;
+  const inv = undoableLinear(applied);
+  const box = inv && selectionBox(content, { lifted: sel.lifted, groups: [] });
+  if (!inv || !box) return sel.lifted;
+  const cut = (v: number): number => Math.floor(v * 20 + 1e-6) / 20;
+  const [cx, cy] = [cut((box.minX + box.maxX) / 2), cut((box.minY + box.maxY) / 2)];
+  return transformSelection(sel.lifted, compose(translation(cx, cy), compose(inv, translation(-cx, -cy))));
+}
+
+/** Alguma parte solta levantada tem transformação aplicada que removeLooseTransform desfaz. */
+export function looseTransformed(sel: FrameSelection | null): boolean {
+  const applied = sel && hasShapeParts(sel) ? sel.lifted.transform?.applied : undefined;
+  return !!applied && !!undoableLinear(applied);
+}
+
+/**
+ * Remove Transform numa camada: removeTransformOnFrame nos elementos e removeLooseTransform na forma solta. null = nem elemento nem forma
+ * solta transformada. Nada a desfazer: o mesmo `content` e a mesma seleção (quem chama grava o passo vazio).
+ */
+export function removeSelectionTransform(content: FrameContent, sel: FrameSelection | null): FrameEdit | null {
+  if (!sel || (!removeTransformEnabled(sel) && !looseTransformed(sel))) return null;
+  const elements = removeTransformOnFrame(content, sel) ?? { content, selection: sel };
+  if (!looseTransformed(sel)) return elements;
+  const lifted = removeLooseTransform(content, sel);
+  return { content: elements.content, selection: { ...elements.selection!, lifted } };
 }
 
 /**

@@ -255,7 +255,8 @@ function elementsMarkup(w: Writer, elements: readonly FrameElement[], at: Place,
   let out = '';
   for (const e of effects ? applyColorEffects(visible) : visible) {
     // Símbolo vazio (o circulinho do palco) e instância que só existe como raster de Alpha/Erase fora de um Layer não saem.
-    if (isEmptyInstance(e) || rasterOf(e, insideLayer) === 'skip') continue;
+    // O vídeo embutido não sai.
+    if (e.video || isEmptyInstance(e) || rasterOf(e, insideLayer) === 'skip') continue;
     const inner: Place = { matrix: e.matrix ? compose(at.matrix, e.matrix) : at.matrix, inInstance: at.inInstance || e.instance !== undefined };
     const body = (e.text && w.fonts ? textMarkup(w, e, inner) : '') + shapeMarkup(w, e.shape, inner) + elementsMarkup(w, e.elements, inner, childInsideLayer(e, insideLayer), false);
     if (!body) continue;

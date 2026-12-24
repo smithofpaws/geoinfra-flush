@@ -1,5 +1,6 @@
 // Testes do painel Transform: a conta de cada campo, os botões, a janela Scale and Rotate e a memória do painel. O que o original fez fica em
 // aqui estão as regras com cenas montadas por buildSymbolScene.
+import { marqueeOnLayers, stageSelectionBox } from './multiLayer';
 import { describe, expect, it } from 'vitest';
 import { compose, IDENTITY, rotateAbout, scaleAbout, type Matrix } from './affine';
 import { frameContentAt, type Doc } from './document';
@@ -547,5 +548,21 @@ describe('passos de Desfazer, regra no core e imutabilidade', () => {
       expect(() => transformPanelDuplicate(s.doc, s.selection!, { ...ONE, width: 150 })).not.toThrow();
       expect(() => scaleAndRotateStage(s.doc, s.selection!, 150, 45)).not.toThrow();
     }
+  });
+});
+
+describe('Scale and Rotate em várias camadas', () => {
+  it('scaleAndRotateStage em várias camadas: em volta do centro truncado, sem o ponto movido', () => {
+    const s = buildSymbolScene([['rect', [100, 100, 200, 200], '#ff0000', '#000000'], ['layer'], ['rect', [300, 100, 401, 200], '#00ff00', '#000000']]);
+    const sel = marqueeOnLayers(s.doc, 0, { left: 50, top: 50, right: 450, bottom: 250 }, null).selection!;
+    const before = stageSelectionBox(s.doc, sel)!;
+    const edit = scaleAndRotateStage(s.doc, { ...sel, pivot: [0, 0] }, 100, 180)!;
+    const after = stageSelectionBox(edit.doc, edit.selection!)!;
+    expect(after.minX).toBeCloseTo(before.minX, 1);
+    expect(after.minY).toBeCloseTo(before.minY, 1);
+    expect(edit.selection!.pivot).toBeUndefined();
+    expect(edit.current).toBe(1);
+    expect(sel.layer).toBe(0);
+    expect(edit.selection!.layer).toBe(edit.current);
   });
 });

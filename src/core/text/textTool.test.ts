@@ -7,7 +7,7 @@ import { fakeEnvironment, sampleField, sampleRun, textElement } from './fixtures
 import { textOf } from './field';
 import {
   PASTED_TEXT_AREA_WIDTH, TEXT_TOOL_FACTORY, addTextElement, enterByDoubleClick, exitTextEdit, growTextField, handleOf, hitsTextHandle, isFixedWidthDrag, newTextField, newTextRun,
-  newTextFieldWithText, pastedTextField, planTextPress, refreshTextArea, resizeTextField, setSessionElement, textColorOf, textEditMarks, textHoverAt, textToolStart, type TextPressInput, type TextToolAttributes,
+  newTextFieldWithText, pastedTextField, planTextPress, refreshTextArea, resizeTextField, setSessionElement, setTextFieldWidth, textColorOf, textEditMarks, textHoverAt, textToolStart, type TextPressInput, type TextToolAttributes,
 } from './textTool';
 
 // Fonte falsa a 10 px: A 6 px, B 5 px; ascent 8 px (160 twips), descent 2 px; passo 12 px.
@@ -247,5 +247,20 @@ describe('textTool: fora do palco', () => {
     const crossing = withElement(at('AB', -3));
     expect(textHoverAt(press(crossing, [-1, 55]))).toBe('text');
     expect(textHoverAt(press(crossing, [5, 55]))).toBe('text');
+  });
+});
+
+describe('setTextFieldWidth', () => {
+  it('a caixa vai à largura pedida com o canto parado, largura fixa, mínimo 1 px; a mesma largura devolve o mesmo elemento', () => {
+    const e = filled('AB', { autoExpand: true });
+    const w = setTextFieldWidth(e, 56, env);
+    // caixa = área + 4 px: largura 56 → área 52
+    expect(w.text!.autoExpand).toBe(false);
+    expect(w.text!.area.maxX - w.text!.area.minX).toBe(52);
+    expect(w.matrix).toBe(e.matrix);
+    expect(setTextFieldWidth(w, 56, env)).toBe(w);
+    expect(setTextFieldWidth(w, 1, env).text!.area.maxX - w.text!.area.minX).toBe(1);
+    const scaled = { ...e, matrix: { a: 2, b: 0, c: 0, d: 2, tx: 50, ty: 50 } };
+    expect(setTextFieldWidth(scaled, 56, env).text!.area.maxX - scaled.text!.area.minX).toBe(24);
   });
 });

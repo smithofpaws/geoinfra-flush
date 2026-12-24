@@ -206,7 +206,8 @@ class Collector {
   elements(elements: readonly FrameElement[], at: Place, insideLayer: boolean, effects: boolean): void {
     const visible = elements.some(isLoopBlank) ? elements.filter((e) => !isLoopBlank(e)) : elements;
     for (const e of effects ? applyColorEffects(visible) : visible) {
-      if (isEmptyInstance(e) || rasterOf(e, insideLayer) === 'skip') continue;
+      // O vídeo embutido não sai (o bitmap também não vai ao DXF).
+      if (e.video || isEmptyInstance(e) || rasterOf(e, insideLayer) === 'skip') continue;
       const inner: Place = { matrix: e.matrix ? compose(at.matrix, e.matrix) : at.matrix };
       if (e.text) this.text(e, inner);
       this.shape(e.shape, inner);

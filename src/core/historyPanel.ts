@@ -22,6 +22,8 @@ export type StepName =
   | 'Fill Gradient'
   // Bitmap no preenchimento (Color, célula da lista, balde).
   | 'Fill Bitmap'
+  // Swap colors com seleção.
+  | 'Swap Fill and Stroke'
   // Hachura no preenchimento (função do Flush: Color, célula da lista, balde).
   | 'Fill Hatch'
   // Soltar um item de outra Library na lista.
@@ -51,6 +53,8 @@ export type StepName =
   | 'Convert to Symbol' | 'Rename Library Item' | 'Delete Library Item'
   // Organizar a Library.
   | 'Duplicate Library Item' | 'Create New Folder' | 'Move Library Item' | 'Symbol Properties' | 'Expand Library Folder(s)'
+  // O OK da janela de propriedades de vários itens da Library.
+  | 'Run Command'
   | 'Add Library Item To Document' | 'Create New Symbol' | 'Create New Font Symbol' | 'Swap Symbol'
   // Copiar, colar, cortar e duplicar objetos do palco: Clear e Delete seguem 'Delete'.
   | 'Cut' | 'Copy' | 'Paste' | 'Double Click'
@@ -116,7 +120,7 @@ export type StepAction =
   | 'anchor.add' | 'anchor.delete' | 'anchor.convertClick' | 'anchor.convertDrag'
   | 'paint.fillColor' | 'paint.noFill' | 'paint.strokeColor' | 'paint.noStroke' | 'paint.thickness'
   | 'paint.strokeStyle' | 'paint.hairline' | 'paint.strokeDialog' | 'paint.scale' | 'paint.hinting'
-  | 'paint.cap' | 'paint.join' | 'paint.miter' | 'paint.fillGradient' | 'paint.strokeGradient' | 'paintBucket.gradient' | 'paint.fillBitmap' | 'paintBucket.bitmap' | 'paint.fillHatch' | 'paintBucket.hatch' | 'gradientTransform.drag'
+  | 'paint.cap' | 'paint.join' | 'paint.miter' | 'paint.fillGradient' | 'paint.strokeGradient' | 'paintBucket.gradient' | 'paint.fillBitmap' | 'paint.strokeBitmap' | 'paint.swap' | 'paint.blackWhite' | 'paintBucket.bitmap' | 'paint.fillHatch' | 'paintBucket.hatch' | 'gradientTransform.drag'
   | 'layer.insert' | 'layer.insertFolder' | 'layer.delete' | 'layer.rename' | 'layer.move' | 'layer.expand' | 'layer.expandAll'
   | 'layer.visibility' | 'layer.lock' | 'layer.outline' | 'layer.showAll' | 'layer.properties' | 'layer.alertYes' | 'layer.mask' | 'layer.showMasking' | 'layer.guide' | 'layer.motionGuide'
   | 'frames.insert' | 'frames.convertKeyframes' | 'frames.convertBlankKeyframes' | 'frames.insertKeyframe'
@@ -129,7 +133,7 @@ export type StepAction =
   | 'selection.smooth' | 'selection.straighten'
   | 'shape.optimize' | 'shape.convertLinesToFills' | 'shape.expandFill' | 'shape.softenFillEdges'
   | 'symbol.convert' | 'library.rename' | 'library.delete'
-  | 'library.duplicate' | 'library.newFolder' | 'library.move' | 'library.properties' | 'library.expand'
+  | 'library.duplicate' | 'library.newFolder' | 'library.move' | 'library.properties' | 'library.multiProperties' | 'library.expand'
   | 'symbol.place' | 'symbol.new' | 'symbol.swap'
   | 'import.stage' | 'import.library' | 'bitmap.swap'
   | 'bitmap.doubleClick' | 'edit.cut' | 'edit.copy' | 'edit.pasteInCenter' | 'edit.pasteInPlace' | 'edit.duplicate'
@@ -267,6 +271,10 @@ export const STEP_ACTIONS: Readonly<Record<StepAction, StepName>> = {
   'paint.strokeColor': 'Stroke Color',
   'paint.fillGradient': 'Fill Gradient',
   'paint.fillBitmap': 'Fill Bitmap',
+  'paint.strokeBitmap': 'Stroke Color',
+  'paint.swap': 'Swap Fill and Stroke',
+  // O texto que o original mostra no History para o Black and white: não é falta de nome.
+  'paint.blackWhite': 'Undefined',
   'paint.fillHatch': 'Fill Hatch',
   'paint.strokeGradient': 'Stroke Color',
   'paint.noStroke': 'Edit Stroke',
@@ -352,6 +360,7 @@ export const STEP_ACTIONS: Readonly<Record<StepAction, StepName>> = {
   'library.newFolder': 'Create New Folder',
   'library.move': 'Move Library Item',
   'library.properties': 'Symbol Properties',
+  'library.multiProperties': 'Run Command',
   'library.expand': 'Expand Library Folder(s)',
   // Objetos do palco: Copy grava a linha sem mudar nada; os dois Paste são a mesma linha; Clear é 'edit.clear' (Delete).
   'edit.cut': 'Cut',
@@ -501,6 +510,7 @@ const LOOKS = new Map<string, StepLook>([
   ['Fill Transform', { icon: 'fillTransform', noReplay: true }],
   ['Stroke', { icon: 'inkBottle', noReplay: false }],
   ['Stroke Color', { icon: 'inkBottle', noReplay: false }],
+  ['Swap Fill and Stroke', { icon: 'command', noReplay: true }],
   ['Stroke Size', { icon: 'inkBottle', noReplay: false }],
   ['Stroke Style', { icon: 'inkBottle', noReplay: false }],
   ['Line', { icon: 'line', noReplay: false }],
@@ -520,6 +530,7 @@ const LOOKS = new Map<string, StepLook>([
   ['Convert Lines to Fills', COMMAND],
   // O documento de comando com ×.
   ['Modify Library Item', { icon: 'command', noReplay: true }],
+  ['Run Command', { icon: 'command', noReplay: true }],
   ['Cut', { icon: 'cut', noReplay: false }],
   ['Copy', { icon: 'copy', noReplay: false }],
   // O duplo clique num bitmap: documento de comando, sem ×.
@@ -611,6 +622,8 @@ export function paintStepAction(change: PaintChange): StepAction {
       return 'paint.noFill';
     case 'strokeColor':
       return 'paint.strokeColor';
+    case 'wholeStroke':
+      return 'paint.strokeDialog';
     case 'noStroke':
       return 'paint.noStroke';
     case 'thickness':
@@ -629,6 +642,8 @@ export function paintStepAction(change: PaintChange): StepAction {
       return 'paint.fillHatch';
     case 'strokeGradient':
       return 'paint.strokeGradient';
+    case 'strokeBitmap':
+      return 'paint.strokeBitmap';
     case 'strokePattern':
       return 'paint.strokeStyle';
     case 'hairline':

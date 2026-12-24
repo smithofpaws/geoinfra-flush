@@ -169,12 +169,9 @@ export function readTextRecord(r: ArchiveReader): FlaText {
   const ranges = r.cstring();
   if (!record.filters) return { matrix, area, autoExpand, marks, marks2, maxChars, variable, embeddedChars, emptyStyle, runs, name, accessibility, scrollable: scroll === 1, ranges, filters: [] };
   const filters = readFilterList(r);
-  // Os dois bytes do fim são 0 nos campos que o Flush e os arquivos de antes gravam; os arquivos de telas do original trazem 1 ou 2 no primeiro (campo com filtro: o
-  // modo de mesclagem do campo, como o byte do Blending da instância). Não muda o desenho; fora de 0 a 14 continua sendo registro desconhecido.
-  const endAt = r.pos;
-  const end = r.u8();
-  if (end > 14) throw new FlaReadError(`Fim do campo: byte ${end} desconhecido`, endAt);
-  zero(r, 'Fim do campo');
+  // Os dois bytes do fim: o original não os usa (abre qualquer par com o mesmo texto e o mesmo desenho), então são lidos sem conferir.
+  // O gravador escreve 00 00.
+  r.skip(2);
   return { matrix, area, autoExpand, marks, marks2, maxChars, variable, embeddedChars, emptyStyle, runs, name, accessibility, scrollable: scroll === 1, ranges, filters };
 }
 

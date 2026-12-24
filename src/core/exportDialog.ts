@@ -51,6 +51,7 @@ export interface VideoExportOptions {
 /** O que a janela Export HTML Canvas lembra. */
 export interface HtmlExportPrefs {
   readonly fitToWindow: boolean;
+  readonly includeSound: boolean;
 }
 
 /** Preferência do programa (userData/export-image.json): fora do documento, do arquivo e do Desfazer. */
@@ -75,8 +76,8 @@ export const FACTORY_JPEG_OPTIONS: JpegExportOptions = { resolution: 72, include
 export const FACTORY_GIF_OPTIONS: GifExportOptions = { resolution: 72, colors: 'standard', interlace: false, transparent: false, smooth: true, dither: false, animation: 0 };
 /** 320 e 100. */
 export const FACTORY_VIDEO_OPTIONS: VideoExportOptions = { width: 320, quality: 100 };
-/** Fit to window ligado de fábrica (decisão D9; a Export HTML Canvas é extensão do Flush, sem comparação possível no original). */
-export const FACTORY_HTML_OPTIONS: HtmlExportPrefs = { fitToWindow: true };
+/** Fit to window e Include sound ligados de fábrica (decisão D9; a Export HTML Canvas é extensão do Flush, sem comparação possível no original). */
+export const FACTORY_HTML_OPTIONS: HtmlExportPrefs = { fitToWindow: true, includeSound: true };
 export const FACTORY_EXPORT_PREFS: ExportPrefs = { png: FACTORY_PNG_OPTIONS, jpeg: FACTORY_JPEG_OPTIONS, gif: FACTORY_GIF_OPTIONS, video: FACTORY_VIDEO_OPTIONS, html: FACTORY_HTML_OPTIONS, format: 'png', movie: 'swf', dir: null };
 
 const INCLUDES: readonly ExportArea[] = ['minimum', 'full'];
@@ -141,7 +142,7 @@ export function parseExportPrefs(text: string | null): ExportPrefs {
       width: typeof vw === 'number' && Number.isInteger(vw) && vw >= 10 && vw <= 4000 ? vw : FACTORY_VIDEO_OPTIONS.width,
       quality: typeof vq === 'number' && Number.isInteger(vq) && vq >= 0 && vq <= 100 ? vq : FACTORY_VIDEO_OPTIONS.quality,
     },
-    html: { fitToWindow: flag(html.fitToWindow, FACTORY_HTML_OPTIONS.fitToWindow) },
+    html: { fitToWindow: flag(html.fitToWindow, FACTORY_HTML_OPTIONS.fitToWindow), includeSound: flag(html.includeSound, FACTORY_HTML_OPTIONS.includeSound) },
     format: pick(raw.format, FORMATS, FACTORY_EXPORT_PREFS.format),
     movie: pick(raw.movie, MOVIES, FACTORY_EXPORT_PREFS.movie),
     dir: typeof raw.dir === 'string' && raw.dir !== '' ? raw.dir : null,

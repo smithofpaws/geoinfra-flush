@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { EncodedVideo } from './mp4';
 import type { EncodedSample } from './videoExport';
+import type { EncodedSound } from './videoSound';
 import { muxWebm, readWebm } from './webm';
 
 const COLOR = { primaries: 6, transfer: 6, matrix: 6, fullRange: false };
@@ -76,5 +78,49 @@ describe('muxWebm + readWebm', () => {
     expect(readWebm(muxWebm(videoOf({ color: { ...COLOR, fullRange: true } }), 'V_VP9')).color?.fullRange).toBe(true);
     expect(() => muxWebm(videoOf({ samples: [] }), 'V_VP9')).toThrow();
     expect(() => muxWebm(videoOf({ samples: [{ data: Uint8Array.of(1), key: false }] }), 'V_VP9')).toThrow();
+  });
+});
+
+describe('sem som', () => {
+  it('sem som o arquivo é o mesmo de sempre, byte a byte', () => {
+    const bytes = muxWebm(videoOf({ samples: samplesOf(40) }), 'V_VP9');
+    expect(bytes.length).toBe(728);
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe('fa0faa7b774a2add9cae4caa4dd930b4be17d9addd531b4463fc741ae5afcc12');
+  });
+});
+
+/** Uma faixa Opus de mentira: OpusHead com pre-skip 312 e cada pacote com o número dele. */
+const opusHead = Uint8Array.from([...'OpusHead'].map((c) => c.charCodeAt(0)).concat([1, 2, 312 & 255, 312 >> 8, 0x44, 0xac, 0, 0, 0, 0, 0]));
+const soundOf = (seconds: number): EncodedSound => {
+  const samples = Math.round(seconds * 48000);
+  const packets = Array.from({ length: Math.ceil((312 + samples) / 960) }, (_, i) => Uint8Array.of(200, i & 255, i >> 8));
+  return { channels: 2, description: opusHead, hz: 48000, packetSamples: 960, packets, skip: 312, samples };
+};
+
+describe('com som', () => {
+  it('com som: A_OPUS, CodecDelay, blocos em ordem de tempo e DiscardPadding no último', () => {
+    const video = videoOf({ samples: samplesOf(48) });
+    const sound = soundOf(2);
+    const bytes = muxWebm(video, 'V_VP9', sound);
+    const info = readWebm(bytes);
+    const audio = info.sound!;
+    expect([audio.codecId, audio.hz, audio.channels, audio.codecDelay, audio.seekPreRoll]).toEqual(['A_OPUS', 48000, 2, 6_500_000, 80_000_000]);
+    expect([...audio.codecPrivate]).toEqual([...opusHead]);
+    expect(audio.discardPadding).toBe(Math.round(((sound.packets.length * 960 - 312 - 96000) * 1e9) / 48000));
+    expect(audio.blocks.map((b) => b.time)).toEqual(sound.packets.map((_, i) => i * 20));
+    audio.blocks.forEach((b, i) => expect([...bytes.subarray(b.offset, b.offset + b.size)]).toEqual([...sound.packets[i]!]));
+    expect(info.blocks.length).toBe(48);
+    info.blocks.forEach((b, k) => expect([...bytes.subarray(b.offset, b.offset + b.size)]).toEqual([...video.samples[k]!.data]));
+    const order = [...info.blocks.map((b) => ({ time: b.time, at: b.offset, kind: 1 })), ...audio.blocks.map((b) => ({ time: b.time, at: b.offset, kind: 0 }))].sort((a, b) => a.at - b.at);
+    expect(order).toEqual([...order].sort((a, b) => a.time - b.time || a.kind - b.kind));
+    // Os Cues seguem só a imagem.
+    expect(info.cues.map((c) => c.time)).toEqual([0, 625, 1250, 1875]);
+  });
+
+  it('quadros muito longos: os pacotes respeitam o cluster e o bloco', () => {
+    const info = readWebm(muxWebm(videoOf({ fps: 0.01, samples: samplesOf(2) }), 'V_VP9', soundOf(200)));
+    expect(info.sound!.blocks.map((b) => b.time)).toEqual(soundOf(200).packets.map((_, i) => i * 20));
+    expect(info.blocks.map((b) => b.time)).toEqual([0, 100000]);
+    expect(info.clusters.length).toBeGreaterThanOrEqual(6);
   });
 });

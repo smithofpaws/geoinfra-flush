@@ -2,6 +2,7 @@
 // O preto e o branco pintados aqui (alças, letreiro, cruz de registro, anel do snap, o branco que a camada `difference` inverte…) são marcas do original sobre o palco, iguais em qualquer tema:
 // cor do documento, não da interface, e por isso levam `// doc-color`. O desenho nunca lê token do :root (`uiColor`): ele também roda no Worker da exportação, sem `document`.
 import { bitmapQuad } from '../core/bitmap';
+import { videoQuad } from '../core/embeddedVideo';
 import { HANDLE_MARGIN_PX, HANDLE_SIZE_PX, handlePoints, PIVOT_DIAMETER_PX, type TransformView } from '../core/freeTransform';
 import { ENVELOPE_TANGENT_PX, envelopeCubics, type Envelope } from '../core/envelope';
 import { sweepHulls } from '../core/brush';
@@ -24,7 +25,7 @@ import { placedFrame } from '../core/group';
 import type { OnionDraw } from '../core/onion';
 import { INSTANCE_HIGHLIGHT_COLOR, type InstanceMarks } from '../core/symbol';
 import { pointAt, segmentLength, type Box, type Point } from '../core/geometry';
-import { isRoughPattern, type Shape, type Stroke } from '../core/shape';
+import { type BitmapFill, isRoughPattern, type Shape, type Stroke } from '../core/shape';
 import type { SelectedPaintStep } from '../core/selectionPaint';
 import { roughLineWidth, roughMarks } from '../core/roughStroke';
 import { paintLayers } from './maskPaint';
@@ -35,7 +36,7 @@ import type { ReshapePreview } from '../core/reshape';
 import type { AlignGuide, Snapped } from '../core/snap';
 import { HINT_MARKER_SIZE, HINT_OUTLINE_COLOR, SHAPE_HINT_COLORS, type HintMarker } from '../core/shapeHints';
 import { ANCHOR_FILL, ANCHOR_SIZE_PX, type SubselectionView } from '../core/subselection';
-import { addDiscs, drawFills, drawOutline, drawShape, drawShown, drawStrokes, drawTextElement, marksOf, strokeQuad, traceOutline, visibleFillPaths } from './contentDraw';
+import { addDiscs, drawFills, drawOutline, drawShape, drawShown, drawStrokes, drawTextElement, marksOf, paintBitmapStroke, strokeQuad, traceOutline, visibleFillPaths } from './contentDraw';
 
 export {
   beginScreenSampling,
@@ -86,6 +87,12 @@ export function drawTextHighlight(ctx: CanvasRenderingContext2D, element: GroupE
 /** Destaque de um bitmap selecionado: só o quadrilátero (gira junto) em 1 pixel, sem cruz de registro nem círculo. */
 export function drawBitmapHighlight(ctx: CanvasRenderingContext2D, element: GroupElement, color: string, pixel: number): void {
   const quad = bitmapQuad(element);
+  if (quad) strokeQuad(ctx, quad, color, pixel);
+}
+
+/** Destaque de um vídeo selecionado: o mesmo quadrilátero de 1 pixel do bitmap. */
+export function drawVideoHighlight(ctx: CanvasRenderingContext2D, element: GroupElement, color: string, pixel: number): void {
+  const quad = videoQuad(element);
   if (quad) strokeQuad(ctx, quad, color, pixel);
 }
 
@@ -370,7 +377,7 @@ export function drawPreview(ctx: CanvasRenderingContext2D, shape: Shape, pixel: 
 }
 
 /** Caminho do Pencil ou do Brush enquanto o mouse anda: a linha crua, com pontas redondas. */
-export function drawFreehandPreview(ctx: CanvasRenderingContext2D, points: readonly Point[], color: string, width: number) {
+export function drawFreehandPreview(ctx: CanvasRenderingContext2D, points: readonly Point[], color: string, width: number, bitmap?: BitmapFill) {
   if (!points.length) return;
   ctx.save();
   ctx.strokeStyle = color;
@@ -381,7 +388,13 @@ export function drawFreehandPreview(ctx: CanvasRenderingContext2D, points: reado
   ctx.moveTo(points[0]![0], points[0]![1]);
   // Um ponto só (clique) também aparece: um segmento de comprimento zero com ponta redonda.
   for (const p of points.length > 1 ? points.slice(1) : points) ctx.lineTo(p[0], p[1]);
-  ctx.stroke();
+  if (!bitmap) ctx.stroke();
+  else {
+    const path = new Path2D();
+    path.moveTo(points[0]![0], points[0]![1]);
+    for (const p of points.length > 1 ? points.slice(1) : points) path.lineTo(p[0], p[1]);
+    paintBitmapStroke(ctx, path, bitmap, null, { edges: [] }, 'stroke');
+  }
   ctx.restore();
 }
 

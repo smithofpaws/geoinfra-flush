@@ -110,7 +110,7 @@ export const MCP_FILE_TOOLS: readonly McpToolDefinition[] = [
   tool(
     'export_movie',
     'Export a movie',
-    `Exports the whole movie (all scenes) as SWF, GIF, MP4 or WebM, like File > Export > Export Movie but without any dialog. The path must be absolute and its extension (.swf, .gif, .mp4, .webm) picks the format; the folder must exist. An existing file is replaced only with overwrite: true. ${SAME_AS_WINDOW} SWF uses the Publish Settings of the document and takes no options. GIF: resolution, width or height (only one), colors, interlace, transparent, smooth, dither, animation. MP4 and WebM: width and height (one of them gives the other by the stage proportion; both give that exact size) and quality. A long movie can take minutes: the answer comes when the file is written. Exporting is not an Undo step and does not mark the document as changed.`,
+    `Exports the whole movie (all scenes) as SWF, GIF, MP4 or WebM, like File > Export > Export Movie but without any dialog. The path must be absolute and its extension (.swf, .gif, .mp4, .webm) picks the format; the folder must exist. An existing file is replaced only with overwrite: true. ${SAME_AS_WINDOW} SWF uses the Publish Settings of the document and takes no options. GIF: resolution, width or height (only one), colors, interlace, transparent, smooth, dither, animation. MP4 and WebM: width and height (one of them gives the other by the stage proportion; both give that exact size), quality and sound. A long movie can take minutes: the answer comes when the file is written. Exporting is not an Undo step and does not mark the document as changed.`,
     WRITES,
     {
       document: DOCUMENT('Document id from list_documents. Default: the front document.'),
@@ -126,13 +126,17 @@ export const MCP_FILE_TOOLS: readonly McpToolDefinition[] = [
       dither: { type: 'boolean', description: 'GIF only: Dither solids.' },
       animation: { type: 'integer', description: 'GIF only: how many times it plays, 0 to 30000 (0 = forever).' },
       quality: { type: 'integer', description: 'MP4 and WebM only: Quality, 0 to 100.' },
+      sound: {
+        type: 'string',
+        description: 'MP4 and WebM only: "disable", "mono" or "stereo" (44 kHz). Default: from the sounds placed on frames of all scenes: stereo if any of them is stereo, else mono, disable without sounds. The export window proposes from the open scene only.',
+      },
     },
     ['path'],
   ),
   tool(
     'export_html',
     'Export an HTML Canvas page',
-    'Exports the whole movie (all scenes) as one .html file that plays on a canvas, like File > Export > Export HTML Canvas but without any dialog. The page holds the movie data, the player, the bitmaps and the fonts: it opens with a double click, from a file or a web server. The path must be absolute and end in .html or .htm; the folder must exist. An existing file is replaced only with overwrite: true. title is the title of the page (default: the file name without the extension); fitToWindow makes the canvas fill the window keeping the proportion of the stage (default: the choice last made in the window, or on). A slide presentation (a document of slides) becomes a page that shows one slide at a time: Right Arrow, Space or a click go to the next slide, Left Arrow to the previous one, Home and End to the first and the last, F toggles full screen; with Enable Flush specific options on, the slide number ("3 / 12") shows in a corner, and the answer also tells how many slides it has. A form application is refused. The answer also lists the lines the Output panel gets: the size of the file, the frames stored and what was approximated. Exporting is not an Undo step and does not mark the document as changed.',
+    'Exports the whole movie (all scenes) as one .html file that plays on a canvas, like File > Export > Export HTML Canvas but without any dialog. The page holds the movie data, the player, the bitmaps and the fonts: it opens with a double click, from a file or a web server. The path must be absolute and end in .html or .htm; the folder must exist. An existing file is replaced only with overwrite: true. title is the title of the page (default: the file name without the extension); fitToWindow makes the canvas fill the window keeping the proportion of the stage (default: the choice last made in the window, or on). includeSound puts the sounds of the keyframes, movie clips and buttons inside the page, in base64; they start at the first click or key (default: the choice last made in the window, or on). A slide presentation (a document of slides) becomes a page that shows one slide at a time: Right Arrow, Space or a click go to the next slide, Left Arrow to the previous one, Home and End to the first and the last, F toggles full screen; with Enable Flush specific options on, the slide number ("3 / 12") shows in a corner, and the answer also tells how many slides it has. The sounds of the screens go in the page: a screen\'s sounds start when its slide appears and stop when it leaves. A form application is refused. The answer also lists the lines the Output panel gets: the size of the file, the frames stored and what was approximated. Exporting is not an Undo step and does not mark the document as changed.',
     WRITES,
     {
       document: DOCUMENT('Document id from list_documents. Default: the front document.'),
@@ -140,6 +144,7 @@ export const MCP_FILE_TOOLS: readonly McpToolDefinition[] = [
       overwrite: OVERWRITE,
       title: { type: 'string', description: 'Title of the page. Default: the file name without the extension.' },
       fitToWindow: { type: 'boolean', description: 'Fit to window: the canvas fills the window keeping the proportion of the stage. Default: the choice last made in the window (on at first).' },
+      includeSound: { type: 'boolean', description: 'Include sound: the sounds of keyframes, movie clips and buttons go inside the page. Default: the choice last made in the window (on at first).' },
     },
     ['path'],
   ),

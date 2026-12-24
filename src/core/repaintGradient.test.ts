@@ -130,3 +130,19 @@ describe('gradientes na seleção e na barra', () => {
     expect(toolbarAfterEyedropper(r.toolbar, { kind: 'fill', fill: RED }).toolbar.fillGradient).toBeUndefined();
   });
 });
+
+describe('fit others', () => {
+  it('a região que já tem o gradiente fica com a matriz dela e as outras são ajustadas', () => {
+    const own = gradientFill(withMatrix(g(), { a: 0.02, b: 0.01, c: -0.01, d: 0.02, tx: 5, ty: 5 }));
+    const shape = mergeShapes(rectangleShape({ left: 0, top: 0, right: 70, bottom: 60 }, own, null), rectangleShape({ left: 100, top: 0, right: 170, bottom: 60 }, GRAY, null));
+    const out = repaintShape(shape, { kind: 'fillGradient', gradient: g(), fit: 'others', gesture: 'sample' });
+    const fills = sides(out);
+    expect(fills.some((f) => f.gradient && f.gradient.matrix.b !== 0)).toBe(true);
+    expect(fills.some((f) => f.gradient && f.gradient.matrix.tx === 135 && f.gradient.matrix.b === 0)).toBe(true);
+    // Só com o gradiente já posto nada muda.
+    const only = rectangleShape({ left: 0, top: 0, right: 70, bottom: 60 }, own, null);
+    expect(repaintShape(only, { kind: 'fillGradient', gradient: g(), fit: 'others', gesture: 'sample' })).toBe(only);
+    // 'refit' continua ajustando a mesma região.
+    expect(repaintShape(only, change(g()))).not.toBe(only);
+  });
+});

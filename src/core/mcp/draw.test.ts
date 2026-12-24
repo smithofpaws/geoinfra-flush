@@ -6,8 +6,8 @@ import { placeFrameSelection } from '../group';
 import { setFrameContent } from '../document';
 import { DEFAULT_TOOLBAR, toolbarAfter, toolbarStyle, toolbarWithHinting, type ToolbarPaint } from '../repaint';
 import type { OvalOptions } from '../ovalOptions';
-import { penSegmentShape } from '../pen';
-import { ovalShape, rectangleShape, roundedRectangleShape, type Shape } from '../shape';
+import { penSegmentOver, penSegmentShape } from '../pen';
+import { emptyShape, ovalShape, rectangleShape, roundedRectangleShape, type Shape } from '../shape';
 import { fakeEnvironment } from '../text/fixtures';
 import type { FontFaceInfo } from '../text/sfnt';
 import { applyToRun } from '../text/textProps';
@@ -416,5 +416,19 @@ describe('draw: imutabilidade', () => {
     ok(runEditTool(world, envOf(), 'draw_oval', { x: 0, y: 0, width: 40, height: 40 }));
     expect(world.documents[0]!.editor).toBe(front);
     expect(JSON.stringify(doc)).toBe(before);
+  });
+});
+
+describe('draw_path com bitmap na barra', () => {
+  it('draw_path com a barra em bitmap centra cada segmento como a Pen', () => {
+    const item = { kind: 'bitmap' as const, id: 'media-1', name: 'b.png', width: 40, height: 20, compression: 'lossless' as const, data: { format: 'lossless' as const, hasAlpha: false, zlib: new Uint8Array(1) } };
+    const doc: Doc = { ...docWith(), media: [item] };
+    const bar: ToolbarPaint = { ...DEFAULT_TOOLBAR, strokeBitmap: { mediaId: 'media-1', width: 40, height: 20 } };
+    const stroke = toolbarStyle(bar, 'pen').stroke!;
+    const edit = ok(run('draw_path', { start: [100, 100], segments: [{ to: [200, 100] }, { to: [200, 300] }] }, doc, envOf({ toolbar: bar })));
+    const first = penSegmentShape([[100, 100], [100, 100], [200, 100], [200, 100]], stroke, null)!;
+    const one = drawOnLayer(doc, 0, 0, penSegmentOver(first, emptyShape()));
+    const second = penSegmentShape([[200, 100], [200, 100], [200, 300], [200, 300]], stroke, null)!;
+    expect(edit.view).toEqual(drawOnLayer(one, 0, 0, penSegmentOver(second, frameContentAt(one, 0, 0)!.shape)));
   });
 });

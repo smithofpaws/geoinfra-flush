@@ -1,3 +1,4 @@
+import { arrangeStageEnabled, arrangeStageSelection } from './arrange';
 import { describe, expect, it } from 'vitest';
 import {
   ARRANGE_COMMANDS,
@@ -342,5 +343,35 @@ describe('Lock e Unlock All', () => {
     expect(pure.elementProbes.mixed!.elements.map((e) => [e.locked, e.selected])).toEqual([[false, true]]);
     // Nenhum passo foi gravado (Unlock All sem travado e Lock com forma solta): o Ctrl+Z não muda nada.
     expect(pure.elementProbes['after-undo']!.elements.map((e) => [e.locked, e.selected])).toEqual([[false, true]]);
+  });
+});
+
+const twoLayers = () => {
+  const built = buildFrameScene([['rect', [10, 10, 60, 60], '#ff0000', '#000000'], ['selectall'], ['group'], ['deselect'], ['layer'], ['rect', [200, 10, 260, 60], '#00ff00', '#000000'], ['selectall'], ['group'], ['deselect']]).doc;
+  let doc = setFrameContent(built, 0, 0, stack);
+  doc = setFrameContent(doc, 1, 0, stack);
+  return doc;
+};
+const picked = (layer0: number[], layer1: number[]) => placeStageSelection(0, [{ layer: 0, selection: groupsOnly(loose, layer0) }, { layer: 1, selection: groupsOnly(loose, layer1) }], 0)!;
+
+describe('Arrange com a seleção em várias camadas', () => {
+  it('arrangeStageSelection: cada camada na própria pilha, seleção e camada atual iguais; nenhuma camada mudou → null', () => {
+    const doc = deepFreeze(twoLayers());
+    const edit = arrangeStageSelection(doc, picked([0], [0]), 'front')!;
+    for (const layer of [0, 1]) expect(names(frameContentAt(edit.doc, layer, 0)!)).toBe('GBR');
+    expect(edit.current).toBeNull();
+    expect(stageParts(edit.selection).map((p) => [p.layer, p.selection.groups])).toEqual([[0, [2]], [1, [2]]]);
+    // Só a camada 1 muda; a 0 continua o mesmo conteúdo.
+    const one = arrangeStageSelection(doc, picked([2], [0]), 'front')!;
+    expect(frameContentAt(one.doc, 0, 0)).toStrictEqual(frameContentAt(doc, 0, 0));
+    expect(arrangeStageSelection(doc, picked([2], [2]), 'front')).toBeNull();
+  });
+
+  it('arrangeStageEnabled: forma solta em qualquer camada desabilita; vários quadros também', () => {
+    expect(arrangeStageEnabled(picked([0], [1]))).toBe(true);
+    const withLoose = placeStageSelection(0, [{ layer: 0, selection: groupsOnly(loose, [0]) }, { layer: 1, selection: { lifted: marqueeSelect(loose, { left: 0, top: 0, right: 100, bottom: 100 }), groups: [] } }], 0)!;
+    expect(arrangeStageEnabled(withLoose)).toBe(false);
+    expect(arrangeStageEnabled({ ...picked([0], [1]), keyFrame: 1 })).toBe(false);
+    expect(arrangeStageEnabled(null)).toBe(false);
   });
 });

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { translation } from './affine';
+import { videoElement } from './embeddedVideo';
+import { videoAt, videoDoc, videoItem } from './embeddedVideoScenario';
 import { blankKeyframe, createLayer, frameContentAt, setFrameContent, type Doc, type FrameContent, type FrameElement, type Layer, type SymbolItem } from './document';
 import { eraseContent, highlightColor, paintContent, propertiesPanel, propertiesTarget, stagePropertiesTarget } from './drawingObject';
 import { editMenuTarget, enterGroup, focusDocument, unfocusDocument, type EditScope } from './editInPlace';
@@ -466,3 +468,21 @@ describe('máscara dentro de símbolo: o conteúdo da instância', () => {
 function frameDoc(): Doc {
   return { ...buildSymbolScene([['rect', [10, 10, 20, 20], '#ff0000', '#000000']]).doc };
 }
+
+describe('vídeo embutido em resolveInstances', () => {
+  it('instância de vídeo sem item sai no resolveInstances', () => {
+    const item = videoItem();
+    const keep = videoAt(item, translation(1, 1));
+    const lost = videoElement({ mediaId: 'media-9', width: 10, height: 10 });
+    const doc = videoDoc([item], [keep, lost]);
+    const out = resolveInstances(doc);
+    expect(out.timelines[0]!.layers[0]!.keyframes[0]!.elements).toEqual([keep]);
+    // Item de outro tipo com o mesmo id também não vale.
+    const bitmap = { kind: 'bitmap' as const, id: 'media-1', name: 'b', width: 1, height: 1, compression: 'lossless' as const, data: { format: 'lossless' as const, hasAlpha: false, zlib: new Uint8Array(0) } };
+    expect(resolveInstances({ ...doc, media: [bitmap] }).timelines[0]!.layers[0]!.keyframes[0]!.elements).toEqual([]);
+    // Tudo no lugar: o mesmo documento.
+    expect(resolveInstances(videoDoc([item], [keep]))).toBeDefined();
+    const ok = videoDoc([item], [keep]);
+    expect(resolveInstances(ok)).toBe(ok);
+  });
+});

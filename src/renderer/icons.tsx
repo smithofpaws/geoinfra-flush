@@ -309,6 +309,11 @@ export const TOOL_ICONS: Record<ToolId, ReactNode> = {
 };
 
 export const Icon = {
+  // A janela do envelope de um som: lupas, relógio (Seconds) e tira de quadros (Frames).
+  envelopeZoomIn: svg(<><circle cx="6.5" cy="6.5" r="4" /><path d="M9.5 9.5 L13.5 13.5 M4.5 6.5 L8.5 6.5 M6.5 4.5 L6.5 8.5" /></>),
+  envelopeZoomOut: svg(<><circle cx="6.5" cy="6.5" r="4" /><path d="M9.5 9.5 L13.5 13.5 M4.5 6.5 L8.5 6.5" /></>),
+  envelopeSeconds: svg(<><circle cx="8.5" cy="8.5" r="6" /><path d="M8.5 4.5 L8.5 8.5 L11.5 8.5" /></>),
+  envelopeFrames: svg(<><rect x="1.5" y="4.5" width="13" height="8" /><path d="M5.5 4.5 L5.5 12.5 M10.5 4.5 L10.5 12.5" /></>),
   // Os quatro cantos e o cadeado do Rectangle Options (desenhos próprios): o canto é um quarto de círculo entre dois lados.
   cornerTopLeft: svg(<path d="M3.5 14.5 L3.5 7.5 C3.5 5 5 3.5 7.5 3.5 L14.5 3.5" />),
   cornerTopRight: svg(<path d="M2.5 3.5 L9.5 3.5 C12 3.5 13.5 5 13.5 7.5 L13.5 14.5" />),
@@ -724,6 +729,8 @@ export const Icon = {
   text: svg(<><path d="M3.5 3.5 L13.5 3.5 M8.5 3.5 L8.5 13.5 M6.5 13.5 L10.5 13.5" /></>),
   /** O item de fonte da Library: um "A" (desenho próprio). */
   font: svg(<><path d="M3.5 13.5 L8.5 2.5 L13.5 13.5 M5.5 9.5 L11.5 9.5" /></>),
+  /** O vídeo embutido (desenho próprio): o corpo de uma câmera e a objetiva. */
+  video: svg(<><rect x="1.5" y="3.5" width="9" height="9" /><path d="M10.5 6.5 L14.5 4.5 L14.5 11.5 L10.5 9.5" /></>),
   sound: svg(<><path d="M2.5 6.5 L5.5 6.5 L8.5 3.5 L8.5 13.5 L5.5 10.5 L2.5 10.5 Z" /><path d="M10.5 5.5 Q12.5 8 10.5 10.5 M12.5 3.5 Q15.5 8 12.5 12.5" /></>),
   symbolMixed: svg(<><circle cx="4.5" cy="8.5" r="1" fill="currentColor" /><circle cx="8.5" cy="8.5" r="1" fill="currentColor" /><circle cx="12.5" cy="8.5" r="1" fill="currentColor" /></>),
   /** Properties de uma forma solta selecionada ("Shape"): uma região com a borda e o contorno em curva (desenho próprio). */

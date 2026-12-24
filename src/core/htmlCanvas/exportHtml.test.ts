@@ -1,9 +1,10 @@
 // A exportação do Export HTML Canvas: o Output (tamanho, quadros guardados e o que foi aproximado), as fontes só das faces usadas e os passos com gate.
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { createDocument, type BitmapItem, type Doc } from '../document';
+import { createDocument, FACTORY_FRAME_SOUND, type BitmapItem, type Doc, type SoundItem } from '../document';
 import type { FontPayload } from '../exportJob';
 import { resolveInstances } from '../symbol';
-import { emptyShape } from '../shape';
+import { emptyShape, rectangleShape } from '../shape';
 import { buildTrueType } from '../text/fontBuilder';
 import { sampleField, sampleRun, textElement } from '../text/fixtures';
 import { layoutText } from '../text/layout';
@@ -12,7 +13,7 @@ import type { FontEnvironment } from '../text/fonts';
 import { embeddedFaceInfo, withEmbeddedFonts, type EmbeddedFont } from '../text/embeddedFonts';
 import { buildHtmlMovie } from './build';
 import { exportHtml, formatByteSize, HTML_APPROXIMATION_TEXT, HTML_PROGRESS_TITLE, htmlFontsOf, htmlOutputLines, htmlStepsTotal, htmlTestMovieLines, testMovieHtmlOptions, type HtmlExportDeps } from './exportHtml';
-import { at, clipDocument, documentOf, instance, key, layer, rect, slidesDocument, stillDocument, symbol, timeline } from './htmlScenario';
+import { at, clipDocument, documentOf, instance, key, layer, nestedDocument, rect, slidesDocument, stillDocument, symbol, textDocument, timeline, tweenDocument } from './htmlScenario';
 import { htmlFontPayload } from './pageFonts';
 import { fromDataUri } from './dataUri';
 
@@ -52,7 +53,7 @@ describe('exportHtml', () => {
     const doc = approximated();
     const before = JSON.stringify(doc);
     const progress: [number, number][] = [];
-    const { bytes, report } = await exportHtml(doc, { title: 'Aula 1', fitToWindow: true, slideNumber: false }, deps({ progress: (d, t) => progress.push([d, t]) }));
+    const { bytes, report } = await exportHtml(doc, { title: 'Aula 1', fitToWindow: true, slideNumber: false, includeSound: true }, deps({ progress: (d, t) => progress.push([d, t]) }));
     expect(JSON.stringify(doc)).toBe(before);
     const text = new TextDecoder().decode(bytes!);
     expect(text.startsWith('<!DOCTYPE html>')).toBe(true);
@@ -84,7 +85,7 @@ describe('exportHtml', () => {
     expect(HTML_APPROXIMATION_TEXT.textLink(3)).toBe('3 text fields have links that do not open.');
     expect(HTML_APPROXIMATION_TEXT.menuItem(2)).toBe('2 buttons tracked as menu item behave as buttons.');
     expect(HTML_APPROXIMATION_TEXT.innerTween(2)).toBe('2 symbols with tweens inside show their keyframes, as on the stage.');
-    const plain = await exportHtml(stillDocument(1), { title: 't', fitToWindow: false, slideNumber: false }, deps());
+    const plain = await exportHtml(stillDocument(1), { title: 't', fitToWindow: false, slideNumber: false, includeSound: true }, deps());
     expect(htmlOutputLines('a.html', plain.report)).toHaveLength(2);
     expect(htmlOutputLines('a.html', plain.report)[1]).toBe('a.html: 1 frame stored for 1 frame in 1 scene; 0 symbol frames, 1 path, 2 paints.');
     // O tamanho em texto.
@@ -94,7 +95,7 @@ describe('exportHtml', () => {
   it('passos: o gate manda parar antes de um passo e não sai arquivo; os bitmaps usados entram uma vez cada', async () => {
     const doc = clipDocument(4);
     let calls = 0;
-    const stopped = await exportHtml(doc, { title: 't', fitToWindow: true, slideNumber: false }, deps({ gate: () => (++calls > 3 ? 'stop' : 'go') }));
+    const stopped = await exportHtml(doc, { title: 't', fitToWindow: true, slideNumber: false, includeSound: true }, deps({ gate: () => (++calls > 3 ? 'stop' : 'go') }));
     expect(stopped.bytes).toBeNull();
     // Um bitmap usado duas vezes é pedido uma vez; o que a mídia diz (tamanho e Allow smoothing) vai nos dados.
     const item: BitmapItem = { kind: 'bitmap', id: 'media-1', name: 'b', width: 4, height: 3, compression: 'lossless', smoothing: true, data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(0) } };
@@ -102,7 +103,7 @@ describe('exportHtml', () => {
     const base = createDocument('t');
     const withMedia: Doc = resolveInstances({ ...base, media: [item], timelines: [timeline('Scene 1', layer(1, [key(0, 2, emptyShape(), [bitmapElement(0), bitmapElement(20)])]))] });
     let asked = 0;
-    const out = await exportHtml(withMedia, { title: 't', fitToWindow: true, slideNumber: false }, deps({ bitmap: async () => (asked++, { mime: 'image/jpeg', bytes: new Uint8Array([9, 9]) }) }));
+    const out = await exportHtml(withMedia, { title: 't', fitToWindow: true, slideNumber: false, includeSound: true }, deps({ bitmap: async () => (asked++, { mime: 'image/jpeg', bytes: new Uint8Array([9, 9]) }) }));
     expect(asked).toBe(1);
     const data = JSON.parse(/<script type="application\/json" id="nf-movie">([\s\S]*?)<\/script>/.exec(new TextDecoder().decode(out.bytes!))![1]!);
     expect(data.bitmaps).toEqual([{ id: 'media-1', w: 4, h: 3, smooth: true, uri: 'data:image/jpeg;base64,CQk=' }]);
@@ -189,7 +190,7 @@ describe('fontes', () => {
 
 describe('exportHtml de uma apresentação', () => {
   const dataOf = (bytes: Uint8Array) => JSON.parse(/<script type="application\/json" id="nf-movie">([\s\S]*?)<\/script>/.exec(new TextDecoder().decode(bytes))![1]!);
-  const options = (slideNumber: boolean) => ({ title: 'Aula', fitToWindow: true, slideNumber });
+  const options = (slideNumber: boolean) => ({ title: 'Aula', fitToWindow: true, slideNumber, includeSound: true });
 
   it('a apresentação sai num arquivo só, sem nada de fora', async () => {
     const doc = slidesDocument();
@@ -217,8 +218,8 @@ describe('exportHtml de uma apresentação', () => {
   });
 
   it('a página do Test Movie de uma apresentação é a do Export HTML Canvas com Fit to window, o número pela opção e a primeira parada', async () => {
-    expect(testMovieHtmlOptions('tm-gen.swf', true, 0)).toEqual({ title: 'tm-gen.swf', fitToWindow: true, slideNumber: true, start: 0 });
-    expect(testMovieHtmlOptions('tm-gen.swf', false, 2)).toEqual({ title: 'tm-gen.swf', fitToWindow: true, slideNumber: false, start: 2 });
+    expect(testMovieHtmlOptions('tm-gen.swf', true, 0)).toEqual({ title: 'tm-gen.swf', fitToWindow: true, slideNumber: true, start: 0, includeSound: true, autoSound: true });
+    expect(testMovieHtmlOptions('tm-gen.swf', false, 2)).toEqual({ title: 'tm-gen.swf', fitToWindow: true, slideNumber: false, start: 2, includeSound: true, autoSound: true });
     const doc = slidesDocument();
     const before = JSON.stringify(doc);
     for (const flush of [true, false]) {
@@ -319,5 +320,128 @@ describe('exportHtml de uma apresentação', () => {
     // Sem apresentação o Output é o de antes: as duas linhas e nenhuma de slides.
     const plain = await exportHtml(stillDocument(1), options(true), deps());
     expect(htmlOutputLines('a.html', plain.report)).toHaveLength(2);
+  });
+});
+
+describe('pinturas com bitmap', () => {
+  it('os bitmaps das pinturas entram na página e na contagem de passos', async () => {
+    const item: BitmapItem = { kind: 'bitmap', id: 'media-1', name: 'b', width: 4, height: 3, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array(0) } };
+    const stroke = { color: '#00000000', thickness: 8, bitmap: { mediaId: 'media-1', matrix: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } } };
+    const doc: Doc = { ...createDocument('t'), media: [item], timelines: [timeline('Scene 1', layer(1, [key(0, 2, rectangleShape({ left: 0, top: 0, right: 10, bottom: 10 }, null, stroke))]))] };
+    const out = await exportHtml(doc, { title: 't', fitToWindow: true, slideNumber: false, includeSound: true }, deps());
+    const data = JSON.parse(/<script type="application\/json" id="nf-movie">([\s\S]*?)<\/script>/.exec(new TextDecoder().decode(out.bytes!))![1]!);
+    expect(data.bitmaps.map((b: { id: string }) => b.id)).toEqual(['media-1']);
+    expect(htmlStepsTotal(doc)).toBe(2 + 1 + 1);
+  });
+});
+
+describe('o som na exportação', () => {
+  const sounded = (): Doc => {
+    const a: SoundItem = { kind: 'sound', id: 'a', name: 'a', rate: 2, bits: 16, stereo: false, sampleCount: 100, samples: new Uint8Array(200) };
+    const keyOf = (sync: 'event' | 'stream') => ({ ...key(0, 2, rect(0, 0, 9, 9)), sound: { ...FACTORY_FRAME_SOUND, mediaId: 'a', sync } });
+    return resolveInstances({
+      ...createDocument('teste'),
+      media: [a],
+      library: [symbol('mc', 'movieClip', layer(1, [keyOf('event')]))],
+      timelines: [timeline('Scene 1', layer(1, [keyOf('stream')]), layer(2, [keyOf('event')]), layer(3, [key(0, 2, emptyShape(), [instance('mc', 'movieClip')])]))],
+    });
+  };
+  const run = async (doc: Doc, includeSound: boolean) => {
+    const { bytes, report } = await exportHtml(doc, { title: 't', fitToWindow: true, slideNumber: false, includeSound }, deps());
+    return { text: new TextDecoder().decode(bytes!), report, lines: htmlOutputLines('a.html', report) };
+  };
+
+  it('sem Include sound a página não leva som nem fala dele', async () => {
+    const off = await run(sounded(), false);
+    expect(off.text).not.toContain('data:audio/');
+    expect(off.lines.join('\n')).not.toMatch(/sound/i);
+    expect([off.report.sounds, off.report.bytes.sounds]).toEqual([0, 0]);
+  });
+
+  it('as linhas do som no Output, no singular e no plural', async () => {
+    const progress: [number, number][] = [];
+    const doc = sounded();
+    await exportHtml(doc, { title: 't', fitToWindow: true, slideNumber: false, includeSound: true }, deps({ progress: (d, t) => progress.push([d, t]) }));
+    expect(progress.at(-1)).toEqual([htmlStepsTotal(doc, true), htmlStepsTotal(doc, true)]);
+    expect(progress.every(([, t]) => t === htmlStepsTotal(doc, true))).toBe(true);
+    expect(htmlStepsTotal(doc, true)).toBe(htmlStepsTotal(doc) + 1);
+    const on = await run(doc, true);
+    expect(on.text).toContain('data:audio/wav;base64,');
+    expect(on.report.bytes.sounds).toBeGreaterThan(200);
+    expect(on.lines[0]).toContain(`sounds ${formatByteSize(on.report.bytes.sounds)}, player`);
+    expect(on.lines.slice(2)).toEqual([
+      'a.html: 1 sound; it starts at the first click or key in the page.',
+      'a.html: 1 stream sound does not follow the movie if the page stops or falls behind.',
+    ]);
+    expect([HTML_APPROXIMATION_TEXT.streamSound(2), HTML_APPROXIMATION_TEXT.innerSound(2), HTML_APPROXIMATION_TEXT.screenSound(1), HTML_APPROXIMATION_TEXT.screenSound(2)]).toEqual([
+      '2 stream sounds do not follow the movie if the page stops or falls behind.',
+      '2 symbols have sounds inside that do not play.',
+      '1 screen has sounds that do not play.',
+      '2 screens have sounds that do not play.',
+    ]);
+    expect(htmlOutputLines('a.html', { ...on.report, sounds: 2 })[2]).toBe('a.html: 2 sounds; they start at the first click or key in the page.');
+  });
+
+  it('o Output só conta os símbolos cujo som não toca', async () => {
+    const doc = sounded();
+    const still = resolveInstances({
+      ...doc,
+      library: [...doc.library!, symbol('g', 'graphic', doc.library![0]!.timeline.layers[0]!)],
+      timelines: [timeline('Scene 1', layer(1, [key(0, 2, emptyShape(), [instance('mc', 'movieClip'), instance('g', 'graphic')])]))],
+    });
+    const on = await run(still, true);
+    expect(on.lines.slice(2)).toEqual(['a.html: 1 sound; it starts at the first click or key in the page.', 'a.html: 1 symbol has sounds inside that do not play.']);
+    expect(on.text).toContain('"clips":{"mc":');
+  });
+
+  it('sem som o Output é o de antes e a página não muda com a caixa', async () => {
+    const still = stillDocument(3);
+    const on = await run(still, true);
+    expect(on.text).toBe((await run(still, false)).text);
+    expect(on.lines).toHaveLength(2);
+    expect(on.lines[0]).not.toContain('sounds');
+  });
+});
+
+describe('a página de um documento sem som em Movie Clip', () => {
+  /** Som na cena e num Button, nenhum em Movie Clip. */
+  const rootAndButton = (): Doc => {
+    const a: SoundItem = { kind: 'sound', id: 'a', name: 'a', rate: 2, bits: 16, stereo: false, sampleCount: 100, samples: new Uint8Array(200) };
+    const sounded = (start: number, duration: number) => ({ ...key(start, duration, rect(0, 0, 9, 9)), sound: { ...FACTORY_FRAME_SOUND, mediaId: 'a', sync: 'event' as const } });
+    return resolveInstances({
+      ...createDocument('teste'),
+      media: [a],
+      library: [symbol('btn', 'button', layer(1, [sounded(0, 4)])), symbol('mc', 'movieClip', layer(1, [key(0, 2, rect(0, 0, 9, 9))]))],
+      timelines: [timeline('Scene 1', layer(1, [sounded(0, 2)]), layer(2, [key(0, 2, emptyShape(), [instance('btn', 'button'), instance('mc', 'movieClip', at(20))])]))],
+    });
+  };
+
+  it('um documento sem som em Movie Clip dá a mesma página de antes', async () => {
+    const docs: Record<string, Doc> = {
+      parado: stillDocument(3),
+      tween: tweenDocument(),
+      clipe: clipDocument(),
+      aninhado: nestedDocument(),
+      texto: textDocument(),
+      apresentacao: slidesDocument(),
+      som: rootAndButton(),
+    };
+    const got: Record<string, string> = {};
+    for (const [name, doc] of Object.entries(docs))
+      for (const includeSound of [false, true]) {
+        const { bytes } = await exportHtml(doc, { title: 't', fitToWindow: true, slideNumber: false, includeSound }, deps());
+        got[`${name}${includeSound ? ' com som' : ''}`] = createHash('sha256').update(bytes!).digest('hex').slice(0, 16);
+      }
+    const same = (hash: string, name: string) => ({ [name]: hash, [`${name} com som`]: hash });
+    expect(got).toEqual({
+      ...same('8bba93bf33f82e47', 'parado'),
+      ...same('c0278e57ec794643', 'tween'),
+      ...same('7c8033555b68cf9b', 'clipe'),
+      ...same('47acb73f4334435c', 'aninhado'),
+      ...same('06eae08c29b0ddf3', 'texto'),
+      ...same('4832ba850307107b', 'apresentacao'),
+      som: 'dce41b7933a7c9bf',
+      'som com som': 'f0cd9896823192af',
+    });
   });
 });

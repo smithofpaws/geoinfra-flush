@@ -32,7 +32,18 @@ export function colorSpaceOf(c: VideoColor | null): { primaries: string; transfe
   return { primaries: nameOf(PRIMARIES, c.primaries), transfer: nameOf(TRANSFER, c.transfer), matrix: nameOf(MATRIX, c.matrix), fullRange: c.fullRange };
 }
 
+export interface VideoFileSound {
+  readonly codec: 'mp4a.40.2' | 'opus';
+  readonly hz: number;
+  readonly channels: number;
+  readonly packets: number;
+  /** Sem o que o tocador descarta na frente e no fim. */
+  readonly durationSeconds: number;
+}
+
 export interface VideoFileInfo {
+  /** A faixa de som; null = o arquivo não tem. */
+  readonly sound: VideoFileSound | null;
   readonly container: 'mp4' | 'webm';
   /** Para o VideoDecoder: o do avcC no MP4; V_VP9 → "vp09.00.10.08" no WebM. */
   readonly codec: string;
@@ -74,6 +85,13 @@ export function readVideoFile(bytes: Uint8Array): VideoFileInfo {
       durationSeconds: m.duration / m.timescale,
       keyFrames: m.samples.flatMap((s, i) => (s.key ? [i] : [])),
       samples,
+      sound: m.sound && {
+        codec: 'mp4a.40.2',
+        hz: m.sound.hz,
+        channels: m.sound.channels,
+        packets: m.sound.samples.length,
+        durationSeconds: (m.sound.duration - m.sound.skip) / m.sound.hz,
+      },
     };
   }
   if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
@@ -102,6 +120,14 @@ export function readVideoFile(bytes: Uint8Array): VideoFileInfo {
       durationSeconds: (w.duration * w.timestampScale) / 1e9,
       keyFrames: w.blocks.flatMap((b, i) => (b.key ? [i] : [])),
       samples,
+      sound: w.sound && {
+        codec: 'opus',
+        hz: w.sound.hz,
+        channels: w.sound.channels,
+        packets: w.sound.blocks.length,
+        // Os pacotes que o muxWebm escreve têm 20 ms.
+        durationSeconds: w.sound.blocks.length * 0.02 - (w.sound.codecDelay + w.sound.discardPadding) / 1e9,
+      },
     };
   }
   throw new Error('Arquivo de vídeo desconhecido (nem MP4 nem WebM)');

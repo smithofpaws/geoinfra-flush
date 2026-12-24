@@ -121,3 +121,7 @@ export const SCREEN_PARAM_RECORD: Readonly<Record<number, { readonly valueType: 
   0x07: { valueType: true, afterValues: 0 },
   0x08: { valueType: true, afterValues: 4 },
 };
+
+/** O item de vídeo embutido da Library (registro de mídia sem campos depois da marca) e a instância dele na página. */
+export const MEDIA_VIDEO_CLASS = 'CMediaVideoStream';
+export const PIC_VIDEO_CLASS = 'CPicVideoStream';

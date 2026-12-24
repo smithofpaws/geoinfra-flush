@@ -152,7 +152,8 @@ export function useTextEdit(args: TextEditArgs): TextEditActions {
       if (plan.kind === 'blocked') a.onBlocked();
       else if (plan.kind === 'interpolated') a.onInterpolated();
       else if (plan.kind === 'exit') apply(exitEdit(s, fontEnvironment(), false));
-      else if (plan.kind === 'deselect') apply({ state: { ...s, selection: null }, action: null, endMerge: true });
+      // A seleção levantada funde antes de ser solta: a Eyedropper passa à Text sem soltar e a repintura ou o movimento se perderiam.
+      else if (plan.kind === 'deselect') apply({ state: { ...s, doc: commitStageSelection(a.view, a.selection), selection: null }, action: null, endMerge: true });
       else if (plan.kind === 'enter') {
         a.selectLayer(plan.layer);
         apply(enterAt(s, plan.layer, a.frame, plan.element, plan.index));

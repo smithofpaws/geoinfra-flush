@@ -17,6 +17,7 @@ import {
   playerFrame,
   playerPointer,
   playerSeek,
+  playerScreenFrame,
   playerSeekSlide,
   playerSlide,
   playerSlideFrame,
@@ -29,6 +30,9 @@ import { elapsedFrames } from '../../core/frameClock';
 import { installShownBitmap } from '../bitmapStore';
 import { context2d, newCanvas } from '../canvasFactory';
 import { installFontPayload } from '../fontStore';
+import { decodeMp3 } from '../mp3Decode';
+import { createSoundEngine } from '../soundEngine';
+import { createPageSound, type PageSound, type PageSoundState } from './pageSound';
 import { paintExportFrame, paintSlideFrame } from '../framePaint';
 
 /** O que a página mostra do filme para quem a testa (só leitura: nada do documento). */
@@ -37,7 +41,7 @@ interface CanvasPlayerApi {
   error?: string;
   version: number;
   layout(): HtmlCanvasLayout & { readonly dpr: number };
-  state(): { scene: number; frame: number; movieFrame: number; total: number; playing: boolean; over: string | null; down: string | null; clips: Record<string, number>; slides?: SlidesState };
+  state(): { scene: number; frame: number; movieFrame: number; total: number; playing: boolean; over: string | null; down: string | null; clips: Record<string, number>; slides?: SlidesState; sound?: PageSoundState };
   pause(): void;
   play(): void;
   seek(movieFrame: number, clips?: 'first' | 'keep'): void;
@@ -55,6 +59,8 @@ interface SlidesState {
   painted: number;
   number: string | null;
   fullscreen: boolean;
+  /** Por parada já pintada: o quadro (a partir de 1) em que a tela dela apareceu. */
+  firstFrames: Record<string, number>;
 }
 
 declare global {
@@ -131,8 +137,12 @@ async function start(): Promise<void> {
   const numberElement = slides?.number ? document.getElementById(HTML_SLIDE_NUMBER_ID) : null;
   let state = initialPlayerState(player);
   let painted = -1;
+  const firstFrames: Record<string, number> = {};
   let dirty = true;
   let clock = { startedAt: performance.now(), applied: 0 };
+  // Só num filme com sons; nasce depois do primeiro desenho.
+  let sound: PageSound | null = null;
+  const movieFrameOf = (s: PlayerState): number => player.lengths.slice(0, s.scene).reduce((a, b) => a + b, 0) + s.frame;
 
   /** O canvas na janela: Fit to window ou 100%, na densidade da tela (a tela de desenho tem os pixels do dispositivo, a caixa CSS é a de antes). */
   const relayout = (): void => {
@@ -161,6 +171,7 @@ async function start(): Promise<void> {
     const hand = state.over !== null && (state.down === null || state.down === state.over);
     canvas.style.cursor = hand ? 'pointer' : 'default';
     painted = state.stop;
+    if (slides) firstFrames[state.stop] ??= playerScreenFrame(player, state, slides.stops[Math.min(state.stop, slides.stops.length - 1)]!.s, state.tick) + 1;
     if (numberElement && slides) numberElement.textContent = slideNumberText(state.stop, slides.stops.length);
   };
 
@@ -174,6 +185,8 @@ async function start(): Promise<void> {
       } else clock.applied = due;
       for (let i = 0; i < todo; i++) state = playerTick(player, state);
       if (todo > 0) dirty = true;
+      // O instante em que o tique de agora entrou na tela, pelo relógio do filme.
+      sound?.follow({ tick: state.tick, frame: movieFrameOf(state), at: clock.startedAt + (clock.applied * 1000) / movie.frameRate }, now, state);
     }
     if (dirty) {
       dirty = false;
@@ -184,31 +197,33 @@ async function start(): Promise<void> {
 
   // clientX é da janela e a caixa do canvas é do documento: sem Fit to window a página rola, e a rolagem entra na conta.
   const pointAt = (e: PointerEvent): readonly [number, number] => htmlCanvasPoint(layout, dpr, e.clientX, e.clientY, [window.scrollX, window.scrollY]);
-  canvas.addEventListener('pointermove', (e) => {
-    state = playerPointer(player, state, { kind: 'move', at: pointAt(e) });
+  /** O ponteiro muda o estado e, com som, dispara os sons dos Buttons. */
+  const point = (event: Parameters<typeof playerPointer>[2]): void => {
+    const before = state;
+    state = playerPointer(player, state, event);
+    sound?.pointer(before, state);
     dirty = true;
-  });
+  };
+  canvas.addEventListener('pointermove', (e) => point({ kind: 'move', at: pointAt(e) }));
   if (!slides) {
     canvas.addEventListener('pointerdown', (e) => {
       canvas.setPointerCapture(e.pointerId);
-      state = playerPointer(player, state, { kind: 'down', at: pointAt(e) });
-      dirty = true;
+      point({ kind: 'down', at: pointAt(e) });
     });
-    canvas.addEventListener('pointerup', (e) => {
-      state = playerPointer(player, state, { kind: 'up', at: pointAt(e) });
-      dirty = true;
-    });
+    canvas.addEventListener('pointerup', (e) => point({ kind: 'up', at: pointAt(e) }));
   } else {
     // Numa apresentação o aperto e o soltar valem em qualquer lugar da página (a faixa em volta também): o Button faz o que fazia, e o clique fora de um Button avança (playerClick).
     window.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       if (e.target === canvas) canvas.setPointerCapture(e.pointerId);
-      state = playerPointer(player, state, { kind: 'down', at: pointAt(e) });
-      dirty = true;
+      point({ kind: 'down', at: pointAt(e) });
     });
     window.addEventListener('pointerup', (e) => {
       if (e.button !== 0) return;
-      state = playerClick(player, state, pointAt(e));
+      const at = pointAt(e);
+      // O som do Button é o do soltar, antes de o clique trocar de slide.
+      sound?.pointer(state, playerPointer(player, state, { kind: 'up', at }));
+      state = playerClick(player, state, at);
       dirty = true;
     });
     window.addEventListener('keydown', (e) => {
@@ -225,17 +240,21 @@ async function start(): Promise<void> {
       if (!state.playing) dirty = true;
     });
   }
-  canvas.addEventListener('pointerleave', () => {
-    state = playerPointer(player, state, { kind: 'leave' });
-    dirty = true;
-  });
+  canvas.addEventListener('pointerleave', () => point({ kind: 'leave' }));
   window.addEventListener('resize', relayout);
 
   relayout();
   draw();
   dirty = false;
 
-  const movieFrameOf = (s: PlayerState): number => player.lengths.slice(0, s.scene).reduce((a, b) => a + b, 0) + s.frame;
+  if (movie.sound) {
+    sound = createPageSound(movie, { engine: createSoundEngine(), decodeMp3 });
+    // Na captura: o gesto abre a saída antes de o Button receber o mesmo clique. Esc o navegador não conta como gesto.
+    const gesture = (): void => sound?.gesture();
+    window.addEventListener('pointerdown', gesture, true);
+    window.addEventListener('pointerup', gesture, true);
+    window.addEventListener('keydown', (e) => (e.key === 'Escape' ? undefined : gesture()), true);
+  }
   const slidesState = (): SlidesState | undefined =>
     slides
       ? {
@@ -246,6 +265,7 @@ async function start(): Promise<void> {
           painted,
           number: numberElement ? (numberElement.textContent ?? '') : null,
           fullscreen: !!document.fullscreenElement,
+          firstFrames: { ...firstFrames },
         }
       : undefined;
   window.CanvasPlayer = {
@@ -262,9 +282,11 @@ async function start(): Promise<void> {
       down: state.down === 'outside' ? null : state.down,
       clips: Object.fromEntries(state.clips),
       ...(slides ? { slides: slidesState()! } : {}),
+      ...(sound ? { sound: sound.state() } : {}),
     }),
     pause() {
       state = { ...state, playing: false };
+      sound?.halt();
     },
     play() {
       state = { ...state, playing: true };
@@ -272,6 +294,7 @@ async function start(): Promise<void> {
     },
     seek(movieFrame, clips = 'keep') {
       state = playerSeek(player, state, movieFrame, clips);
+      sound?.halt();
       dirty = true;
     },
     renderFrame({ movieFrame, scale, clips = 'first', pointer }) {

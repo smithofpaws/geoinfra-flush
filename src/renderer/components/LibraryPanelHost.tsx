@@ -2,14 +2,15 @@
 // a caixa do painel (PanelBody), os três menus (do painel, do item e do vazio da lista), o campo do nome que o Rename e o New Folder pedem, a lista de
 // documentos do cabeçalho e o LibraryPanel. Nenhuma regra mora aqui: quem pode o quê vem de libraryCommands (core/library.ts) e o que cada comando faz
 // é do App (symbolActions.ts, stageClipboardActions.ts e libraryPanelsActions.ts).
-import { useContext, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
+import { SoundPreviewContext } from '../soundActions';
 import { pruneMenuEntries } from '../../core/menuPrune';
 import { UnavailableContext } from '../unavailableContext';
 import type { Doc } from '../../core/document';
 import { libraryCommands, type LibraryColumn, type LibrarySort } from '../../core/library';
 import type { DocumentMenuItem } from '../../core/openDocuments';
 import type { PanelId } from '../../core/workspaceLayout';
-import { LIBRARY_ALWAYS_ON, LIBRARY_EMPTY_MENU, LIBRARY_ITEM_MENU, LIBRARY_MENU_COMMANDS, LIBRARY_PANEL_MENU, type MenuEntry } from '../menus';
+import { LIBRARY_ALWAYS_ON, LIBRARY_EMPTY_MENU, LIBRARY_ITEM_MENU, LIBRARY_MENU_COMMANDS, LIBRARY_PANEL_MENU, libraryMenuPlaying, type MenuEntry } from '../menus';
 import { LibraryPanel } from './LibraryPanel';
 import { PanelBody } from './PanelBody';
 import { PanelMenu } from './SidePanels';
@@ -60,13 +61,23 @@ export function LibraryPanelHost(props: LibraryHostProps) {
   const [docMenu, setDocMenu] = useState<{ x: number; y: number } | null>(null);
   const unavailable = useContext(UnavailableContext);
   const commands = libraryCommands(doc, selected, { readOnly: props.readOnly });
+  // O preview toca o item que o painel mostra (o último selecionado); outro item no lugar dele para o som.
+  const sounds = useContext(SoundPreviewContext);
+  const shownId = selected.at(-1) ?? null;
+  const shownSound = doc.media?.find((m) => m.id === shownId && m.kind === 'sound');
+  const soundPlaying = sounds.playing?.panel === props.panel && sounds.playing.itemId === shownId;
+  const toggleSound = () => {
+    if (shownSound?.kind === 'sound') sounds.toggle(props.panel, shownSound);
+  };
+  useEffect(() => sounds.shown(props.panel, shownSound?.id ?? null), [shownSound?.id]);
+  useEffect(() => () => sounds.shown(props.panel, null), []);
   /**
    * O menu com cada item que age numa seleção habilitado só quando libraryCommands o habilita. Na Library externa tudo o que não é expandir, recolher, Help,
    * Close e Close Group fica cinza (external-item, external-panel-menu).
    */
   const withEnabled = (entries: readonly MenuEntry[]): MenuEntry[] =>
     // Sem os itens que a interface esconde (Component Definition..., Convert to Compiled Clip, Export SWC File...).
-    pruneMenuEntries(entries, unavailable.menuItems).map((e) => {
+    libraryMenuPlaying(pruneMenuEntries(entries, unavailable.menuItems), soundPlaying).map((e) => {
       if (e === 'separator') return e;
       const command = LIBRARY_MENU_COMMANDS[e.label];
       if (props.readOnly) return command && commands.has(command) ? e : LIBRARY_ALWAYS_ON.includes(e.label) ? e : { ...e, disabled: true as const };
@@ -126,6 +137,9 @@ export function LibraryPanelHost(props: LibraryHostProps) {
       case 'selectUnused':
         props.onSelectUnused();
         break;
+      case 'play':
+        toggleSound();
+        break;
     }
   };
   const menu = { entries: withEnabled(LIBRARY_PANEL_MENU), onPick: pick };
@@ -167,6 +181,8 @@ export function LibraryPanelHost(props: LibraryHostProps) {
         onEdit={props.onEdit}
         onOpenMedia={(id) => props.onProperties([id])}
         onNewSymbol={() => pick('New Symbol...')}
+        soundPlaying={soundPlaying}
+        onToggleSound={toggleSound}
       />
       {itemMenu && (
         <PanelMenu

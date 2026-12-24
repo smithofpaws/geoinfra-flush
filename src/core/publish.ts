@@ -3,6 +3,7 @@
 // janela. Como o original; regra completa.
 
 import type { Doc } from './document';
+import { FACTORY_PUBLISH_SOUND, normalPublishSound, readPublishSound, samePublishSound, type PublishSound, type PublishSoundUse } from './publishSound';
 import { documentBaseName, type DocumentFile } from './session';
 import type { VideoFormat } from './videoExport';
 
@@ -35,6 +36,10 @@ export interface PublishSettings {
   readonly networkOnly: boolean;
   readonly hardwareAcceleration: 0 | 1 | 2;
   readonly scriptTimeLimit: number;
+  /** Set... do Audio stream e do Audio event, e Override sound settings. */
+  readonly audioStream: PublishSound;
+  readonly audioEvent: PublishSound;
+  readonly overrideSounds: boolean;
   // HTML
   readonly dimensions: HtmlDimensions;
   /** Pixels ou Percent; null = o tamanho do documento (o que Match Movie mostra). */
@@ -70,6 +75,9 @@ export const FACTORY_PUBLISH: PublishSettings = {
   networkOnly: false,
   hardwareAcceleration: 0,
   scriptTimeLimit: 15,
+  audioStream: FACTORY_PUBLISH_SOUND,
+  audioEvent: FACTORY_PUBLISH_SOUND,
+  overrideSounds: false,
   dimensions: 'match',
   htmlWidth: null,
   htmlHeight: null,
@@ -87,12 +95,17 @@ export const FACTORY_PUBLISH: PublishSettings = {
 };
 
 const FIELDS = Object.keys(FACTORY_PUBLISH) as (keyof PublishSettings)[];
-const same = (a: PublishSettings, b: PublishSettings): boolean => FIELDS.every((k) => a[k] === b[k]);
+/** Os campos de objeto e o uso de cada um. */
+const SOUND_FIELDS: Partial<Record<keyof PublishSettings, PublishSoundUse>> = { audioStream: 'stream', audioEvent: 'event' };
+const sameField = (k: keyof PublishSettings, a: PublishSettings, b: PublishSettings): boolean =>
+  SOUND_FIELDS[k] ? samePublishSound(a[k] as PublishSound, b[k] as PublishSound) : a[k] === b[k];
+const same = (a: PublishSettings, b: PublishSettings): boolean => FIELDS.every((k) => sameField(k, a, b));
 
 export const publishSettingsOf = (doc: Doc): PublishSettings => doc.publish ?? FACTORY_PUBLISH;
 
 /** Grava (igual à fábrica tira a chave); o mesmo `doc` se nada muda. */
-export function setPublishSettings(doc: Doc, s: PublishSettings): Doc {
+export function setPublishSettings(doc: Doc, given: PublishSettings): Doc {
+  const s = { ...given, audioStream: normalPublishSound('stream', given.audioStream), audioEvent: normalPublishSound('event', given.audioEvent) };
   if (same(publishSettingsOf(doc), s)) return doc;
   if (same(FACTORY_PUBLISH, s)) {
     const { publish: _off, ...rest } = doc;
@@ -111,7 +124,7 @@ export function keepPublishSettings(present: Doc, restored: Doc): Doc {
 /** O objeto do .nfl: só os campos diferentes da fábrica; null = todos iguais (a chave não vai). */
 export function publishSettingsToJson(s: PublishSettings): Record<string, unknown> | null {
   const out: Record<string, unknown> = {};
-  for (const k of FIELDS) if (s[k] !== FACTORY_PUBLISH[k]) out[k] = s[k];
+  for (const k of FIELDS) if (!sameField(k, s, FACTORY_PUBLISH)) out[k] = s[k];
   return Object.keys(out).length ? out : null;
 }
 
@@ -142,6 +155,13 @@ export function readPublishSettings(raw: unknown): PublishSettings | { readonly 
     if (!FIELDS.includes(key)) continue; // campo de um programa mais novo
     const fail = (what: string) => ({ error: `publishSettings.${k} ${what}` });
     const range = INT_RANGE[key];
+    const use = SOUND_FIELDS[key];
+    if (use) {
+      const sound = readPublishSound(use, v);
+      if ('error' in sound) return { error: `publishSettings.${k}.${sound.error}` };
+      out[key] = sound;
+      continue;
+    }
     if (range) {
       if (typeof v !== 'number' || !Number.isInteger(v) || v < range[0] || v > range[1]) return fail(`must be a whole number from ${range[0]} to ${range[1]}`);
     } else if (ENUMS[key]) {

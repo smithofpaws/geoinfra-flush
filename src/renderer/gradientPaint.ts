@@ -125,8 +125,16 @@ function ellipseLayerFor(width: number, height: number): CanvasRenderingContext2
   return lc;
 }
 
-/** Traça `path` (largura, pontas e cantos já no ctx) com um radial em elipse: a máscara do traço num canvas à parte e 'source-in'. */
+/** Traça `path` (largura, pontas e cantos já no ctx) com um radial em elipse. */
 export function strokeEllipse(ctx: CanvasRenderingContext2D, path: Path2D, g: Gradient, box: Box): void {
+  strokeMasked(ctx, path, (layer) => paintInGradientSpace(layer, g, box));
+}
+
+/**
+ * Traça `path` (largura, pontas e cantos já no ctx) com o que `paint` desenhar: a máscara do traço num canvas à parte e 'source-in'. `paint` recebe o contexto
+ * já na matriz de `ctx`.
+ */
+export function strokeMasked(ctx: CanvasRenderingContext2D, path: Path2D, paint: (layer: CanvasRenderingContext2D) => void): void {
   const { width, height } = ctx.canvas;
   const lc = ellipseLayerFor(width, height);
   if (!lc) return;
@@ -136,10 +144,12 @@ export function strokeEllipse(ctx: CanvasRenderingContext2D, path: Path2D, g: Gr
   lc.lineCap = ctx.lineCap;
   lc.lineJoin = ctx.lineJoin;
   lc.miterLimit = ctx.miterLimit;
-  lc.strokeStyle = '#000000'; // doc-color: máscara do traço com gradiente
+  lc.strokeStyle = '#000000'; // doc-color: máscara do traço
   lc.stroke(path);
   lc.globalCompositeOperation = 'source-in';
-  paintInGradientSpace(lc, g, box);
+  lc.save();
+  paint(lc);
+  lc.restore();
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(layer, 0, 0);

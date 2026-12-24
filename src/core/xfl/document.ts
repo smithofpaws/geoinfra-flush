@@ -166,9 +166,9 @@ export function readXflDocument(root: XmlElement, file?: (name: string) => Uint8
   const scenes = kids(kid(root, 'timelines'), 'DOMTimeline').map((t, i) => sceneOf(t, i, count, items));
   const tree: FlaTree = {
     document: { width: stage(width), height: stage(height), frameRate, backgroundColor: colorOf(attr(root, 'backgroundColor'), '#ffffff') },
-    view: { rulers: false, guides: null, grid: null, snapAlign: null },
+    view: { rulers: false, soundsMuted: false, guides: null, grid: null, snapAlign: null },
     scenesState: { current: null, next: null },
-    actionScript: null,
+    actionScript: null, publishSound: null,
     scenes: scenes.length > 0 ? scenes : [sceneOf(undefined, 0, count, items)],
     symbols: library.symbols,
     screenPages: [],

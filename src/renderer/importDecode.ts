@@ -5,6 +5,7 @@ import type { Doc } from '../core/document';
 import type { ImageFormat } from '../core/importMedia';
 import { mp3Info, withMp3Samples } from '../core/soundImport';
 import { decodePng, pngImageData, type RgbaImage } from '../core/png';
+import { decodeMp3 } from './mp3Decode';
 
 const MIME: Readonly<Record<ImageFormat, string>> = { png: 'image/png', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp' };
 
@@ -88,13 +89,6 @@ export async function decodeImage(bytes: Uint8Array, format: ImageFormat, allFra
 export async function deflate(raw: Uint8Array): Promise<Uint8Array> {
   const stream = new Blob([raw as BlobPart]).stream().pipeThrough(new CompressionStream('deflate'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-
-/** O PCM do MP3, um Float32Array por canal, na taxa do arquivo (OfflineAudioContext). */
-export async function decodeMp3(bytes: Uint8Array, rateHz: number, channels: number, sampleCount: number): Promise<Float32Array[]> {
-  const context = new OfflineAudioContext(channels, Math.max(1, sampleCount), rateHz);
-  const buffer = await context.decodeAudioData(bytes.slice().buffer);
-  return Array.from({ length: buffer.numberOfChannels }, (_, c) => new Float32Array(buffer.getChannelData(c)));
 }
 
 /**

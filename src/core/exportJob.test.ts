@@ -137,7 +137,7 @@ describe('exportProgressTitle', () => {
 
   it('o do vídeo é o do formato (VIDEO_TITLES)', () => {
     for (const format of ['mp4', 'webm'] as const) {
-      const job: ExportJob = { kind: 'video', doc: createDocument(), format, size: { width: 64, height: 48 }, quality: 50 };
+      const job: ExportJob = { kind: 'video', doc: createDocument(), format, size: { width: 64, height: 48 }, quality: 50, sound: 'disable' };
       expect(exportProgressTitle(job)).toBe(VIDEO_TITLES[format].progress);
     }
   });
@@ -206,7 +206,7 @@ describe('exportStepsTotal', () => {
     expect(exportStepsTotal({ kind: 'gif', doc, options: FACTORY_GIF_OPTIONS })).toBe(gifStepsTotal(gifMovieOf(doc, FACTORY_GIF_OPTIONS)));
     expect(exportStepsTotal({ kind: 'gif', doc, options: { ...FACTORY_GIF_OPTIONS, colors: 64 } })).toBe(2 * gifMovieOf(doc, FACTORY_GIF_OPTIONS).frameCount);
     const size = { width: 64, height: 48 };
-    expect(exportStepsTotal({ kind: 'video', doc, format: 'mp4', size, quality: 50 })).toBe(videoMovieOf(doc, 'mp4', size, 50).frameCount);
+    expect(exportStepsTotal({ kind: 'video', doc, format: 'mp4', size, quality: 50, sound: 'disable' })).toBe(videoMovieOf(doc, 'mp4', size, 50).frameCount);
     expect(exportStepsTotal(swfJob())).toBe(swfStepsTotal(doc));
     expect(exportStepsTotal(swfJob(true))).toBe(swfStepsTotal(doc, true));
     expect(exportStepsTotal(swfJob(true))).toBeGreaterThan(exportStepsTotal(swfJob(false)));
@@ -230,7 +230,7 @@ describe('o pedido de imagem em DXF', () => {
 
   it('a apresentação vai ao Worker como job html com o total dos passos', () => {
     const doc = slidesDocument();
-    const job: ExportJob = { kind: 'html', doc, options: { title: 'Aula', fitToWindow: true, slideNumber: true }, player: '/* player */' };
+    const job: ExportJob = { kind: 'html', doc, options: { title: 'Aula', fitToWindow: true, slideNumber: true, includeSound: true }, player: '/* player */' };
     expect(exportProgressTitle(job)).toBe(HTML_PROGRESS_TITLE);
     // As timelines de todas as telas contam (um passo por quadro), mais os símbolos usados, o bitmap da tela guardada e a montagem.
     expect(exportStepsTotal(job)).toBe(htmlStepsTotal(doc));
@@ -279,7 +279,7 @@ describe('exportFinish', () => {
 describe('stoppedBeforeStart (o Yes dado enquanto o pedido espera a vez na fila)', () => {
   const doc = createDocument();
   const gifJob: ExportJob = { kind: 'gif', doc, options: FACTORY_GIF_OPTIONS };
-  const videoJob: ExportJob = { kind: 'video', doc, format: 'webm', size: { width: 64, height: 48 }, quality: 50 };
+  const videoJob: ExportJob = { kind: 'video', doc, format: 'webm', size: { width: 64, height: 48 }, quality: 50, sound: 'disable' };
   const jobs: readonly ExportJob[] = [
     swfJob(),
     swfJob(true),
@@ -472,7 +472,7 @@ describe('createSwfMemo (o SWF que o Worker já montou, do lado da janela)', () 
 describe('o pedido html', () => {
   it('o pedido html: título Exporting HTML Canvas, passos, Yes descarta, parado antes da vez sem bytes', () => {
     const doc = createDocument();
-    const job: ExportJob = { kind: 'html', doc, options: { title: 'Aula', fitToWindow: true, slideNumber: false }, player: '/* player */' };
+    const job: ExportJob = { kind: 'html', doc, options: { title: 'Aula', fitToWindow: true, slideNumber: false, includeSound: true }, player: '/* player */' };
     expect(exportProgressTitle(job)).toBe('Exporting HTML Canvas');
     expect(exportProgressTitle(job)).toBe(HTML_PROGRESS_TITLE);
     // Os passos são os da exportação: os quadros, os bitmaps usados e a montagem.

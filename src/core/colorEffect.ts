@@ -118,7 +118,7 @@ export function transformColor(color: string, t: ColorTransform): string {
 
 // O preenchimento de bitmap e o de hachura não têm cor: a amostra transparente fica, e o efeito chega aos pixels e às linhas por `recolor` (withBitmapRecolor).
 const recoloredPaint = (f: Fill, fn: (color: string) => string): Fill => f.bitmap || f.hatch ? f : ({ ...f, color: fn(f.color), ...(f.gradient ? { gradient: mapStopColors(f.gradient, fn) } : {}) });
-const recoloredStroke = (s: Stroke, fn: (color: string) => string): Stroke => ({ ...s, color: fn(s.color), ...(s.gradient ? { gradient: mapStopColors(s.gradient, fn) } : {}) });
+const recoloredStroke = (s: Stroke, fn: (color: string) => string): Stroke => s.bitmap ? s : ({ ...s, color: fn(s.color), ...(s.gradient ? { gradient: mapStopColors(s.gradient, fn) } : {}) });
 
 /** A forma com `f` em toda cor: lados com preenchimento, traço, e cada ponteiro de gradiente; a geometria da aresta fica. */
 export function recolorShape(shape: Shape, f: (color: string) => string): Shape {

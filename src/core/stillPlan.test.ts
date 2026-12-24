@@ -361,3 +361,14 @@ describe('textAbove', () => {
     expect(textAbove(doc, planOf(doc, 1))).toBe(true);
   });
 });
+
+describe('prévia da cópia em várias camadas', () => {
+  it('a prévia da cópia anda em toda camada com parte da seleção', () => {
+    const doc = docOf(2);
+    const sel = selectedLayer(doc, 0);
+    const other = selectedLayer(doc, 1);
+    const both: PlacedSelection = { ...sel, others: [{ layer: 1, lifted: other.lifted, ...(other.groups ? { groups: other.groups } : {}) }] };
+    const plan = stillPlan(frame(doc, both, { copy: true, copyOffset: [0, 0] }), frame(doc, both, { copy: true, copyOffset: [5, 3] }))!;
+    expect(plan.parts.filter((p) => p.lifted).map((p) => p.layer)).toEqual([0, 1]);
+  });
+});

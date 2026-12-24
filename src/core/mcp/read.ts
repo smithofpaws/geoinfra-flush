@@ -1,7 +1,8 @@
 // As ferramentas de leitura do MCP: funções puras sobre o McpWorld. Coordenadas em px do palco na grade de twips, como o Info; as
 // caixas são as de groupBounds/shapeBounds (sem o traço). Nada aqui muda o documento. Puro (sem DOM, Electron nem Node).
+import { ENVELOPE_HZ } from '../soundEnvelope';
 import type { Matrix } from '../affine';
-import { keyframeAt, SOUND_LOOP, timelineFrameCount, type Doc, type FrameContent, type FrameSound, type GroupElement, type Keyframe, type Timeline } from '../document';
+import { keyframeAt, SOUND_LOOP, SOUND_LEVEL_FULL, SOUND_OUT_END, timelineFrameCount, type Doc, type FrameContent, type FrameSound, type GroupElement, type Keyframe, type Timeline } from '../document';
 import { alphaPercent, parseColor } from '../color';
 import { segmentBounds, type Box, type Point } from '../geometry';
 import { floatingAtOffset, stageParts, stagePartFrame } from '../selection';
@@ -126,6 +127,19 @@ function elementObject(e: GroupElement, id: string, cx: ObjectContext): Json {
       matrix: matrixOut(e.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 }),
     };
   }
+  if (e.video) {
+    const item = mediaItemsOf(cx.doc).find((m) => m.id === e.video!.mediaId);
+    return {
+      kind: 'video',
+      id,
+      box,
+      item: { id: e.video.mediaId, name: item?.name ?? '' },
+      width: e.video.width,
+      height: e.video.height,
+      ...(e.video.name !== undefined ? { name: e.video.name } : {}),
+      matrix: matrixOut(e.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 }),
+    };
+  }
   if (e.instance) {
     const ref = e.instance;
     const item = libraryOf(cx.doc).find((s) => s.id === ref.symbolId);
@@ -200,10 +214,18 @@ export function listScenes(world: McpWorld, args: Args): McpOutcome {
 
 const tweenName = (k: Keyframe): string => k.tween;
 
-/** O som do keyframe: o item da Library (null = None), Sync, Loop, Repeat e Effect. */
+const decimals = (v: number, n: number): number => Math.round(v * 10 ** n) / 10 ** n;
+
+/** O som do keyframe: o item da Library (null = None), Sync, Loop, Repeat, Effect, In e Out (s; out null = até o fim) e os pontos (s do In, volume em %). */
 function soundOut(s: FrameSound, doc: Doc): Json {
   const item = mediaItemsOf(doc).find((m) => m.kind === 'sound' && m.id === s.mediaId);
-  return { item: item ? { id: item.id, name: item.name } : null, sync: s.sync, loop: s.repeat === SOUND_LOOP, repeat: s.repeat === SOUND_LOOP ? 1 : s.repeat, effect: s.effect };
+  return {
+    item: item ? { id: item.id, name: item.name } : null, sync: s.sync, loop: s.repeat === SOUND_LOOP, repeat: s.repeat === SOUND_LOOP ? 1 : s.repeat, effect: s.effect,
+    // 6 casas em 44,1 kHz e 4 em 32768 níveis: devolvidos ao set_frame_sound dão os mesmos inteiros.
+    in: decimals(s.in / ENVELOPE_HZ, 6),
+    out: s.out === SOUND_OUT_END ? null : decimals(s.out / ENVELOPE_HZ, 6),
+    envelope: s.envelope.map((p) => ({ time: decimals(p.at / ENVELOPE_HZ, 6), left: decimals((p.left / SOUND_LEVEL_FULL) * 100, 4), right: decimals((p.right / SOUND_LEVEL_FULL) * 100, 4) })),
+  };
 }
 
 export function getTimeline(world: McpWorld, args: Args): McpOutcome {

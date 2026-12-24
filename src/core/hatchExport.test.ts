@@ -157,7 +157,7 @@ describe('a hachura na página do HTML Canvas', () => {
     expect(convertHatchDocument(onlyPreset, 'symbol').doc).toBe(onlyPreset);
     // E o relatório sai pelo gancho antes do primeiro passo, com a conversão de escopo de símbolo.
     const seen: HatchConversionReport[] = [];
-    const out = await exportHtml(d, { title: 't', fitToWindow: true, slideNumber: false }, {
+    const out = await exportHtml(d, { title: 't', fitToWindow: true, slideNumber: false, includeSound: true }, {
       fonts: NO_FONTS,
       payload: { catalog: [], mapping: [], defaultFont: '_sans', defaultStyle: '', faces: [] },
       bitmap: async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) }),

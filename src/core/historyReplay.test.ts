@@ -22,7 +22,7 @@ import {
   shiftPick,
   visiblePick,
 } from './historyReplay';
-import { commitStageSelection, selectAllOnLayers, stageSelectionBox } from './multiLayer';
+import { commitStageSelection, selectAllOnLayers, stageSelectionBox, transformStageCommand } from './multiLayer';
 import type { ReplayOp } from './replayOp';
 import { lift, moveSelection, placeStageSelection, stageParts } from './selection';
 import { summarizeShape } from './shape';
@@ -247,5 +247,17 @@ describe('o menu do painel e o View', () => {
     expect(HISTORY_TEXTS.skip.length).toBeGreaterThan(0);
     expect(HISTORY_TEXTS.clear.length).toBeGreaterThan(0);
     expect(HISTORY_TEXTS.needsSelection.length).toBeGreaterThan(0);
+  });
+});
+
+describe('Replay de Flip com várias camadas', () => {
+  it('Replay de Flip com várias camadas: a transformação do palco e a camada atual', () => {
+    const doc = deepFreeze(buildFrameScene([['rect', [10, 10, 60, 60], '#ff0000', '#000000'], ['layer'], ['rect', [100, 10, 160, 90], '#00ff00', '#000000']]).doc);
+    const sel = selectAllOnLayers(doc, 0).selection!;
+    const run = runReplay(doc, sel, [{ kind: 'transform', command: 'Flip Horizontal' }]);
+    const direct = transformStageCommand(doc, sel, 'Flip Horizontal')!;
+    expect(run.doc).toEqual(direct.doc);
+    expect(run.selection).toEqual(direct.selection);
+    expect(run.current).toBe(1);
   });
 });

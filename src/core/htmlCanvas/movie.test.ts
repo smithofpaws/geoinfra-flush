@@ -86,7 +86,7 @@ export const slidesMovie = (over: Partial<HtmlSlides> = {}): HtmlMovie => ({
 
 describe('readHtmlMovie com apresentação', () => {
   it('readHtmlMovie lê os slides e recusa a versão 1 e a 2', () => {
-    expect(HTML_MOVIE_VERSION).toBe(3);
+    expect(HTML_MOVIE_VERSION).toBe(4);
     const read = readHtmlMovie(slidesMovie());
     expect(read.ok).toBe(true);
     expect(read.ok && read.movie.slides).toEqual(slidesMovie().slides);
@@ -205,5 +205,16 @@ describe('as grades', () => {
     }
     // Os números da matriz são inteiros (vão no JSON sem decimais).
     expect(toHtmlMatrix({ a: 1, b: 0, c: 0, d: 1, tx: 12.5, ty: -3 })).toEqual([65536, 0, 0, 65536, 12500, -3000]);
+  });
+});
+
+describe('pintura com bitmap', () => {
+  it('recusa pintura com bitmap fora da tabela ou com matriz que não é de seis números', () => {
+    const bitmaps = [{ id: 'media-1', w: 4, h: 3, smooth: false, uri: '' }];
+    const withPaint = (bitmap: unknown) => readHtmlMovie({ ...tinyMovie(), bitmaps, paints: [{ fill: { color: '#00000000', bitmap } }] });
+    expect(withPaint({ b: 0, m: [1, 0, 0, 1, 0.5, 0] }).ok).toBe(true);
+    expect(withPaint({ b: 1, m: [1, 0, 0, 1, 0, 0] }).ok).toBe(false);
+    expect(withPaint({ b: 0, m: [1, 0, 0, 1, 0] }).ok).toBe(false);
+    expect(withPaint({ b: 0, m: [1, 0, 0, 1, 0, 'x'] }).ok).toBe(false);
   });
 });

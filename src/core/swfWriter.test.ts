@@ -1,9 +1,10 @@
 import { deflateSync, inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { blankKeyframe, createDocument, createLayer, type Doc, type Keyframe, type Layer } from './document';
+import { blankKeyframe, createDocument, createLayer, type Doc, type FrameElement, type Keyframe, type Layer, type SoundItem } from './document';
+import { resolveInstances } from './symbol';
 import { defaultFilter } from './filters';
 import { FACTORY_PUBLISH, type PublishSettings } from './publish';
-import { rectangleShape } from './shape';
+import { emptyShape, lineShape, rectangleShape } from './shape';
 import { tweenSceneOf } from './shapeTweenScenario';
 import { buildSymbolScene } from './symbolScenario';
 import { translation } from './affine';
@@ -347,5 +348,53 @@ describe('swfPartsSteps', () => {
     const { yielded, parts } = drain(movie);
     expect(yielded).toEqual([1]);
     expect(same(parts.body, swfParts(movie, FACTORY_PUBLISH).body)).toBe(true);
+  });
+});
+
+describe('a linha com bitmap', () => {
+  const item = { kind: 'bitmap', id: 'media-1', name: 'a.png', width: 4, height: 4, compression: 'lossless', data: { format: 'lossless', hasAlpha: false, zlib: new Uint8Array([1]) } };
+  const stroke = { color: '#00000000', thickness: 8, bitmap: { mediaId: 'media-1', matrix: { a: 1, b: 0, c: 0, d: 1, tx: 20, ty: 30 } } };
+
+  it('HasFill e o bitmap definido antes da forma', () => {
+    const d = createDocument('t');
+    const layer = d.timelines[0]!.layers[0]!;
+    const shape = lineShape([0, 0], [100, 0], stroke);
+    const doc: Doc = { ...d, media: [item as never], timelines: [{ ...d.timelines[0]!, layers: [{ ...layer, keyframes: [{ ...layer.keyframes[0]!, shape }] }] }] };
+    const movie = buildSwfMovie(doc, { includeHiddenLayers: true, player: 10 });
+    const def = [...movie.definitions.values()].find((x) => x.kind === 'shape')!;
+    expect(def.kind === 'shape' && def.groups[0]!.lines[0]!.paint).toEqual({ kind: 'bitmap', character: 'bitmap:media-1', matrix: stroke.bitmap.matrix, smoothing: false, repeat: true });
+  });
+});
+
+describe('som no escritor', () => {
+  const beep: SoundItem = { kind: 'sound', id: 'media-1', name: 'a.wav', rate: 1, bits: 16, stereo: false, sampleCount: 64, samples: new Uint8Array(128) };
+  const withSound = (k: Keyframe): Keyframe => ({ ...k, sound: { mediaId: 'media-1', sync: 'event', repeat: 1, effect: 'none', envelope: [], in: 0, out: 0x3fffffff, tail: 0xffff } });
+  const symbolDoc = (symbolType: 'movieClip' | 'button'): Doc => {
+    const key = { ...blankKeyframe(0), shape: rectangleShape({ left: 0, top: 0, right: 10, bottom: 10 }, { color: '#ff0000' }, null) };
+    const instance: FrameElement = { kind: 'group', shape: emptyShape(), elements: [], instance: { symbolId: 's', type: symbolType }, pivot: [0, 0] };
+    return resolveInstances({
+      ...createDocument(),
+      media: [beep],
+      library: [{ id: 's', name: 's', symbolType, timeline: { name: 's', layers: [{ ...createLayer(1), keyframes: [withSound(key)] }] } }],
+      timelines: [{ name: 'Scene 1', layers: [{ ...createLayer(1), keyframes: [{ ...blankKeyframe(0), elements: [instance] }] }] }],
+    });
+  };
+  const tags = (doc: Doc) => readSwf(encodeSwf(doc, FACTORY_PUBLISH, (raw) => new Uint8Array(deflateSync(raw))), (data) => new Uint8Array(inflateSync(data))).tags.map((t) => t.replace(/\*? \d+$/, ''));
+
+  it('o som é definido logo antes do primeiro uso, também dentro de sprite e de Button', () => {
+    const clip = tags(symbolDoc('movieClip'));
+    expect(clip.indexOf('DefineSprite')).toBe(clip.indexOf('DefineSound') + 1);
+    const button = tags(symbolDoc('button'));
+    expect(button.indexOf('DefineButton2')).toBe(button.indexOf('DefineSound') + 1);
+    expect(button.indexOf('DefineButtonSound')).toBe(button.indexOf('DefineButton2') + 1);
+  });
+
+  it('um filme sem som sai com os mesmos bytes', () => {
+    const doc = symbolDoc('movieClip');
+    // O mesmo documento com o som só na Library.
+    const silent: Doc = { ...doc, library: doc.library!.map((s) => ({ ...s, timeline: { ...s.timeline, layers: s.timeline.layers.map((l) => ({ ...l, keyframes: l.keyframes.map(({ sound: _s, ...k }) => k) })) } })) };
+    const { media: _m, ...bare } = silent;
+    const bytes = (d: Doc) => Buffer.from(encodeSwf(d, FACTORY_PUBLISH, (raw) => new Uint8Array(deflateSync(raw))));
+    expect(bytes(silent).equals(bytes(resolveInstances(bare)))).toBe(true);
   });
 });

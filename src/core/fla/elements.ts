@@ -8,7 +8,7 @@ import { ROUGH_LISTS, type HatchedParams, type RaggedParams, type RoughKind, typ
 import type { CapType, JoinType, StrokeScale } from '../shape';
 import { ArchiveReader, FlaReadError, type ObjectTag } from './archive';
 import { readFilterList } from './filterRecord';
-import { BASE_RECORD, INSTANCE_BLOCK, INSTANCE_RECORD, SHAPE_RECORD, type ShapeDataLayout } from './recordVersions';
+import { BASE_RECORD, INSTANCE_BLOCK, INSTANCE_RECORD, PIC_VIDEO_CLASS, SHAPE_RECORD, type ShapeDataLayout } from './recordVersions';
 import { readTextRecord } from './textRecord';
 import { type FlaScreenRecord, readScreenRecord, skipCompiledClipRecord } from './screens';
 
@@ -178,6 +178,16 @@ export type FlaElement =
   /** O clipe compilado de um componente (CPicSwf): lido até o fim e fora do Doc (ActionScript); conta no aviso pela Library. */
   | { readonly kind: 'compiledClip'; readonly point: FlaTwips | null; readonly locked: boolean }
   | { readonly kind: 'bitmap'; readonly media: number; readonly matrix: FlaMatrix; readonly point: FlaTwips | null; readonly locked: boolean }
+  /** O vídeo embutido (CPicVideoStream): a mídia pelo `n`, a matriz e a caixa em twips (esquerda, direita, cima, baixo) com o tamanho do vídeo. */
+  | {
+      readonly kind: 'video';
+      readonly media: number;
+      readonly matrix: FlaMatrix;
+      readonly box: readonly [left: number, right: number, top: number, bottom: number];
+      readonly name: string;
+      readonly point: FlaTwips | null;
+      readonly locked: boolean;
+    }
   | {
       readonly kind: 'text';
       readonly textType: 'static' | 'dynamic' | 'input';
@@ -658,6 +668,20 @@ export function readElement(r: ArchiveReader, className: string): FlaElement {
       const media = r.u16();
       r.skip(1);
       return { kind: 'bitmap', media, matrix, ...placement(base) };
+    }
+    case PIC_VIDEO_CLASS: {
+      const base = readBase(r, readElementTag(r));
+      r.expect(0x04);
+      const matrix = r.matrix();
+      const box: [number, number, number, number] = [r.i32(), r.i32(), r.i32(), r.i32()];
+      // Caixa sem área não é vídeo que se desenhe: o leitor da página trata o erro como registro que não lê.
+      if (box[1] <= box[0] || box[3] <= box[2]) throw new FlaReadError(`Caixa do vídeo invertida (${box.join(', ')})`, r.pos - 16);
+      r.skip(1);
+      r.cstring();
+      const name = r.cstring();
+      r.skip(4);
+      const media = r.u16();
+      return { kind: 'video', media, matrix, box, name, ...placement(base) };
     }
     case 'CPicText':
       return readText(r, readBase(r, readElementTag(r)));

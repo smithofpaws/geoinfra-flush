@@ -4,6 +4,7 @@
 // O preto e o branco daqui (a moldura do texto, o círculo da instância vazia, a cruz de registro) são marcas do original, iguais em qualquer tema: cor do documento, não da interface
 // (`// doc-color`). Nada daqui lê token do :root (`uiColor`): a página do HTML Canvas e o Worker não têm `document`.
 import { bitmapQuad } from '../core/bitmap';
+import { videoQuad } from '../core/embeddedVideo';
 import { bitmapFillPlan, MISSING_BITMAP_FILL_COLOR, type BitmapPatch } from '../core/bitmapFill';
 import { bitmapSamplePlan, fillSamplePlan, sampleBitmap, screenSampleView, stageSampleScale, type BitmapSamplePlan, type SampleOutcome, type SampleView, type SampleView2, type ScreenChain } from '../core/bitmapSampling';
 import { activeBitmap, bitmapImage, bitmapShownRgba } from './bitmapStore';
@@ -27,7 +28,7 @@ import { type Box, type Point, type Segment } from '../core/geometry';
 import type { RgbaImage } from '../core/png';
 import { isRoughPattern, shapeBounds, strokeCap, strokeJoin, strokeMiter, strokePaintOf, type BitmapFill, type Fill, type Shape, type Stroke } from '../core/shape';
 import { roughLineWidth, roughPaint, type RoughMarks } from '../core/roughStroke';
-import { boxOfSegments, canvasPaint, fillEllipse, strokeEllipse } from './gradientPaint';
+import { boxOfSegments, canvasPaint, fillEllipse, strokeEllipse, strokeMasked } from './gradientPaint';
 import { paintMaskedGroup } from './maskPaint';
 import { context2d, newCanvas, readsFrequently, type ScratchCanvas } from './canvasFactory';
 import { type StrokeBatch, type StrokeChain } from '../core/strokePaint';
@@ -238,23 +239,121 @@ function drawBitmapFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, item: F
     }
   } else {
     ctx.clip(path, 'nonzero');
-    ctx.transform(m.a, m.b, m.c, m.d, m.tx, m.ty);
-    // Cada pedaço de fora entra 1 pixel do bitmap por baixo do vizinho de dentro e o miolo vem por último: a borda suavizada de cada um cai sobre a mesma cor, sem a fresta que deixaria.
-    const [core, ...outside] = plan.patches;
-    const drawn = (p: BitmapPatch): void => {
-      const piece = patchCanvas(image, p, kx, ky);
-      let { dx, dy, dw, dh } = p;
-      if (dx + dw <= 0) dw += 1;
-      else if (dx >= bitmap.width) [dx, dw] = [dx - 1, dw + 1];
-      if (dy + dh <= 0) dh += 1;
-      else if (dy >= bitmap.height) [dy, dh] = [dy - 1, dh + 1];
-      ctx.drawImage(piece, dx, dy, dw, dh);
-    };
-    for (const p of outside.filter((q) => q.sw === 1 && q.sh === 1)) drawn(p);
-    for (const p of outside.filter((q) => q.sw !== 1 || q.sh !== 1)) drawn(p);
-    if (core) ctx.drawImage(image, core.sx * kx, core.sy * ky, core.sw * kx, core.sh * ky, core.dx, core.dy, core.dw, core.dh);
+    drawClampedPatches(ctx, image, m, plan.patches, bitmap, [kx, ky]);
   }
   ctx.restore();
+}
+
+/** Os pedaços de um bitmap não repetido (miolo, faixas e cantos), na matriz `m` sobre o que o ctx já tem. */
+function drawClampedPatches(
+  ctx: CanvasRenderingContext2D,
+  image: CanvasImageSource,
+  m: Matrix,
+  patches: readonly BitmapPatch[],
+  bitmap: BitmapItem,
+  [kx, ky]: readonly [number, number],
+): void {
+  ctx.transform(m.a, m.b, m.c, m.d, m.tx, m.ty);
+  // Cada pedaço de fora entra 1 pixel do bitmap por baixo do vizinho de dentro e o miolo vem por último: a borda suavizada de cada um cai sobre a mesma cor, sem a fresta que deixaria.
+  const [core, ...outside] = patches;
+  const drawn = (p: BitmapPatch): void => {
+    const piece = patchCanvas(image, p, kx, ky);
+    let { dx, dy, dw, dh } = p;
+    if (dx + dw <= 0) dw += 1;
+    else if (dx >= bitmap.width) [dx, dw] = [dx - 1, dw + 1];
+    if (dy + dh <= 0) dh += 1;
+    else if (dy >= bitmap.height) [dy, dh] = [dy - 1, dh + 1];
+    ctx.drawImage(piece, dx, dy, dw, dh);
+  };
+  for (const p of outside.filter((q) => q.sw === 1 && q.sh === 1)) drawn(p);
+  for (const p of outside.filter((q) => q.sw !== 1 || q.sh !== 1)) drawn(p);
+  if (core) ctx.drawImage(image, core.sx * kx, core.sy * ky, core.sw * kx, core.sh * ky, core.dx, core.dy, core.dw, core.dh);
+}
+
+/**
+ * Pinta um traço (`mode` 'fill': os pontos do Dotted e do Stipple) com o bitmap, com a largura, as pontas e os cantos já no ctx; item ausente, vermelho.
+ * `box` = o que o caminho pode pintar, no espaço da forma; null = sem limite (os estilos de marcas aleatórias). Sem suavização e sem giro, o mesmo bloco de
+ * pixels do preenchimento (bitmapSampling.ts) como padrão na grade do dispositivo.
+ */
+export function paintBitmapStroke(ctx: CanvasRenderingContext2D, path: Path2D, fill: BitmapFill, box: Box | null, shape: Shape, mode: 'stroke' | 'fill'): void {
+  const bitmap = activeBitmap(fill.mediaId);
+  const plan = bitmapFillPlan(fill, bitmap, box ?? { minX: 0, minY: 0, maxX: 0, maxY: 0 });
+  if (plan.kind === 'none') return;
+  const paint = (style: string | CanvasPattern): void => {
+    if (mode === 'fill') {
+      ctx.fillStyle = style;
+      ctx.fill(path);
+    } else {
+      ctx.strokeStyle = style;
+      ctx.stroke(path);
+    }
+  };
+  ctx.save();
+  if (plan.kind === 'missing' || !bitmap) paint(MISSING_BITMAP_FILL_COLOR);
+  else if (plan.smooth || !paintSampledStroke(ctx, fill, bitmap, box, shape, paint)) {
+    const image = bitmapImage(bitmap, fill.recolor, readsFrequently(ctx));
+    if (image) {
+      const size = [(image as { width: number }).width / bitmap.width, (image as { height: number }).height / bitmap.height] as const;
+      const [kx, ky] = size;
+      const m = plan.matrix;
+      ctx.imageSmoothingEnabled = plan.smooth;
+      if (plan.kind === 'tiled') {
+        const pattern = ctx.createPattern(image, 'repeat');
+        if (pattern) {
+          pattern.setTransform(new DOMMatrix([m.a / kx, m.b / kx, m.c / ky, m.d / ky, m.tx, m.ty]));
+          paint(pattern);
+        }
+      } else if (mode === 'stroke') {
+        strokeMasked(ctx, path, (layer) => {
+          layer.imageSmoothingEnabled = plan.smooth;
+          drawClampedPatches(layer, image, m, plan.patches, bitmap, size);
+        });
+      } else {
+        ctx.clip(path);
+        drawClampedPatches(ctx, image, m, plan.patches, bitmap, size);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+/** O traço com o bloco amostrado do preenchimento de mesma matriz; false = a regra não vale aqui (giro, inclinação, espelho). */
+function paintSampledStroke(
+  ctx: CanvasRenderingContext2D,
+  fill: BitmapFill,
+  bitmap: BitmapItem,
+  box: Box | null,
+  shape: Shape,
+  paint: (style: CanvasPattern) => void,
+): boolean {
+  const space = sampleSpace(ctx);
+  if (!space) return false;
+  const region = box ? deviceRegion(ctx, space, box) : space.visible;
+  const outcome = fillSamplePlan(space.view, placedLevels(shape) ?? [], fill.matrix, [bitmap.width, bitmap.height], fill.clipped ? 'clamped' : 'tiled', region);
+  if (outcome.kind === 'unaligned') return false;
+  if (outcome.kind === 'empty') return true;
+  const rgba = bitmapShownRgba(bitmap, fill.recolor);
+  if (!rgba) return true;
+  const block = sampledBlock(rgba, outcome.plan, readsFrequently(ctx));
+  const pattern = ctx.createPattern(block, 'no-repeat');
+  if (!pattern) return true;
+  // O bloco vale nos pixels do dispositivo: a matriz do padrão desfaz a do contexto, e o caminho continua no espaço da forma.
+  const t = ctx.getTransform();
+  pattern.setTransform(new DOMMatrix([1 / t.a, 0, 0, 1 / t.d, (outcome.plan.x.first - space.offset[0] - t.e) / t.a, (outcome.plan.y.first - space.offset[1] - t.f) / t.d]));
+  ctx.imageSmoothingEnabled = false;
+  paint(pattern);
+  return true;
+}
+
+/** A região que a caixa pode pintar, em pixels inteiros do dispositivo (nas coordenadas da regra) e dentro da tela. */
+function deviceRegion(ctx: CanvasRenderingContext2D, space: SampleSpace, box: Box): DeviceRect {
+  const t = ctx.getTransform();
+  const [off0, off1] = space.offset;
+  const left = Math.max(Math.floor(t.a * box.minX + t.e) + off0, space.visible.x);
+  const top = Math.max(Math.floor(t.d * box.minY + t.f) + off1, space.visible.y);
+  const right = Math.min(Math.ceil(t.a * box.maxX + t.e) + off0, space.visible.x + space.visible.w);
+  const bottom = Math.min(Math.ceil(t.d * box.maxY + t.f) + off1, space.visible.y + space.visible.h);
+  return { x: left, y: top, w: right - left, h: bottom - top };
 }
 
 // ---- Hachura ----
@@ -569,6 +668,21 @@ function drawRoughBatch(ctx: CanvasRenderingContext2D, shape: Shape, batch: Stro
     if (!stroke.gradient) ctx.strokeStyle = stroke.color;
     return;
   }
+  if (stroke.bitmap) {
+    // As marcas aleatórias saem da linha: sem caixa, o ladrilho cobre a tela. O estado que fica é o do lote pulado.
+    if (entry.hasDiscs) {
+      ctx.fillStyle = stroke.color;
+      paintBitmapStroke(ctx, entry.discs, stroke.bitmap, null, shape, 'fill');
+      return;
+    }
+    ctx.lineCap = entry.cap;
+    ctx.lineJoin = entry.join;
+    ctx.miterLimit = strokeMiter(stroke);
+    ctx.lineWidth = roughLineWidth(stroke, placedFrame(shape), pixel);
+    ctx.strokeStyle = stroke.color;
+    paintBitmapStroke(ctx, entry.lines, stroke.bitmap, null, shape, 'stroke');
+    return;
+  }
   // O gradiente do traço cobre a caixa do lote com a meia espessura de cada lado (as marcas vão pintadas com ele, nas coordenadas do palco).
   const box = stroke.gradient ? boxOfSegments(chains.flatMap((c) => c.edges.map((e) => e.seg))) : null;
   const grown = box && { minX: box.minX - stroke.thickness / 2, minY: box.minY - stroke.thickness / 2, maxX: box.maxX + stroke.thickness / 2, maxY: box.maxY + stroke.thickness / 2 };
@@ -745,6 +859,12 @@ function drawStrokesIn(ctx: CanvasRenderingContext2D, shape: Shape, pixel: numbe
       return;
     }
     const path = strokePathOf(shape, item, pixel);
+    if (stroke.bitmap) {
+      if (item.dotted) ctx.fillStyle = stroke.color;
+      else ctx.strokeStyle = stroke.color;
+      paintBitmapStroke(ctx, path, stroke.bitmap, item.box === 'unbounded' ? null : item.box, shape, item.dotted ? 'fill' : 'stroke');
+      return;
+    }
     const paint = item.grown ? strokePaintCached(ctx, item) : stroke.color;
     if (item.dotted) {
       if (paint === null) fillEllipse(ctx, path, stroke.gradient!, item.grown!);
@@ -796,6 +916,11 @@ function drawElementIn(ctx: CanvasRenderingContext2D, element: GroupElement, pix
   // A instância de um símbolo vazio é só um circulinho no registro.
   if (isEmptyInstance(element)) {
     if (!out) drawEmptyInstance(ctx, instanceRegistration(element), pixel);
+    return;
+  }
+  // O vídeo embutido é só a caixa e só no palco (autoria): a imagem não é decodificada, e a exportação, a Library e o raster dos filtros não levam nada dele.
+  if (element.video) {
+    if (!out && authoringDraw) drawVideoBox(ctx, element, pixel);
     return;
   }
   // O bitmap é desenhado pela matriz do elemento (a mídia nunca é refeita).
@@ -1005,14 +1130,7 @@ function drawSampledFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, bitmap
   const space = sampleSpace(ctx);
   const box = item.box;
   if (!space || !box) return false;
-  // A região que o caminho pode pintar, em pixels inteiros do dispositivo (nas coordenadas da regra) e dentro da tela.
-  const t = ctx.getTransform();
-  const [off0, off1] = space.offset;
-  const left = Math.max(Math.floor(t.a * box.minX + t.e) + off0, space.visible.x);
-  const top = Math.max(Math.floor(t.d * box.minY + t.f) + off1, space.visible.y);
-  const right = Math.min(Math.ceil(t.a * box.maxX + t.e) + off0, space.visible.x + space.visible.w);
-  const bottom = Math.min(Math.ceil(t.d * box.maxY + t.f) + off1, space.visible.y + space.visible.h);
-  const region: DeviceRect = { x: left, y: top, w: right - left, h: bottom - top };
+  const region = deviceRegion(ctx, space, box);
   const outcome = fillSamplePlan(space.view, placedLevels(shape) ?? [], fill.matrix, [bitmap.width, bitmap.height], fill.clipped ? 'clamped' : 'tiled', region);
   if (outcome.kind === 'unaligned') return false;
   if (outcome.kind === 'empty') return true;
@@ -1192,6 +1310,24 @@ export function drawTextAlpha(ctx: CanvasRenderingContext2D, element: GroupEleme
   ctx.restore();
 }
 
+/** O miolo e a borda da caixa de um vídeo embutido (o palco não mostra a imagem). */
+const VIDEO_BOX_FILL = '#3c3c3c'; // doc-color
+const VIDEO_BOX_LINE = '#000000'; // doc-color
+
+/** A caixa do vídeo: o quadrilátero levado pela matriz, preenchido, com a borda de 1 pixel de tela em qualquer zoom. */
+export function drawVideoBox(ctx: CanvasRenderingContext2D, element: GroupElement, pixel: number): void {
+  const quad = videoQuad(element);
+  if (!quad) return;
+  ctx.save();
+  ctx.beginPath();
+  quad.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.closePath();
+  ctx.fillStyle = VIDEO_BOX_FILL;
+  ctx.fill();
+  ctx.restore();
+  strokeQuad(ctx, quad, VIDEO_BOX_LINE, pixel);
+}
+
 /** O quadrilátero de um bitmap em 1 pixel de tela na cor dada (camada em contorno e destaque da seleção). */
 export function strokeQuad(ctx: CanvasRenderingContext2D, quad: readonly Point[], color: string, pixel: number): void {
   const half = pixel / 2;
@@ -1286,7 +1422,7 @@ function drawElementsOutlineIn(ctx: CanvasRenderingContext2D, elements: readonly
     const t = own ? (effect ? composeColorTransforms(effect, own) : own) : effect;
     const line = t && !isIdentityTransform(t) ? transformColor(color, t).slice(0, 7) : color;
     // O bitmap numa camada em contorno é o quadrilátero (não como o original); o texto também.
-    const quad = bitmapQuad(element) ?? textQuad(element);
+    const quad = bitmapQuad(element) ?? videoQuad(element) ?? textQuad(element);
     if (quad) {
       strokeQuad(ctx, quad, line, pixel);
       continue;

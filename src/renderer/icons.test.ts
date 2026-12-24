@@ -115,7 +115,7 @@ const REDRAWN: readonly string[] = [
   'Icon.eye', 'Icon.eye12', 'Icon.eye10',
   'Icon.distributeV', 'Icon.distributeH',
   'Icon.distributeTop', 'Icon.distributeVCenter', 'Icon.distributeBottom', 'Icon.distributeLeft', 'Icon.distributeHCenter', 'Icon.distributeRight',
-  'Icon.properties', 'Icon.trashSmall', 'Icon.toStage', 'Icon.onionMarkers',
+  'Icon.properties', 'Icon.video', 'Icon.trashSmall', 'Icon.toStage', 'Icon.onionMarkers',
 ];
 
 describe('a linha de base do desenho dos ícones', () => {
@@ -228,11 +228,12 @@ function walk(dir: string): string[] {
 
 describe('quem desenha ícone', () => {
   it('nenhum componente desenha ícone com svg próprio fora do icons.tsx', () => {
-    // O que fica de fora, com o motivo: o gráfico da curva de easing, a amostra da página, a onda do som na Timeline, os ícones coloridos da tela inicial e os cursores do palco (imagens, não ícones).
+    // O que fica de fora, com o motivo: o gráfico da curva de easing, a amostra da página, a onda do som na Timeline e na janela do envelope, os ícones coloridos da tela inicial e os cursores do palco (imagens, não ícones).
     const apart: Record<string, string> = {
       'src/renderer/components/CustomEaseDialog.tsx': 'o gráfico da curva de easing',
       'src/renderer/components/PageSetupDialog.tsx': 'a amostra da página',
       'src/renderer/components/TimelinePanel.tsx': 'a onda do som (colunas de dado, não ícone)',
+      'src/renderer/components/EnvelopeDialog.tsx': 'as faixas e a régua do envelope de um som (onda, linha e pontos de dado)',
       'src/renderer/components/WelcomeScreen.tsx': 'os ícones coloridos da tela inicial',
       'src/renderer/components/StageArea.tsx': 'os cursores do palco',
     };

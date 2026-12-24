@@ -1,8 +1,11 @@
+import { bottomLooseLayer, stageCommandCenter } from './group';
+import { selectAllOnLayers } from './multiLayer';
 import { describe, expect, it } from 'vitest';
 import { compose, rotateAbout, scaleAbout, translation, type Matrix } from './affine';
 import { blankKeyframe, createDocument, createLayer, frameContentAt, setFrameContent, type FrameContent, type GroupElement, type Layer, type SymbolItem } from './document';
 import { libraryInstanceElement } from './symbolEdit';
 import { bitmapBreakShape, bitmapElement } from './bitmap';
+import { videoAt, videoItem } from './embeddedVideoScenario';
 import { applyColorEffects } from './colorEffect';
 import { defaultFilter } from './filters';
 import { gridApply } from './fixedMatrix';
@@ -11,6 +14,7 @@ import {
   bakeElement,
   contentBounds,
   breakApartSelection,
+  ungroupFrameSelection,
   deleteFrameSelection,
   formatPropertyValue,
   frameSelectionOf,
@@ -23,6 +27,9 @@ import {
   hasShapeParts,
   hitsGroup,
   isLocked,
+  isMatrixOnly,
+  isSymbolLike,
+  ungroupEnabled,
   localBounds,
   moveFrameSelection,
   moveGroups,
@@ -1110,5 +1117,133 @@ describe('placedLevels', () => {
     expect(placedLevels(inside.shape)).toEqual([lv(outerM, true), { matrix: innerM, snap: true, buffer: [100, 40] }]);
     const [copy] = applyColorEffects([inside]);
     expect(placedLevels(copy!.shape)).toEqual(placedLevels(inside.shape));
+  });
+});
+
+describe('vídeo embutido como elemento só de matriz', () => {
+  const item = videoItem();
+  const at = (x: number, y: number) => videoAt(item, translation(x, y));
+  const loose = rect(300, 300, 340, 340);
+
+  it('o vídeo é elemento só de matriz: move, Free Transform e Properties mudam só a matriz', () => {
+    const v = at(10, 20);
+    expect(isMatrixOnly(v)).toBe(true);
+    expect(isSymbolLike(v)).toBe(true);
+    const moved = translateGroup(v, 5, 6);
+    expect(moved.matrix).toMatchObject({ tx: 15, ty: 26 });
+    expect(moved.video).toBe(v.video);
+    expect(moved.elements).toEqual([]);
+    const edit = moveFrameSelection(content(emptyShape(), [v]), groupsOnly(emptyShape(), [0]), 3, 4);
+    expect(edit.content.elements[0]!.matrix).toMatchObject({ tx: 13, ty: 24 });
+    const scaled = transformElement(v, scaleAbout([10, 20], 2, 2));
+    expect(scaled.video).toBe(v.video);
+    expect(groupBounds(scaled)).toEqual({ minX: 10, minY: 20, maxX: 330, maxY: 260 });
+    expect(groupBounds(v)).toEqual({ minX: 10, minY: 20, maxX: 170, maxY: 140 });
+    expect(contentBounds(v)).toEqual({ minX: 10, minY: 20, maxX: 170, maxY: 140 });
+    expect(strokePad(v)).toBe(0);
+  });
+
+  it('o clique e o retângulo acham o vídeo pelo grupo', () => {
+    const v = at(10, 20);
+    expect(hitsGroup(v, [50, 50], 1)).toBe(true);
+    expect(hitsGroup(v, [5, 5], 1)).toBe(false);
+    expect(groupTouchesRect(v, { left: 0, top: 0, right: 12, bottom: 22 })).toBe(true);
+    expect(groupTouchesRect(v, { left: 0, top: 0, right: 5, bottom: 5 })).toBe(false);
+  });
+
+  it('o vídeo não entra no bakeElement', () => {
+    const v = at(10, 20);
+    expect(bakeElement(v)).toBe(v);
+    expect(placedElement(v).video).toBe(v.video);
+  });
+
+  it('Break Apart deixa o vídeo como está', () => {
+    const v = at(10, 20);
+    // Só vídeo: nada muda, sem passo.
+    expect(breakApartSelection(content(emptyShape(), [v]), groupsOnly(emptyShape(), [0]))).toBeNull();
+    // Com um grupo comum junto: o grupo desagrupa e o vídeo continua um elemento.
+    const g = group(rect(100, 100, 120, 120));
+    const out = breakApartSelection(content(emptyShape(), [v, g]), groupsOnly(emptyShape(), [0, 1]));
+    expect(out).not.toBeNull();
+    expect(out!.content.elements).toEqual([v]);
+    expect(out!.content.shape.edges.length).toBeGreaterThan(0);
+    expect(ungroupEnabled(content(emptyShape(), [v]), groupsOnly(emptyShape(), [0]))).toBe(false);
+  });
+
+  it('apagar tira o vídeo e a forma solta continua', () => {
+    const out = deleteFrameSelection(content(loose, [at(0, 0), at(5, 5)]), groupsOnly(loose, [0]));
+    expect(out.elements).toHaveLength(1);
+    expect(out.elements[0]!.matrix).toMatchObject({ tx: 5 });
+  });
+});
+
+describe('breakApartSelection com keepLoose', () => {
+  it('breakApartSelection com keepLoose: o mesmo conteúdo, e a forma solta continua selecionada junto com o que saiu', () => {
+    const loose = rect(300, 100, 400, 200);
+    const sel = { ...marquee(loose, { left: 290, top: 90, right: 410, bottom: 210 }), groups: [0] };
+    const c = content(loose, [group(rect(0, 0, 10, 10))]);
+    const plain = breakApartSelection(c, sel)!;
+    const kept = breakApartSelection(c, sel, undefined, { keepLoose: true })!;
+    expect(plain.selection).toBeNull();
+    expect(kept.content).toEqual(plain.content);
+    const floating = kept.selection!.lifted.floating;
+    expect(shapeBounds(floating)).toMatchObject({ minX: 0, minY: 0, maxX: 400, maxY: 200 });
+    expect(fillAt(floating, [350, 150])).toEqual(RED);
+    expect(fillAt(floating, [5, 5])).toEqual(RED);
+  });
+
+  it('sem elemento a separar e com forma solta: a forma é solta e levantada de novo; sem nada, null', () => {
+    const loose = rect(300, 100, 400, 200);
+    const sel = marquee(loose, { left: 290, top: 90, right: 410, bottom: 210 });
+    expect(breakApartSelection(content(loose), sel)).toBeNull();
+    const edit = breakApartSelection(content(loose), sel, undefined, { keepLoose: true })!;
+    expect(edit.content.shape).toEqual(loose);
+    expect(shapeBounds(edit.selection!.lifted.floating)).toMatchObject({ minX: 300, maxX: 400 });
+    expect(breakApartSelection(content(loose), null, undefined, { keepLoose: true })).toBeNull();
+  });
+});
+
+describe('ungroupFrameSelection', () => {
+  const photo = { kind: 'bitmap', id: 'm', name: 'm', width: 40, height: 30, compression: 'lossless' } as unknown as Parameters<typeof bitmapElement>[0];
+  it('ungroupFrameSelection: instância, texto e bitmap selecionados ficam selecionados com o índice novo', () => {
+    const bmp = bitmapElement(photo, translation(200, 200));
+    const g1 = group(rect(0, 0, 10, 10));
+    const g2 = group(rect(50, 0, 60, 10, BLUE));
+    const c = content(emptyShape(), [g1, bmp, g2]);
+    const edit = ungroupFrameSelection(c, groupsOnly(emptyShape(), [0, 1, 2]))!;
+    // o grupo 0 e 2 saem (viram desenho solto); o bitmap fica e é achado pelo mesmo objeto
+    expect(edit.content.elements).toEqual([bmp]);
+    expect(edit.content.elements[0]).toBe(bmp);
+    expect(edit.selection!.groups).toEqual([0]);
+    expect(fillAt(edit.content.shape, [5, 5])).toEqual(RED);
+    expect(fillAt(edit.content.shape, [55, 5])).toEqual(BLUE);
+    expect(fillAt(edit.selection!.lifted.floating, [5, 5])).toEqual(RED);
+  });
+  it('só instância, texto ou bitmap selecionados, ou nada: null', () => {
+    const bmp = bitmapElement(photo, translation(200, 200));
+    expect(ungroupFrameSelection(content(emptyShape(), [bmp]), groupsOnly(emptyShape(), [0]))).toBeNull();
+    expect(ungroupFrameSelection(content(emptyShape(), [group(rect(0, 0, 5, 5))]), groupsOnly(emptyShape(), []))).toBeNull();
+  });
+  it('a forma solta selecionada continua selecionada junto com o que saiu e o que ficou', () => {
+    const loose = rect(300, 100, 400, 200);
+    const bmp = bitmapElement(photo, translation(200, 200));
+    const sel = { ...marquee(loose, { left: 290, top: 90, right: 410, bottom: 210 }), groups: [0, 1] };
+    const edit = ungroupFrameSelection(content(loose, [group(rect(0, 0, 10, 10)), bmp]), sel)!;
+    expect(edit.content.elements).toEqual([bmp]);
+    expect(edit.selection!.groups).toEqual([0]);
+    expect(fillAt(edit.selection!.lifted.floating, [350, 150])).toEqual(RED);
+    expect(fillAt(edit.selection!.lifted.floating, [5, 5])).toEqual(RED);
+  });
+});
+
+describe('centro e camada atual dos comandos em várias camadas', () => {
+  it('stageCommandCenter e bottomLooseLayer', () => {
+    let doc = setFrameContent(createDocument(), 0, 0, content(rect(10, 10, 20.05, 20, RED, null)));
+    const sel = selectAllOnLayers(doc, 0).selection!;
+    // (10 + 20,05) / 2 = 15,025: desce ao twip.
+    expect(stageCommandCenter(doc, sel)).toEqual([15, 15]);
+    expect(bottomLooseLayer(sel)).toBe(0);
+    doc = setFrameContent(createDocument(), 0, 0, content(emptyShape(), [group(rect(0, 0, 10, 10))]));
+    expect(bottomLooseLayer(selectAllOnLayers(doc, 0).selection!)).toBeNull();
   });
 });

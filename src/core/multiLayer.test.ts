@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { frameContentAt, setFrameContent, type Doc } from './document';
+import { frameContentAt, setFrameContent, type Doc, type FrameContent } from './document';
+import { translation } from './affine';
+import { bitmapElement } from './bitmap';
+import { videoElement } from './embeddedVideo';
+import { fakeEnvironment, sampleField, sampleRun, textElement } from './text/fixtures';
 import { buildFrameScene, type FrameSceneStep } from './frameScenario';
-import { deleteFrameSelection, frameSelectionOf, groupBounds, moveFrameSelection, moveSelectionTo, placeFrameSelection, selectAllContent } from './group';
+import { breakApartSelection, deleteFrameSelection, frameSelectionOf, groupBounds, groupSelection, groupsOnly, hasShapeParts, moveFrameSelection, moveSelectionTo, placeFrameSelection, selectAllContent, type FrameSelection } from './group';
 import {
   adjustStageSelection,
   advancedStageSelection,
+  breakApartStageSelection,
+  groupStageSelection,
+  resizeStageSelection,
+  stageStepExtras,
+  ungroupStageSelection,
   convertStageSelection,
   expandStageSelection,
   softenStageSelection,
@@ -14,6 +23,7 @@ import {
   stageTransformView,
   stepStageGesture,
   stageSelectionHasShape,
+  stageSelectionHas,
   commitStageSelection,
   deleteStageSelection,
   lassoMoveStage,
@@ -21,6 +31,8 @@ import {
   marqueeOnLayers,
   moveStageSelection,
   moveStageSelectionTo,
+  removeTransformStage,
+  transformStageCommand,
   repaintStageSelection,
   selectAllOnLayers,
   shiftClickOnLayers,
@@ -34,7 +46,7 @@ import {
 import { expandFrameSelection } from './expandSoften';
 import { repaintFrameSelection } from './repaint';
 import { commitSelection, lift, moveSelection, noParts, partOn, placeStageSelection, selectAll, stageParts } from './selection';
-import { rectangleShape, summarizeShape } from './shape';
+import { emptyShape, rectangleShape, shapeBounds, summarizeShape } from './shape';
 
 /** A cena de duas camadas: Layer 1 (embaixo) com R1 solto e o grupo G1; Layer 2 (em cima, atual) com R2 solto e o grupo G2. */
 const TWO: FrameSceneStep[] = [
@@ -667,5 +679,324 @@ describe('Expand Fill e Soften Fill Edges em várias camadas', () => {
       expect(partOn(e.selection, layer, 0)!.lifted.floating).toEqual(alone.selection!.lifted.floating);
     }
     expect(softenStageSelection(doc, sel, S4)!.current).toBe(1);
+  });
+});
+
+// ---------- Group, Ungroup, Break Apart e W/H em várias camadas ----------
+
+const photo = { kind: 'bitmap', id: 'm', name: 'm', width: 40, height: 30, compression: 'lossless' } as unknown as Parameters<typeof bitmapElement>[0];
+const env = fakeEnvironment();
+const fakeRun = (characters: string) => sampleRun({ characters, face: 'Fake', postScript: 'Fake', size: 10 });
+const fakeText = (characters: string, x: number, y: number, width: number) =>
+  textElement(sampleField({ area: { minX: 0, minY: 0, maxX: width, maxY: 10 }, autoExpand: false, runs: [fakeRun(characters)] }), { matrix: { a: 1, b: 0, c: 0, d: 1, tx: x, ty: y } });
+const allOf = (doc: Doc) => selectAllOnLayers(doc, 0);
+const emptied = (doc: Doc, layer: number, elements: FrameContent['elements']): Doc => setFrameContent(doc, layer, 0, { shape: emptyShape(), elements });
+/** A seleção com as partes dadas (layer → FrameSelection), principal na `current`. */
+const pick = (parts: Record<number, FrameSelection>, current: number) => placeStageSelection(0, Object.entries(parts).map(([layer, selection]) => ({ layer: Number(layer), selection })), current)!;
+
+describe('breakApartStageSelection', () => {
+  it('breakApartStageSelection: bitmaps em duas camadas viram forma cada um na própria camada, todas selecionadas, e a atual não muda', () => {
+    const base = scene(TWO);
+    const doc = deepFreeze(emptied(emptied(base, 0, [bitmapElement(photo, translation(250, 60))]), 1, [bitmapElement(photo, translation(50, 200))]));
+    const sel = deepFreeze(allOf(doc).selection!);
+    const edit = breakApartStageSelection(doc, sel, env)!;
+    for (const layer of [0, 1]) {
+      expect(frameContentAt(edit.doc, layer, 0)!.elements).toHaveLength(0);
+      expect(frameContentAt(edit.doc, layer, 0)!.shape.edges.length).toBeGreaterThan(0);
+      expect(hasShapeParts(partOn(edit.selection, layer, 0)!)).toBe(true);
+    }
+    expect(stageParts(edit.selection).map((p) => p.layer)).toEqual([0, 1]);
+    expect(edit.current).toBeNull();
+    expect(edit.redo).toBeUndefined();
+  });
+
+  it('breakApartStageSelection: grupo funde no desenho solto da camada; camada com forma solta fica sem seleção e a mais de baixo com forma solta vira a atual', () => {
+    const doc = deepFreeze(scene(TWO));
+    const sel = deepFreeze(allOf(doc).selection!);
+    const edit = breakApartStageSelection(doc, sel)!;
+    for (const layer of [0, 1]) expect(frameContentAt(edit.doc, layer, 0)!.elements).toHaveLength(0);
+    // R + oval no desenho solto de cada camada
+    expect(frameContentAt(edit.doc, 1, 0)!.shape.edges.length).toBeGreaterThan(frameContentAt(doc, 1, 0)!.shape.edges.length);
+    expect(edit.selection).toBeNull();
+    expect(edit.current).toBe(1);
+  });
+
+  it('breakApartStageSelection: o Refazer seleciona o que saiu e a forma solta de antes, com a mais de cima com forma solta como atual', () => {
+    const doc = deepFreeze(scene(TWO));
+    const sel = deepFreeze(allOf(doc).selection!);
+    const edit = breakApartStageSelection(doc, sel)!;
+    expect(edit.redo!.current).toBe(0);
+    const again = edit.redo!.selection!;
+    expect(again.layer).toBe(0);
+    expect(stageParts(again).map((p) => p.layer)).toEqual([0, 1]);
+    for (const layer of [0, 1]) {
+      const part = partOn(again, layer, 0)!;
+      // o desenho solto de antes e o que saiu do grupo, num levantamento só
+      const box = shapeBounds(part.lifted.floating);
+      const content = frameContentAt(edit.doc, layer, 0)!;
+      expect(box).toEqual(shapeBounds(content.shape));
+      expect(part.groups).toEqual([]);
+    }
+  });
+
+  it('breakApartStageSelection: sem forma solta na seleção o que saiu fica selecionado e a atual não muda', () => {
+    const doc = deepFreeze(scene(TWO));
+    const sel = deepFreeze(pick({ 0: groupsOnly(frameContentAt(doc, 0, 0)!.shape, [0]), 1: groupsOnly(frameContentAt(doc, 1, 0)!.shape, [0]) }, 0));
+    const edit = breakApartStageSelection(doc, sel)!;
+    expect(edit.current).toBeNull();
+    expect(edit.redo).toBeUndefined();
+    for (const layer of [0, 1]) {
+      expect(frameContentAt(edit.doc, layer, 0)!.elements).toHaveLength(0);
+      expect(hasShapeParts(partOn(edit.selection, layer, 0)!)).toBe(true);
+    }
+  });
+
+  it('breakApartStageSelection: camada só com forma solta é solta e sai da seleção; nada a separar dá null', () => {
+    const doc = deepFreeze(scene(TWO));
+    const r2 = lift(frameContentAt(doc, 0, 0)!.shape, selectAll(frameContentAt(doc, 0, 0)!.shape).parts);
+    const g1 = groupsOnly(frameContentAt(doc, 1, 0)!.shape, [0]);
+    const edit = breakApartStageSelection(doc, deepFreeze(pick({ 0: { lifted: r2, groups: [] }, 1: g1 }, 1)))!;
+    expect(partOn(edit.selection, 0, 0)).toBeNull();
+    expect(partOn(edit.selection, 1, 0)).not.toBeNull();
+    expect(edit.current).toBe(0);
+    expect(frameContentAt(edit.doc, 0, 0)!.shape).toEqual(frameContentAt(doc, 0, 0)!.shape);
+    // só forma solta em todas: nada
+    const r1 = lift(frameContentAt(doc, 1, 0)!.shape, selectAll(frameContentAt(doc, 1, 0)!.shape).parts);
+    expect(breakApartStageSelection(doc, pick({ 0: { lifted: r2, groups: [] }, 1: { lifted: r1, groups: [] } }, 0))).toBeNull();
+    expect(breakApartStageSelection(doc, { ...allOf(doc).selection!, keyFrame: 3 })).toBeNull();
+  });
+
+  it('breakApartStageSelection: forma solta mais só vídeo não muda nada e não lança', () => {
+    const base = scene(TWO);
+    const shape = frameContentAt(base, 0, 0)!.shape;
+    const doc = deepFreeze(setFrameContent(base, 0, 0, { shape, elements: [videoElement({ mediaId: 'media-1', width: 160, height: 120 })] }));
+    const sel = deepFreeze(selectAllOnLayers(doc, 0).selection!);
+    expect(() => breakApartStageSelection(doc, sel, env)).not.toThrow();
+  });
+
+  it('breakApartStageSelection: campos de texto em duas camadas viram um campo por letra, e o segundo Ctrl+B forma solta selecionada', () => {
+    const base = scene(TWO);
+    const doc = deepFreeze(emptied(emptied(base, 0, [fakeText('AB', 50, 50, 100)]), 1, [fakeText('BA', 50, 150, 100)]));
+    const sel = deepFreeze(allOf(doc).selection!);
+    const edit = breakApartStageSelection(doc, sel, env)!;
+    for (const layer of [0, 1]) {
+      const els = frameContentAt(edit.doc, layer, 0)!.elements;
+      expect(els).toHaveLength(2);
+      expect(els.every((e) => e.text)).toBe(true);
+      expect(partOn(edit.selection, layer, 0)!.groups).toEqual([0, 1]);
+    }
+    expect(edit.current).toBeNull();
+    // sem env o texto não se quebra
+    expect(breakApartStageSelection(doc, sel)).toBeNull();
+  });
+
+  it('uma camada só: groupStageSelection e breakApartStageSelection dão o mesmo conteúdo de groupSelection e breakApartSelection', () => {
+    const doc = deepFreeze(scene(TWO));
+    const content = frameContentAt(doc, 0, 0)!;
+    const part = selectAllContent(content)!;
+    const sel = placeStageSelection(0, [{ layer: 0, selection: part }], 0)!;
+    const g = groupStageSelection(doc, sel)!;
+    const direct = groupSelection(content, part)!;
+    expect(frameContentAt(g.doc, 0, 0)).toEqual(direct.content);
+    expect(partOn(g.selection, 0, 0)).toEqual(direct.selection);
+    expect(g.current).toBe(0);
+    const b = breakApartStageSelection(doc, sel)!;
+    const directBreak = breakApartSelection(content, part)!;
+    expect(frameContentAt(b.doc, 0, 0)).toEqual(directBreak.content);
+    expect(b.selection).toBeNull();
+    const onlyGroup = pick({ 0: groupsOnly(content.shape, [0]) }, 0);
+    const b2 = breakApartStageSelection(doc, onlyGroup)!;
+    expect(frameContentAt(b2.doc, 0, 0)).toEqual(breakApartSelection(content, groupsOnly(content.shape, [0]))!.content);
+    expect(partOn(b2.selection, 0, 0)).toEqual(breakApartSelection(content, groupsOnly(content.shape, [0]))!.selection);
+  });
+});
+
+describe('groupStageSelection', () => {
+  it('groupStageSelection: um grupo novo por camada com o que estava selecionado nela, por cima da pilha, todos selecionados; a atual vai para a de cima', () => {
+    const doc = deepFreeze(scene(TWO));
+    const sel = deepFreeze(allOf(doc).selection!);
+    const edit = groupStageSelection(doc, sel)!;
+    expect(edit.current).toBe(0);
+    for (const layer of [0, 1]) {
+      const content = frameContentAt(edit.doc, layer, 0)!;
+      // o grupo da camada (que já tinha um) e o desenho solto viram um grupo só, no topo
+      expect(content.elements).toHaveLength(1);
+      expect(content.elements[0]!.elements).toHaveLength(1);
+      expect(content.shape.edges).toHaveLength(0);
+      expect(partOn(edit.selection, layer, 0)!.groups).toEqual([0]);
+    }
+    expect(edit.selection!.layer).toBe(0);
+    expect(groupStageSelection(doc, { ...sel, keyFrame: 2 })).toBeNull();
+  });
+
+  it('groupStageSelection: camada com só um grupo selecionado ganha um grupo em volta dele', () => {
+    const doc = deepFreeze(scene(TWO));
+    const g = (layer: number) => groupsOnly(frameContentAt(doc, layer, 0)!.shape, [0]);
+    const edit = groupStageSelection(doc, deepFreeze(pick({ 0: g(0), 1: g(1) }, 0)))!;
+    for (const layer of [0, 1]) {
+      const content = frameContentAt(edit.doc, layer, 0)!;
+      expect(content.elements).toHaveLength(1);
+      expect(content.elements[0]!.elements).toHaveLength(1);
+      expect(content.shape).toEqual(frameContentAt(doc, layer, 0)!.shape);
+    }
+  });
+});
+
+describe('ungroupStageSelection', () => {
+  it('ungroupStageSelection: grupos e Drawing Objects desfeitos um nível na própria camada; instância e texto ficam; tudo continua selecionado; a atual não muda', () => {
+    const base = scene(TWO);
+    const text = fakeText('AB', 60, 60, 100);
+    const withText = setFrameContent(base, 0, 0, { ...frameContentAt(base, 0, 0)!, elements: [...frameContentAt(base, 0, 0)!.elements, text] });
+    const doc = deepFreeze(withText);
+    const sel = deepFreeze(allOf(doc).selection!);
+    const edit = ungroupStageSelection(doc, sel, env)!;
+    expect(edit.current).toBeNull();
+    // Layer 0: G2 sai; o texto fica. Layer 1: G1 sai.
+    expect(frameContentAt(edit.doc, 0, 0)!.elements).toEqual([text]);
+    expect(frameContentAt(edit.doc, 1, 0)!.elements).toHaveLength(0);
+    expect(partOn(edit.selection, 0, 0)!.groups).toEqual([0]);
+    expect(hasShapeParts(partOn(edit.selection, 0, 0)!)).toBe(true);
+    expect(hasShapeParts(partOn(edit.selection, 1, 0)!)).toBe(true);
+    expect(edit.selection!.layer).toBe(sel.layer);
+    // sem grupo nenhum: null
+    expect(ungroupStageSelection(edit.doc, edit.selection!, env)).toBeNull();
+    expect(ungroupStageSelection(doc, { ...sel, keyFrame: 4 }, env)).toBeNull();
+  });
+});
+
+describe('resizeStageSelection', () => {
+  const widthOf = (doc: Doc, sel: ReturnType<typeof allOf>['selection']) => {
+    const b = stageSelectionBox(doc, sel!)!;
+    return [b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY].map((v) => Math.round(v * 100) / 100) as [number, number, number, number];
+  };
+
+  it('resizeStageSelection: W escala em volta da borda esquerda da caixa de toda a seleção, H em volta do topo, cadeado nos dois eixos; formas pela geometria e elementos pela matriz 16.16', () => {
+    const doc = deepFreeze(scene(TWO));
+    const sel = deepFreeze(allOf(doc).selection!);
+    const [x, y, w, h] = widthOf(doc, sel);
+    const edit = resizeStageSelection(doc, sel, 'w', 200, false)!;
+    expect(widthOf(edit.doc, edit.selection)).toEqual([x, y, 200, h]);
+    // o grupo G1 escala pela matriz, a forma solta pela geometria (continua levantada)
+    expect(frameContentAt(edit.doc, 1, 0)!.elements[0]!.matrix).toBeDefined();
+    expect(frameContentAt(edit.doc, 1, 0)!.shape).toBe(frameContentAt(doc, 1, 0)!.shape);
+    expect(hasShapeParts(partOn(edit.selection, 1, 0)!)).toBe(true);
+    const locked = resizeStageSelection(doc, sel, 'h', h / 2, true)!;
+    const [lx, ly, lw, lh] = widthOf(locked.doc, locked.selection);
+    expect([lx, ly, lh]).toEqual([x, y, h / 2]);
+    expect(lw).toBeCloseTo(w / 2, 1);
+    const tall = resizeStageSelection(doc, sel, 'h', 150, false)!;
+    expect(widthOf(tall.doc, tall.selection)).toEqual([x, y, w, 150]);
+    expect(tall.current).toBe(1);
+  });
+
+  it('resizeStageSelection: campo de texto só muda de largura e não anda', () => {
+    const base = scene(TWO);
+    const text = fakeText('AB', 60, 60, 100);
+    const doc = deepFreeze(emptied(setFrameContent(base, 1, 0, { ...frameContentAt(base, 1, 0)!, elements: [] }), 0, [text, ...frameContentAt(base, 0, 0)!.elements]));
+    const sel = deepFreeze(allOf(doc).selection!);
+    const box = stageSelectionBox(doc, sel)!;
+    const half = (box.maxX - box.minX) / 2;
+    const edit = resizeStageSelection(doc, sel, 'w', half, false, env)!;
+    const next = frameContentAt(edit.doc, 0, 0)!.elements[0]!;
+    expect(next.matrix).toEqual(text.matrix);
+    expect(next.text!.area.maxX - next.text!.area.minX).toBeLessThan(100);
+    expect(next.text!.autoExpand).toBe(false);
+    // H não toca o campo
+    const taller = resizeStageSelection(doc, sel, 'h', (box.maxY - box.minY) * 2, false, env)!;
+    expect(frameContentAt(taller.doc, 0, 0)!.elements[0]).toBe(text);
+    // sem fonte o campo não muda
+    expect(frameContentAt(resizeStageSelection(doc, sel, 'w', half, false)!.doc, 0, 0)!.elements[0]).toBe(text);
+  });
+
+  it('resizeStageSelection: zero, negativo, igual ao atual e vários quadros não fazem nada; a atual vai para a mais de baixo com forma solta', () => {
+    const doc = deepFreeze(scene(TWO));
+    const sel = deepFreeze(allOf(doc).selection!);
+    const [, , w] = widthOf(doc, sel);
+    for (const bad of [0, -5, NaN]) expect(resizeStageSelection(doc, sel, 'w', bad, false)).toBeNull();
+    expect(resizeStageSelection(doc, sel, 'w', w, false)).toBeNull();
+    expect(resizeStageSelection(doc, sel, 'w', w, true)).toBeNull();
+    expect(resizeStageSelection(doc, { ...sel, keyFrame: 2 }, 'w', 100, false)).toBeNull();
+    // só grupos: não muda a atual
+    const groups = deepFreeze(pick({ 0: groupsOnly(frameContentAt(doc, 0, 0)!.shape, [0]), 1: groupsOnly(frameContentAt(doc, 1, 0)!.shape, [0]) }, 0));
+    expect(resizeStageSelection(doc, groups, 'w', 50, false)!.current).toBeNull();
+  });
+});
+
+describe('stageStepExtras', () => {
+  it('stageStepExtras: várias camadas ou troca da atual gravam a camada atual; o Break Apart com forma solta leva o Refazer', () => {
+    const doc = scene(TWO);
+    const sel = allOf(doc).selection!;
+    const edit = breakApartStageSelection(doc, sel)!;
+    expect(stageStepExtras(sel, edit, 0)).toEqual({ restoresLayers: true, redo: edit.redo });
+    const one = placeStageSelection(0, [{ layer: 0, selection: selectAllContent(frameContentAt(doc, 0, 0)!)! }], 0)!;
+    const oneEdit = breakApartStageSelection(doc, one)!;
+    // uma camada só e a atual é a dela: o Desfazer de sempre
+    expect(stageStepExtras(one, oneEdit, 0)).toEqual({});
+    // a atual estava noutra camada: troca
+    expect(stageStepExtras(one, oneEdit, 1)).toEqual({ restoresLayers: true, redo: oneEdit.redo });
+    expect(stageStepExtras(sel, { doc, selection: sel, current: null }, 1)).toEqual({ restoresLayers: true });
+  });
+});
+
+describe('Flip, Rotate 90°, Remove Transform e Move com várias camadas', () => {
+  const picked = () => {
+    const doc = deepFreeze(scene(TWO));
+    return { doc, sel: pickTwo(doc).selection! };
+  };
+
+  it('transformStageCommand: uma matriz só em volta do centro de toda a seleção, truncado ao twip; o ponto movido não vale; a atual vai para a mais de baixo com forma solta', () => {
+    const { doc, sel } = picked();
+    const before = stageSelectionBox(doc, sel)!;
+    const edit = transformStageCommand(doc, { ...sel, pivot: [0, 0] }, 'Flip Horizontal')!;
+    const after = stageSelectionBox(edit.doc, edit.selection!)!;
+    expect(Math.abs(after.minX - before.minX)).toBeLessThanOrEqual(0.1);
+    expect(Math.abs(after.maxX - before.maxX)).toBeLessThanOrEqual(0.1);
+    expect(edit.selection!.pivot).toBeUndefined();
+    expect(edit.current).toBe(1);
+    // A principal era a de cima e acompanha a atual.
+    expect(sel.layer).toBe(0);
+    expect(edit.selection!.layer).toBe(edit.current);
+  });
+
+  it('removeTransformStage: cada elemento em volta da própria caixa e a forma solta de cada camada volta junta; nada transformado = o mesmo documento e a mesma seleção', () => {
+    const { doc, sel } = picked();
+    const none = removeTransformStage(doc, sel)!;
+    expect(none.doc).toBe(doc);
+    expect(none.selection).toBe(sel);
+    const turned = transformStageCommand(doc, sel, 'Rotate 90° CW')!;
+    const back = removeTransformStage(turned.doc, turned.selection!)!;
+    expect(back.current).toBeNull();
+    for (const layer of [0, 1]) expect(frameContentAt(back.doc, layer, 0)!.elements[0]?.matrix?.b ?? 0).toBe(0);
+    const size = (s: typeof sel, layer: number) => {
+      const b = shapeBounds(stageParts(s).find((p) => p.layer === layer)!.selection.lifted.floating)!;
+      return [b.maxX - b.minX, b.maxY - b.minY].map((v) => Math.round(v));
+    };
+    for (const layer of [0, 1]) expect(size(back.selection!, layer)).toEqual(size(sel, layer));
+  });
+
+  it('moveStageSelection: a atual vai para a mais de baixo com forma solta; só grupos em duas camadas não a mudam', () => {
+    const { doc, sel } = picked();
+    expect(moveStageSelection(doc, sel, 10, 0).current).toBe(1);
+    const groups = placeStageSelection(0, [0, 1].map((layer) => ({ layer, selection: groupsOnly(frameContentAt(doc, layer, 0)!.shape, [0]) })), 0)!;
+    expect(moveStageSelection(doc, groups, 10, 0).current).toBeNull();
+  });
+});
+
+describe('stageSelectionHas', () => {
+  it('traço e texto achados com um grupo entre os Drawing Objects', () => {
+    const group = { kind: 'group' as const, shape: emptyShape(), elements: [{ kind: 'group' as const, shape: rectangleShape({ left: 0, top: 0, right: 10, bottom: 10 }, { color: '#999999' }, null), elements: [] }] };
+    const object = (stroke: { color: string; thickness: number } | null) => ({ kind: 'group' as const, shape: rectangleShape({ left: 20, top: 0, right: 40, bottom: 20 }, { color: '#999999' }, stroke), elements: [], drawingObject: true as const });
+    const text = textElement(sampleField({ runs: [sampleRun({ characters: 'a' })] }));
+    const doc = scene([['rect', [100, 100, 300, 250], '#ff0000', '#000000']]);
+    const make = (elements: FrameContent['elements']) => {
+      const d = setFrameContent(doc, 0, 0, { shape: emptyShape(), elements });
+      return { d, sel: selectAllOnLayers(d, 0).selection! };
+    };
+    const a = make([object({ color: '#000000', thickness: 1 }), group, text]);
+    expect([stageSelectionHas(a.d, a.sel, 'stroke'), stageSelectionHas(a.d, a.sel, 'text')]).toEqual([true, true]);
+    const b = make([object(null), group]);
+    expect([stageSelectionHas(b.d, b.sel, 'stroke'), stageSelectionHas(b.d, b.sel, 'text')]).toEqual([false, false]);
+    const loose = selectAllOnLayers(doc, 0).selection!;
+    expect(stageSelectionHas(doc, loose, 'stroke')).toBe(true);
   });
 });

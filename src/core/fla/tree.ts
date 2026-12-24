@@ -67,6 +67,8 @@ export interface FlaMedia {
   readonly samples?: Uint8Array;
   /** O MP3 como veio (o formato do registro com `FLA_MP3_FORMAT`); `samples` é o PCM provisório da prévia. */
   readonly mp3?: Uint8Array;
+  /** O vídeo embutido: a stream `Media n` como veio (cópia). Vazia quando a stream falta ou não se lê (o item existe mesmo assim). */
+  readonly video?: Uint8Array;
 }
 
 export interface FlaTree {
@@ -77,6 +79,7 @@ export interface FlaTree {
   readonly scenesState: FlaContents['scenesState'];
   /** A versão de ActionScript do perfil de publicação (null = o arquivo não diz: 3.0). */
   readonly actionScript: FlaContents['actionScript'];
+  readonly publishSound: FlaContents['publishSound'];
   /** O texto do fim do Contents é Flush. Ausente = gravado por outro programa (o original). */
   readonly writtenBy?: 'self';
   readonly scenes: readonly FlaScene[];
@@ -198,6 +201,15 @@ function readTree(bytes: Uint8Array): FlaTreeResult {
   // Orçamento de pixels do documento (o mesmo do XFL): o cru cortado de 26 bytes vale 256 MB.
   let spent = 0;
   const media: FlaMedia[] = info.media.map((entry) => {
+    // O vídeo só é copiado: decodificar é de quem o mostra. Stream que falta ou não lê dá o item com os bytes vazios (não é mídia ilegível).
+    if (entry.info.kind === 'video') {
+      try {
+        return { entry, video: cfb.read(entry.stream).slice() };
+      } catch (e) {
+        if (!(e instanceof Error)) throw e;
+        return { entry, video: new Uint8Array(0) };
+      }
+    }
     try {
       const bytes = cfb.read(entry.stream);
       if (entry.info.kind !== 'bitmap') return { entry, ...readSoundStream(bytes, entry.info) };
@@ -214,5 +226,5 @@ function readTree(bytes: Uint8Array): FlaTreeResult {
       return { entry };
     }
   });
-  return { ok: true, tree: { document: info.document, view: info.view, scenesState: info.scenesState, actionScript: info.actionScript, ...(info.writtenBy ? { writtenBy: info.writtenBy } : {}), scenes, symbols, screenPages, media, folders: info.folders, ...(info.compiledClips > 0 ? { compiledClips: info.compiledClips } : {}), fonts: info.fonts, unreadable, orphans: info.orphans } };
+  return { ok: true, tree: { document: info.document, view: info.view, scenesState: info.scenesState, actionScript: info.actionScript, publishSound: info.publishSound, ...(info.writtenBy ? { writtenBy: info.writtenBy } : {}), scenes, symbols, screenPages, media, folders: info.folders, ...(info.compiledClips > 0 ? { compiledClips: info.compiledClips } : {}), fonts: info.fonts, unreadable, orphans: info.orphans } };
 }

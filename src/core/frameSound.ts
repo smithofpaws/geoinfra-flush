@@ -4,7 +4,6 @@ import {
   FACTORY_FRAME_SOUND,
   frameSoundOf,
   keyframeAt,
-  SOUND_LEVEL_FULL,
   SOUND_LOOP,
   SOUND_REPEAT_MAX,
   soundWithoutMedia,
@@ -23,7 +22,8 @@ import {
 import { framePanelShown, type CellSelection, type FramesResult, type FramesStageState } from './frames';
 import type { StepAction } from './historyPanel';
 import { dropTargetBlocked, isFolder } from './layers';
-import { soundChannels, soundInfoText, soundSeconds } from './sound';
+import { SOUND_RATE_HZ, soundChannels, soundInfoText } from './sound';
+import { effectOfPoints, effectPoints, soundEnvelopeEnd, soundSection, soundShapeOf } from './soundEnvelope';
 import { compareLibraryNames } from './symbol';
 import { mapRuns, touchedRuns } from './tweenFrames';
 
@@ -53,36 +53,11 @@ export const soundSyncFromCode = (n: number): SoundSync => SOUND_SYNCS[n]?.sync 
 export const soundEffectCode = (e: SoundEffect): number => SOUND_EFFECTS.findIndex((x) => x.effect === e);
 export const soundEffectFromCode = (n: number): SoundEffect => SOUND_EFFECTS[n]?.effect ?? 'none';
 
-/** "Fim" do envelope: a duração em amostras de 44,1 kHz, qualquer que seja a taxa do arquivo. */
-export const soundEnvelopeEnd = (item: SoundItem): number => Math.round(soundSeconds(item) * 44100);
+export { soundEnvelopeEnd };
 
-/**
- * Os pontos que o original grava para cada Effect (F = SOUND_LEVEL_FULL, fim = soundEnvelopeEnd): None [(0,F,F)]; Left [(0,F,0)]; Right
- * [(0,0,F)]; Fade to right [(0,F,0),(fim,0,F)]; Fade to left [(0,0,F),(fim,F,0)]; Fade in [(0,0,0),(⌊fim/4⌋,F,F)]; Fade out
- * [(⌊3·fim/4⌋,F,F),(fim,0,0)]; Custom: `current` se não vazio, senão [(0,F,F)].
- */
+/** effectPoints para o som inteiro. */
 export function soundEnvelopeFor(effect: SoundEffect, item: SoundItem, current: readonly SoundEnvelopePoint[]): readonly SoundEnvelopePoint[] {
-  const F = SOUND_LEVEL_FULL;
-  const end = soundEnvelopeEnd(item);
-  const p = (at: number, left: number, right: number): SoundEnvelopePoint => ({ at, left, right });
-  switch (effect) {
-    case 'none':
-      return [p(0, F, F)];
-    case 'left':
-      return [p(0, F, 0)];
-    case 'right':
-      return [p(0, 0, F)];
-    case 'fadeRight':
-      return [p(0, F, 0), p(end, 0, F)];
-    case 'fadeLeft':
-      return [p(0, 0, F), p(end, F, 0)];
-    case 'fadeIn':
-      return [p(0, 0, 0), p(Math.floor(end / 4), F, F)];
-    case 'fadeOut':
-      return [p(Math.floor((3 * end) / 4), F, F), p(end, 0, 0)];
-    case 'custom':
-      return current.length > 0 ? current : [p(0, F, F)];
-  }
+  return effectPoints(effect, soundEnvelopeEnd(item), current);
 }
 
 /** Som novo no keyframe: mediaId = item.id, Sync NEW_SOUND_SYNC, envelope pelo Effect; Repeat, Effect, In, Out e o u16 ficam. */
@@ -116,7 +91,7 @@ export interface SoundField {
   readonly info: string;
   /** Keyframes tocados nas camadas comuns; 0 (célula de pasta) desabilita a seção. */
   readonly keyframes: number;
-  /** Effect e Edit... habilitados (há som); continuam inertes até a edição do envelope. */
+  /** Effect e Edit... habilitados (há som). */
   readonly effectEnabled: boolean;
 }
 
@@ -140,11 +115,25 @@ export function soundField(media: readonly MediaItem[], t: Timeline, cells: Cell
   };
 }
 
+/** O som e o item com que a janela do envelope abre: os do primeiro keyframe tocado. null sem som. */
+export function envelopeTarget(media: readonly MediaItem[], t: Timeline, cells: CellSelection | null): { readonly item: SoundItem; readonly sound: FrameSound } | null {
+  if (!framePanelShown(t, cells)) return null;
+  const first = touchedRuns(t, cells)[0];
+  if (!first) return null;
+  const sound = frameSoundOf(first.key);
+  const item = soundItemOf(media, sound.mediaId);
+  return item ? { item, sound } : null;
+}
+
 export type SoundEdit =
   | { readonly kind: 'name'; readonly mediaId: string | null }
   | { readonly kind: 'sync'; readonly sync: SoundSync }
   | { readonly kind: 'loop'; readonly loop: boolean }
-  | { readonly kind: 'repeat'; readonly value: number };
+  | { readonly kind: 'repeat'; readonly value: number }
+  /** A lista Effect do Properties: os pontos do Effect para o som inteiro; 'custom' só troca o nome. */
+  | { readonly kind: 'effect'; readonly effect: SoundEffect }
+  /** O OK da janela do envelope: o campo ausente fica como está; `zoom` é o nível gravado no keyframe. */
+  | { readonly kind: 'envelope'; readonly points?: readonly SoundEnvelopePoint[]; readonly in?: number; readonly out?: number; readonly zoom?: number };
 
 const clampRepeat = (n: number): number => Math.min(SOUND_REPEAT_MAX, Math.max(0, n));
 
@@ -168,13 +157,28 @@ function editedSound(k: Keyframe, media: readonly MediaItem[], edit: SoundEdit):
       const value = clampRepeat(Math.trunc(edit.value));
       return value === s.repeat ? null : { ...s, repeat: value };
     }
+    case 'effect': {
+      const item = soundItemOf(media, s.mediaId);
+      if (!item || s.effect === edit.effect) return null;
+      // Como no original, escolher o mesmo Effect não refaz os pontos, e Custom fica com os que há.
+      return { ...s, effect: edit.effect, envelope: edit.effect === 'custom' ? s.envelope : soundEnvelopeFor(edit.effect, item, s.envelope) };
+    }
+    case 'envelope': {
+      const item = soundItemOf(media, s.mediaId);
+      if (!item) return null;
+      const end = soundEnvelopeEnd(item);
+      const envelope = edit.points ?? s.envelope;
+      // Sempre um som novo: o OK grava o passo mesmo sem mudança.
+      return { ...s, envelope, effect: effectOfPoints(envelope, end), in: edit.in ?? s.in, out: Math.min(edit.out ?? s.out, end), tail: edit.zoom ?? s.tail };
+    }
   }
 }
 
 /**
  * Aplica a edição a cada keyframe tocado: name com id de SoundItem → withNewSound (o mesmo item não muda nada); name null →
  * soundWithoutMedia; sync troca; loop true → repeat SOUND_LOOP, false → 1 se era Loop; repeat → clamp 0..SOUND_REPEAT_MAX (32767 =
- * Loop). id que não é som → null. null também se nada muda (sem passo) ou nenhum keyframe tocado. Stage 'keep'; células e cursor iguais.
+ * Loop). effect e envelope só onde há som. id que não é som → null. null também se nada muda (sem passo; o envelope conta como mudança) ou nenhum
+ * keyframe tocado. Stage 'keep'; células e cursor iguais.
  */
 export function editFrameSound(t: Timeline, cells: CellSelection | null, cursor: number, media: readonly MediaItem[], edit: SoundEdit): FramesResult | null {
   if (!framePanelShown(t, cells)) return null;
@@ -230,10 +234,13 @@ export interface SoundWaveRun {
   readonly mediaId: string;
   /** Stop: só o quadrado SOUND_STOP_MARK na célula do keyframe (passFrames e frames 0). */
   readonly stop: boolean;
-  /** Quadros de uma passada: soundSeconds × fps (com fração). */
+  /** Quadros de uma passada do trecho: os segundos entre In e Out × fps (com fração). */
   readonly passFrames: number;
   /** Quadros desenhados: passFrames × max(1, repeat) (Loop = 1 passada), cortados no próximo keyframe e no fim da camada. */
   readonly frames: number;
+  /** O trecho em amostras do arquivo, [from, to). */
+  readonly from: number;
+  readonly to: number;
 }
 
 /** O quadrado do Stop, em px: 2 depois da borda da célula, 5 × 5, centrado na altura. */
@@ -248,12 +255,14 @@ export function layerSoundWaves(layer: Layer, media: readonly MediaItem[], fps: 
     const item = soundItemOf(media, s?.mediaId);
     if (!s || !item) continue;
     if (s.sync === 'stop') {
-      out.push({ frame: k.start, mediaId: item.id, stop: true, passFrames: 0, frames: 0 });
+      out.push({ frame: k.start, mediaId: item.id, stop: true, passFrames: 0, frames: 0, from: 0, to: 0 });
       continue;
     }
-    const passFrames = soundSeconds(item) * fps;
+    // A onda mostra o trecho e não o volume.
+    const { from, to } = soundSection(item, soundShapeOf(item, s));
+    const passFrames = (Math.max(0, to - from) / SOUND_RATE_HZ[item.rate]) * fps;
     const passes = s.repeat === SOUND_LOOP ? 1 : Math.max(1, s.repeat);
-    out.push({ frame: k.start, mediaId: item.id, stop: false, passFrames, frames: Math.min(passFrames * passes, k.duration) });
+    out.push({ frame: k.start, mediaId: item.id, stop: false, passFrames, frames: Math.min(passFrames * passes, k.duration), from, to });
   }
   return out;
 }
@@ -261,11 +270,12 @@ export function layerSoundWaves(layer: Layer, media: readonly MediaItem[], fps: 
 /**
  * A altura relativa (0..1) de cada coluna de 1 px: o maior |amostra| dos canais na fatia do som que a coluna cobre; a coluna c cobre
  * [c, c + 1) de uma passada de `passPx` px (com fração), e as passadas seguintes repetem do começo. `columns` = ceil(largura desenhada).
+ * [first, last) = o trecho do arquivo que uma passada mostra.
  */
-export function soundWavePeaks(item: SoundItem, passPx: number, columns: number): Float32Array {
+export function soundWavePeaks(item: SoundItem, passPx: number, columns: number, first = 0, last = item.sampleCount): Float32Array {
   const out = new Float32Array(Math.max(0, columns));
-  const n = item.sampleCount;
-  if (n === 0 || !(passPx > 0)) return out;
+  const n = last - first;
+  if (n <= 0 || !(passPx > 0)) return out;
   const channels = soundChannels(item);
   const bytes = item.bits / 8;
   const view = new DataView(item.samples.buffer, item.samples.byteOffset, item.samples.byteLength);
@@ -279,7 +289,7 @@ export function soundWavePeaks(item: SoundItem, passPx: number, columns: number)
     const from = Math.min(n - 1, Math.floor((a / passPx) * n));
     const to = Math.min(n, Math.max(from + 1, Math.ceil((b / passPx) * n)));
     let peak = 0;
-    for (let f = from; f < to; f++) for (let ch = 0; ch < channels; ch++) peak = Math.max(peak, at(f, ch));
+    for (let f = from; f < to; f++) for (let ch = 0; ch < channels; ch++) peak = Math.max(peak, at(first + f, ch));
     return peak;
   };
   for (let c = 0; c < out.length; c++) {

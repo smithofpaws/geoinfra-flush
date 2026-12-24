@@ -4,6 +4,7 @@
 
 import type { Doc } from '../core/document';
 import type { HatchConversionReport } from '../core/hatchConvert';
+import type { SoundReplacement } from '../core/swfSoundPlan';
 import type { PublishSettings } from '../core/publish';
 import { exportSwf, type SwfExportResult } from '../core/swfExport';
 import { bitmapSourcePixels } from './bitmapCache';
@@ -11,10 +12,10 @@ import { deflateZlib } from './deflate';
 import { ensureFonts } from './fontCache';
 
 /** O resultado do exportSwf na janela, sem parar nunca (as faces de dispositivo, só com `deviceFaces`). */
-export async function swfExported(doc: Doc, s: PublishSettings, deviceFaces = false, onHatch?: (report: HatchConversionReport) => void): Promise<SwfExportResult & { readonly bytes: Uint8Array }> {
+export async function swfExported(doc: Doc, s: PublishSettings, deviceFaces = false, onHatch?: (report: HatchConversionReport) => void, onSounds?: (replaced: readonly SoundReplacement[]) => void): Promise<SwfExportResult & { readonly bytes: Uint8Array }> {
   // O texto pede as fontes (contornos, layout, embutidas) e a área recalculada do Static, como o Save a grava.
   const fonts = await ensureFonts(doc);
-  const made = await exportSwf(doc, s, { fonts, pixels: bitmapSourcePixels, deflate: deflateZlib, gate: () => 'go', progress: () => undefined, deviceFaces, ...(onHatch ? { onHatch } : {}) });
+  const made = await exportSwf(doc, s, { fonts, pixels: bitmapSourcePixels, deflate: deflateZlib, gate: () => 'go', progress: () => undefined, deviceFaces, ...(onHatch ? { onHatch } : {}), ...(onSounds ? { onSounds } : {}) });
   return made as SwfExportResult & { readonly bytes: Uint8Array };
 }
 

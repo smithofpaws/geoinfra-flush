@@ -27,7 +27,7 @@ export interface StageClipboard {
   readonly elements: readonly FrameElement[];
   /** Os símbolos de que as instâncias copiadas dependem (direta ou indiretamente), como estavam no Copy, na ordem da Library; [] sem instância. */
   readonly symbols: readonly SymbolItem[];
-  /** Os bitmaps das instâncias de bitmap copiadas (também dentro dos símbolos levados), como estavam no Copy; [] sem bitmap. */
+  /** Os bitmaps e vídeos das instâncias copiadas (também dentro dos símbolos levados), como estavam no Copy; [] sem bitmap. */
   readonly media: readonly MediaItem[];
   /** O documento de onde saiu (docSerial do App). */
   readonly source: number;
@@ -73,6 +73,7 @@ function dependencies(view: Doc, elements: readonly FrameElement[], loose: Shape
   const visitList = (list: readonly FrameElement[]): void => {
     for (const e of list) {
       if (e.bitmap) seenMedia.add(e.bitmap.mediaId);
+      else if (e.video) seenMedia.add(e.video.mediaId);
       else if (e.instance) visitSymbol(e.instance.symbolId);
       else {
         fills(e.shape);
@@ -273,6 +274,10 @@ const remapElement = (e: FrameElement, ids: ReadonlyMap<string, string>): FrameE
   if (e.bitmap) {
     const to = ids.get(e.bitmap.mediaId);
     return to !== undefined && to !== e.bitmap.mediaId ? { ...e, bitmap: { ...e.bitmap, mediaId: to } } : e;
+  }
+  if (e.video) {
+    const to = ids.get(e.video.mediaId);
+    return to !== undefined && to !== e.video.mediaId ? { ...e, video: { ...e.video, mediaId: to } } : e;
   }
   if (e.instance) {
     const to = ids.get(e.instance.symbolId);

@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { mp4Timing, mp4UsesLargeOffsets, muxMp4, readMp4, type EncodedVideo } from './mp4';
 import type { EncodedSample } from './videoExport';
+import type { EncodedSound } from './videoSound';
 
 // Um avcC de exemplo escrito à mão: versão 1, High (0x64), restrições 0, nível 5.1 (0x33), tamanho de NAL 4 bytes, sem SPS nem PPS.
 const AVCC = Uint8Array.of(1, 0x64, 0x00, 0x33, 0xff, 0xe0, 0x00);
@@ -97,5 +99,69 @@ describe('mp4UsesLargeOffsets', () => {
   it('passa a co64 acima de 2^32 − 1', () => {
     expect(mp4UsesLargeOffsets(1000, 2 ** 32 - 1 - 1000)).toBe(false);
     expect(mp4UsesLargeOffsets(1000, 2 ** 32 - 1000)).toBe(true);
+  });
+});
+
+describe('sem som', () => {
+  it('sem som o arquivo é o mesmo de sempre, byte a byte', () => {
+    const bytes = muxMp4(videoOf({ samples: samplesOf(40) }));
+    expect(bytes.length).toBe(1029);
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe('7bd5007bc1fc4706525ba51a4d57b6912ec4e685ad207f016c78a652cc022f59');
+  });
+});
+
+/** Uma faixa AAC de mentira: cada pacote com o número dele. */
+const soundOf = (seconds: number, channels: 1 | 2 = 2): EncodedSound => {
+  const samples = Math.round(seconds * 44100);
+  const packets = Array.from({ length: Math.ceil((1024 + samples) / 1024) }, (_, i) => Uint8Array.of(200, i & 255, i >> 8));
+  return { channels, description: Uint8Array.of(0x12, 0x10), hz: 44100, packetSamples: 1024, packets, skip: 1024, samples };
+};
+
+describe('com som', () => {
+  const read = (bytes: Uint8Array, s: { offset: number; size: number }) => [...bytes.subarray(s.offset, s.offset + s.size)];
+
+  it('com som: segunda faixa, lista de edição, blocos intercalados e última duração encurtada', () => {
+    const video = videoOf({ samples: samplesOf(60) });
+    const sound = soundOf(60 / 24);
+    const bytes = muxMp4(video, sound);
+    const info = readMp4(bytes);
+    const audio = info.sound!;
+    expect([audio.hz, audio.channels, audio.skip, audio.duration]).toEqual([44100, 2, 1024, 1024 + 110250]);
+    expect([...audio.config]).toEqual([0x12, 0x10]);
+    expect(audio.samples.length).toBe(sound.packets.length);
+    expect(audio.samples.reduce((n, s) => n + s.duration, 0)).toBe(1024 + 110250);
+    expect(audio.samples.at(-1)!.duration).toBeLessThan(1024);
+    info.samples.forEach((s, k) => expect(read(bytes, s)).toEqual([...video.samples[k]!.data]));
+    audio.samples.forEach((s, i) => expect(read(bytes, s)).toEqual([...sound.packets[i]!]));
+    // Três blocos de imagem (24 quadros) com o som de cada um em seguida.
+    const order = [...info.samples.map((s) => ({ at: s.offset, kind: 'v' })), ...audio.samples.map((s) => ({ at: s.offset, kind: 'a' }))].sort((a, b) => a.at - b.at).map((s) => s.kind).join('');
+    expect(order.match(/v+|a+/g)!.map((run) => [run[0], run.length])).toEqual([['v', 24], ['a', 45], ['v', 24], ['a', 43], ['v', 12], ['a', 21]]);
+  });
+
+  it('quadros muito longos: os pacotes respeitam o cluster e o bloco', () => {
+    const bytes = muxMp4(videoOf({ fps: 0.01, samples: samplesOf(2) }), soundOf(200, 1));
+    const info = readMp4(bytes);
+    expect(info.samples.length).toBe(2);
+    expect(info.sound!.samples.length).toBe(soundOf(200).packets.length);
+    // Um quadro, os 100 s de som dele, o outro quadro e o resto.
+    expect(info.sound!.samples[0]!.offset).toBe(info.samples[0]!.offset + info.samples[0]!.size);
+    expect(info.samples[1]!.offset).toBeGreaterThan(info.sound!.samples[4306]!.offset);
+  });
+
+  it('um pacote só', () => {
+    const info = readMp4(muxMp4(videoOf({ samples: samplesOf(1) }), { ...soundOf(0), packets: [Uint8Array.of(1)] }));
+    expect(info.sound!.samples.map((s) => s.duration)).toEqual([1024]);
+  });
+});
+
+describe('filme longo', () => {
+  it('40 min com som: as tabelas saem inteiras, sem estourar a pilha', () => {
+    const video = videoOf({ samples: samplesOf(40 * 60 * 24) });
+    const sound = soundOf(40 * 60);
+    const info = readMp4(muxMp4(video, sound));
+    expect(info.samples).toHaveLength(video.samples.length);
+    expect(info.sound!.samples).toHaveLength(sound.packets.length);
+    expect(info.samples.at(-1)!.size).toBe(video.samples.at(-1)!.data.length);
+    expect(info.sound!.samples.at(-1)!.size).toBe(sound.packets.at(-1)!.length);
   });
 });
