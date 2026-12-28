@@ -10,12 +10,13 @@ import { exportPlan, exportSource } from './exportImage';
 import type { GifColors, GifExportOptions } from './exportDialog';
 import { GIF_TRAILER, gifHeader, gifImage, type GifImage } from './gif';
 import { sceneLengths } from './scenePlay';
+import { slideMovieCentiseconds, type SlideMovie } from './slideMovie';
 import { quantizeWebPalette, webIndexOf, WEB_PALETTE, type RgbaImage } from './png';
 
 /** O título da janela de progresso do GIF, sem a marca do original. */
 export const GIF_PROGRESS_TITLE = 'Exporting Animated GIF';
 
-/** O que a janela decidiu e o que vem do documento. Smooth e Dither não entram (não mudam o arquivo, decisão 12). */
+/** O que a janela decidiu e o que vem do documento. Numa apresentação os quadros são os do filme de slides. Smooth e Dither não entram (não mudam o arquivo, decisão 12). */
 export interface GifMovie {
   /** Pixels do GIF: exportPixels(largura e altura do documento, resolution). */
   readonly width: number;
@@ -33,6 +34,10 @@ export interface GifMovie {
   readonly colors: GifColors;
   readonly transparent: boolean;
   readonly interlace: boolean;
+  /**
+   * Só na apresentação: os centésimos desde o começo até o começo do quadro (0..frameCount). O atraso constante não serve: 5 s por slide a 24 fps durariam 4,8 s.
+   */
+  readonly centiseconds?: (frame: number) => number;
 }
 
 /** floor(100 / fps), preso a 0..65535 (24 → 4, 30 → 3, 7 → 14, 12 → 8, 120 → 0). */
@@ -47,13 +52,14 @@ export function gifLoopValue(animation: number): number | null {
 }
 
 /** Assume `options.resolution` já conferida (1 a 1200). Todas as cenas em sequência (.gif); o plano é do tamanho do documento. `doc` é o documento como o Save o grava. */
-export function gifMovieOf(doc: Doc, options: GifExportOptions): GifMovie {
+export function gifMovieOf(doc: Doc, options: GifExportOptions, slides?: SlideMovie | null): GifMovie {
   const plan = exportPlan(exportSource(doc, null, 0), 'full', options.resolution);
   return {
     width: plan.width,
     height: plan.height,
     plan,
-    frameCount: sceneLengths(doc).reduce((a, b) => a + b, 0),
+    frameCount: slides ? slides.frameCount : sceneLengths(doc).reduce((a, b) => a + b, 0),
+    ...(slides ? { centiseconds: (frame: number) => slideMovieCentiseconds(slides, frame) } : {}),
     delay: gifFrameDelay(doc.frameRate),
     loop: gifLoopValue(options.animation),
     background: doc.backgroundColor,
@@ -268,10 +274,14 @@ export function* encodeAnimatedGifSteps(movie: GifMovie, frameAt: (frame: number
   let drawn = 0;
   // O último yield pediu para parar (next(true)).
   let stopped = false;
+  // A mesma imagem de novo (um slide parado) não é quantizada outra vez.
+  let last: { readonly image: RgbaImage; readonly web: Uint8Array } | null = null;
   const webOf = (k: number): Uint8Array => {
     const image = frameAt(k);
+    if (last?.image === image) return last.web;
     if (image.width !== width || image.height !== height) throw new Error(`Quadro ${k + 1} do GIF com ${image.width}x${image.height} (esperado ${width}x${height})`);
-    return quantizeWebPalette(image);
+    last = { image, web: quantizeWebPalette(image) };
+    return last.web;
   };
   /** Desenha o quadro k e cede a vez em seguida. */
   function* drawStep(k: number): Generator<number, Uint8Array, boolean | undefined> {
@@ -314,8 +324,19 @@ export function* encodeAnimatedGifSteps(movie: GifMovie, frameAt: (frame: number
   const put = (image: Omit<GifImage, 'interlace' | 'transparentIndex'>) => parts.push(gifImage({ ...image, interlace: movie.interlace, transparentIndex }, table.size));
 
   // Um grupo de quadros iguais: as imagens com o atraso somado. Acima de 65535 a imagem fecha ali e o resto vem depois (decisão 9).
-  const flush = (run: Run) => {
-    const total = run.count * movie.delay;
+  const at = movie.centiseconds;
+  // Quadros sem imagem própria no começo (atraso 0), que entram na primeira.
+  let carried = 0;
+  const flush = (group: Run, final: boolean) => {
+    const run: Run = { indices: group.indices, first: group.first - carried, count: group.count + carried };
+    const total = at ? at(run.first + run.count) - at(run.first) : run.count * movie.delay;
+    // Acima de 100 fps um grupo pode não chegar a um centésimo: não vira imagem e os quadros dele contam no anterior.
+    if (at && total === 0 && (runs.length > 0 || !final)) {
+      if (runs.length > 0) runs.at(-1)!.count += run.count;
+      else carried = run.count;
+      return;
+    }
+    carried = 0;
     const first = Math.min(total, 65535);
     let box = { left: 0, top: 0, width, height };
     let indices = run.indices;
@@ -330,8 +351,14 @@ export function* encodeAnimatedGifSteps(movie: GifMovie, frameAt: (frame: number
       }
     }
     put({ ...box, indices, delay: first, disposal: movie.transparent ? 2 : 1 });
-    const covered = (delay: number) => (movie.delay > 0 ? Math.round(delay / movie.delay) : run.count);
-    runs.push({ first: run.first, count: Math.min(run.count, covered(first)) });
+    /** Quantos quadros, a partir de `from`, cabem em `delay`. */
+    const covered = (from: number, delay: number): number => {
+      if (!at) return movie.delay > 0 ? Math.round(delay / movie.delay) : run.count;
+      let n = 0;
+      while (from + n < run.first + run.count && at(from + n + 1) - at(from) <= delay) n++;
+      return n;
+    };
+    runs.push({ first: run.first, count: total <= first ? run.count : Math.min(run.count, covered(run.first, first)) });
     let rest = total - first;
     let done = runs.at(-1)!.count;
     while (rest > 0) {
@@ -339,7 +366,7 @@ export function* encodeAnimatedGifSteps(movie: GifMovie, frameAt: (frame: number
       // Sem Transparent, um quadro de 1 x 1 sem pixel visível leva o resto (nada muda na tela); com Transparent o descarte 2 apagaria a imagem, então ela se repete.
       if (movie.transparent) put({ left: 0, top: 0, width, height, indices: run.indices, delay, disposal: 2 });
       else put({ left: 0, top: 0, width: 1, height: 1, indices: Uint8Array.of(transparentIndex), delay, disposal: 1 });
-      const n = Math.min(run.count - done, covered(delay));
+      const n = rest <= delay ? run.count - done : Math.min(run.count - done, covered(run.first + done, delay));
       runs.push({ first: run.first + done, count: n });
       done += n;
       rest -= delay;
@@ -352,12 +379,12 @@ export function* encodeAnimatedGifSteps(movie: GifMovie, frameAt: (frame: number
     const indices = yield* indicesOf(k);
     if (pending && same(pending.indices, indices)) pending.count++;
     else {
-      if (pending) flush(pending);
+      if (pending) flush(pending, false);
       pending = { indices, first: k, count: 1 };
     }
     if (stopped) break;
   }
-  if (pending) flush(pending);
+  if (pending) flush(pending, true);
   parts.push(GIF_TRAILER);
   return { bytes: join(parts), runs };
 }
@@ -373,6 +400,8 @@ export interface GifExportDeps {
   render(frame: number): RgbaImage;
   /** Antes de cada passo: 'go' segue, 'stop' fecha com o que foi feito. Pendente = a pergunta aberta: nada anda. */
   gate(): 'go' | 'stop' | Promise<'go' | 'stop'>;
+  /** Antes de desenhar o quadro, depois do gate (os quadros de vídeo que ele mostra). Ausente = nada a esperar. */
+  prepare?(frame: number): void | Promise<void>;
   /** Depois de cada passo (1..gifStepsTotal). */
   progress(done: number, total: number): void;
 }
@@ -396,6 +425,8 @@ export async function exportGif(movie: GifMovie, deps: GifExportDeps): Promise<G
   for (;;) {
     const stop = (await deps.gate()) === 'stop';
     if (stop && done === 0) return { bytes: emptyAnimatedGif(movie), frames: 0, complete: false };
+    // O passo seguinte desenha o quadro done % N (o histograma e depois as imagens).
+    if (!stop && done < total && deps.prepare) await deps.prepare(done % movie.frameCount);
     const step = stop ? steps.next(true) : steps.next();
     if (step.done) {
       const frames = step.value.runs.reduce((n, r) => n + r.count, 0);

@@ -303,9 +303,20 @@ export const EXPORT_MOVIE_TYPES: readonly { readonly format: MovieFormat; readon
 /** Todos os formatos, na ordem da lista (o padrão de `available`). */
 export const ALL_MOVIE_FORMATS: readonly MovieFormat[] = EXPORT_MOVIE_TYPES.map((t) => t.format);
 
-/** O lembrado se disponível; senão 'swf'. */
+/** Os tipos do Export Movie para este documento: numa apresentação, os de vídeo que a máquina codifica e o GIF (sem SWF: quem passa os slides nele é script). */
+export function movieFormatsFor(slides: boolean, video: readonly VideoFormat[]): readonly MovieFormat[] {
+  return ALL_MOVIE_FORMATS.filter((f) => f === 'gif' || (f === 'swf' ? !slides : video.includes(f)));
+}
+
+/** O aviso quando o caminho digitado numa apresentação acaba em .swf (nada é gravado, em vez de virar outro tipo em silêncio); null nos outros. */
+export function slidesSwfAlert(path: string): string | null {
+  return /\.swf$/i.test(path) ? "A slide presentation can't be exported as a SWF movie. Use File > Export > Export HTML Canvas, or choose MP4, WebM or GIF." : null;
+}
+
+/** O lembrado se disponível; senão 'swf' e, sem ele na lista (apresentação), o primeiro que está. */
 export function proposedMovieFormat(remembered: MovieFormat, available: readonly MovieFormat[] = ALL_MOVIE_FORMATS): MovieFormat {
-  return available.includes(remembered) ? remembered : 'swf';
+  if (available.includes(remembered)) return remembered;
+  return available.includes('swf') ? 'swf' : (ALL_MOVIE_FORMATS.find((f) => available.includes(f)) ?? 'swf');
 }
 
 /** Os filtros da janela de arquivo: o proposto primeiro (o Electron só seleciona o primeiro), os outros na ordem da lista; os indisponíveis saem. */

@@ -40,7 +40,7 @@ import { applyStageBlend, applyStageFilterEdit } from './filters';
 import { applyInstanceChange } from './instanceProps';
 import { updateSelectedColorEffects } from './colorEffect';
 import { applyLayerProperties, insertLayer, layerPropertiesOf, singleLayer, type LayerSelection } from './layers';
-import { commitStageSelection, deleteStageSelection, marqueeOnLayers, moveStageSelection, selectAllOnLayers } from './multiLayer';
+import { commitStageSelection, deleteStageSelection, groupStageSelection, type StageCommandEdit, marqueeOnLayers, moveStageSelection, selectAllOnLayers } from './multiLayer';
 import { lift, marqueeRect, partOn, partsAt, placeStageSelection, stageParts, type PlacedSelection } from './selection';
 import { gradientFill, lineShape, ovalShape, rectangleShape, type Edge, type Fill, type Shape } from './shape';
 import { curveSeg, lineSeg } from './geometry';
@@ -111,6 +111,8 @@ export interface SceneIO {
   readonly barFill?: string;
   /** O item da Library de ['import', caminho, x, y] e de ['importLib', caminho]; sem ele, os passos são ignorados. */
   readonly bitmap?: (path: string) => BitmapItem;
+  /** O ['group'] age em todas as camadas selecionadas, um grupo em cada (o group() do original depois do selectall). Ausente = só na atual. */
+  readonly groupEveryLayer?: boolean;
   /**
    * O campo do passo ['text', ...]: o teste o monta (precisa de fontes) com a caixa pedida (l, t, r, b), o texto e o tamanho. Sem ele o passo lança erro
    * (o teste pula antes, por falta de fontes).
@@ -293,8 +295,14 @@ export function buildSymbolScene(steps: readonly unknown[], start?: Doc, io: Sce
       doc = edit.doc;
       selection = edit.selection;
       if (edit.current !== null) layers = singleLayer(edit.current);
-    }
-    else if (kind === 'group') {
+    } else if (kind === 'group' && io.groupEveryLayer) {
+      const edit: StageCommandEdit | null = selection && groupStageSelection(doc, selection);
+      if (edit) {
+        doc = edit.doc;
+        selection = edit.selection;
+        if (edit.current !== null) layers = singleLayer(edit.current);
+      }
+    } else if (kind === 'group') {
       const edit = groupSelection(content(), onlyPart() && frameSelectionOf(selection!));
       if (edit) apply(edit);
     } else if (kind === 'transform') {
@@ -311,7 +319,7 @@ export function buildSymbolScene(steps: readonly unknown[], start?: Doc, io: Sce
       if (!result) continue;
       doc = result.doc;
       selection = result.selection;
-      layers = singleLayer(result.currentLayer);
+      if (result.currentLayer !== null) layers = singleLayer(result.currentLayer);
     } else if (kind === 'setMatrix' || kind === 'dupSelect' || kind === 'selectGroup' || kind === 'loopMode') {
       // Os gestos sobre instâncias. ['setMatrix', [a,b,c,d,tx,ty]] troca a matriz da instância selecionada (setMatrix do original,
       // na grade do original); ['dupSelect'] duplica a seleção e seleciona a cópia (duplicateSelection); ['selectGroup', i] seleciona o elemento i do quadro; ['loopMode', modo, First]

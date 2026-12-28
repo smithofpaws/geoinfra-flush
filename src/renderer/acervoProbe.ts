@@ -3,6 +3,7 @@
 // o Show Frame, devolve o .nfl que o Save gravaria, o resumo do documento e o palco recortado do .stage-paint, e fecha a aba. Nada daqui muda o documento, o Desfazer nem o History:
 // a regra (o resumo, a miniatura, a comparação) é de src/core/acervo.ts.
 import { acervoOmittedText, acervoSummary, type AcervoSummary } from '../core/acervo';
+import { videoStats } from './videoStore';
 import type { Doc } from '../core/document';
 import { MCP_FILE_BUSY_TEXT, type McpFileDone } from '../core/mcp/files';
 import type { McpOutcome } from '../core/mcp/world';
@@ -61,6 +62,8 @@ async function settle(): Promise<void> {
   await frame();
   await frame();
   await sleep(150);
+  // Os quadros dos vídeos embutidos ainda pedidos (o redesenho vem em seguida).
+  for (const until = Date.now() + 20000; videoStats().pending > 0 && Date.now() < until; ) await sleep(100);
   await frame();
   await frame();
 }

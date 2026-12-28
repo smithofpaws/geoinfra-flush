@@ -62,7 +62,7 @@ describe('exportHtml', () => {
     expect(report.bytes.total).toBe(bytes!.length);
     expect(report.bytes.player).toBe('/* player */'.length);
     expect(report.bytes.bitmaps + report.bytes.fonts + report.bytes.movie + report.bytes.player).toBe(bytes!.length);
-    expect(report.approximations).toEqual({ inputText: 1, textLink: 1, menuItem: 1, innerTween: 1 });
+    expect(report.approximations).toEqual({ inputText: 1, textLink: 1, menuItem: 1 });
     // O progresso anda e termina no total dos passos.
     const total = htmlStepsTotal(doc);
     expect(progress.at(-1)).toEqual([total, total]);
@@ -70,7 +70,7 @@ describe('exportHtml', () => {
     expect(HTML_PROGRESS_TITLE).toBe('Exporting HTML Canvas');
     // As linhas do Output.
     const lines = htmlOutputLines('Aula.html', report);
-    expect(lines).toHaveLength(2 + 4);
+    expect(lines).toHaveLength(2 + 3);
     expect(lines[0]).toBe(`Aula.html: written, ${formatByteSize(report.bytes.total)} (movie ${formatByteSize(report.bytes.movie)}, bitmaps 0 bytes, fonts 0 bytes, player ${formatByteSize(report.bytes.player)}).`);
     expect(report).toMatchObject({ storedFrames: 1, movieFrames: 3, symbolFrames: 10, paths: 2, paints: 1 });
     expect(lines[1]).toBe('Aula.html: 1 frame stored for 3 frames in 1 scene; 10 symbol frames, 2 paths, 1 paint.');
@@ -78,13 +78,11 @@ describe('exportHtml', () => {
       'Aula.html: 1 Input text field is drawn as static text.',
       'Aula.html: 1 text field has a link that does not open.',
       'Aula.html: 1 button tracked as menu item behaves as a button.',
-      'Aula.html: 1 symbol with tweens inside shows its keyframes, as on the stage.',
     ]);
     // Plural das aproximações, e documento sem nenhuma só tem as duas linhas.
     expect(HTML_APPROXIMATION_TEXT.inputText(2)).toBe('2 Input text fields are drawn as static text.');
     expect(HTML_APPROXIMATION_TEXT.textLink(3)).toBe('3 text fields have links that do not open.');
     expect(HTML_APPROXIMATION_TEXT.menuItem(2)).toBe('2 buttons tracked as menu item behave as buttons.');
-    expect(HTML_APPROXIMATION_TEXT.innerTween(2)).toBe('2 symbols with tweens inside show their keyframes, as on the stage.');
     const plain = await exportHtml(stillDocument(1), { title: 't', fitToWindow: false, slideNumber: false, includeSound: true }, deps());
     expect(htmlOutputLines('a.html', plain.report)).toHaveLength(2);
     expect(htmlOutputLines('a.html', plain.report)[1]).toBe('a.html: 1 frame stored for 1 frame in 1 scene; 0 symbol frames, 1 path, 2 paints.');
@@ -310,7 +308,7 @@ describe('exportHtml de uma apresentação', () => {
     const { report } = await exportHtml(doc, options(true), deps());
     const lines = htmlOutputLines('Aula.html', report);
     expect(lines[1]).toMatch(/^Aula\.html: \d+ frames stored for 12 frames in 7 screens; /);
-    expect(lines[2]).toBe('Aula.html: 4 slides. Right Arrow, Space or a click: next; Left Arrow: previous; Home and End: first and last; F: full screen.');
+    expect(lines[2]).toBe('Aula.html: 4 slides. Right Arrow, Space, Page Down or a click: next; Left Arrow or Page Up: previous; Home and End: first and last; F: full screen.');
     expect(lines.slice(3)).toEqual(['Aula.html: 1 screen has a script that does not run.', 'Aula.html: 2 screens have settings other than the defaults; they play with the defaults.']);
     // Uma parada só e uma tela de cada: o singular.
     expect(HTML_APPROXIMATION_TEXT.screenScript(1)).toBe('1 screen has a script that does not run.');

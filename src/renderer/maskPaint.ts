@@ -52,7 +52,7 @@ function addLoops(path: Path2D, loops: readonly (readonly Segment[])[]) {
 
 /**
  * A silhueta opaca da máscara: forma = os laços de fillLoops de todas as cores num caminho só, 'nonzero' (os laços têm o preenchimento à direita, então
- * a soma é a união); quadro interpolado de um Shape Tween = cada cor com 'evenodd' (o contorno de fora e o buraco do tween).
+ * a soma é a união); quadro interpolado de um Shape Tween = cada cor com 'evenodd' (o contorno de fora e o buraco do tween), como cada cor marcada (Fill.evenOdd) de uma forma.
  */
 export function drawMaskSilhouette(ctx: CanvasRenderingContext2D, clip: MaskClip): void {
   ctx.fillStyle = '#000000'; // doc-color: silhueta da máscara
@@ -66,8 +66,14 @@ export function drawMaskSilhouette(ctx: CanvasRenderingContext2D, clip: MaskClip
       continue;
     }
     const path = new Path2D();
-    addLoops(path, fillLoops(part as Shape).flatMap((f) => f.loops));
+    const loops = fillLoops(part as Shape);
+    addLoops(path, loops.filter((f) => !f.fill.evenOdd).flatMap((f) => f.loops));
     ctx.fill(path, 'nonzero');
+    for (const f of loops.filter((x) => x.fill.evenOdd)) {
+      const own = new Path2D();
+      addLoops(own, f.loops);
+      ctx.fill(own, 'evenodd');
+    }
   }
 }
 

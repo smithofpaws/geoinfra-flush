@@ -254,3 +254,23 @@ describe('imagem de baixo', () => {
     expect(belowBuildAllowed({ ...ok, stillOn: false })).toBe(false);
   });
 });
+
+describe('ImageLru com chaves seguras', () => {
+  it('a chave segura não sai, entra mesmo acima do limite, e o trim volta para dentro dele', () => {
+    const out: string[] = [];
+    const keep = new Set(['a', 'b', 'c']);
+    const lru = new ImageLru<number>(20, (_v, key) => void out.push(key), (key) => keep.has(key));
+    expect(lru.put('x', 0, 10, 0)).toBe(true);
+    expect(lru.put('a', 0, 10, 1)).toBe(true);
+    expect(lru.put('b', 0, 10, 2)).toBe(true);
+    expect(lru.put('c', 0, 30, 3)).toBe(true);
+    expect(out).toEqual(['x']);
+    expect(lru.usedBytes).toBe(50);
+    expect(lru.put('y', 0, 10, 4)).toBe(false);
+    expect(out).toEqual(['x']);
+    keep.clear();
+    lru.trim();
+    expect(lru.usedBytes).toBeLessThanOrEqual(20);
+    expect(out).toEqual(['x', 'a', 'b', 'c']);
+  });
+});

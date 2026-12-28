@@ -18,6 +18,8 @@ import {
   halfDownTwips,
   hullBox,
   closestPoint,
+  foldedMinima,
+  isSpike,
   lineSeg,
   nearSameGeometry,
   pointAt,
@@ -53,7 +55,12 @@ export interface Fill {
   bitmap?: BitmapFill;
   /** Hachura; com ela `color` é a amostra HATCH_FILL_SAMPLE. Nunca junto de `gradient` nem de `bitmap`. */
   hatch?: HatchFill;
+  /** Só para desenhar: os laços desta cor são pintados por par-ímpar (o quadro do meio de um Shape Tween dentro de um símbolo). Ausente = nonzero. Nunca no documento. */
+  readonly evenOdd?: true;
 }
+
+/** A regra com que o preenchimento é pintado e recortado. */
+export const fillRuleOf = (fill: Fill): 'nonzero' | 'evenodd' => (fill.evenOdd ? 'evenodd' : 'nonzero');
 
 /** Preenchimento de bitmap. A matriz leva o pixel (u, v) do bitmap ao espaço da forma, em px (a 1:1 é a identidade). */
 export interface BitmapFill {
@@ -416,26 +423,46 @@ export function lineShape(a: Point, b: Point, stroke: Stroke): Shape {
 /**
  * Preenchimento no ponto p: lança um raio para a direita e olha de que lado da primeira aresta
  * atingida o ponto está. O raio é levemente deslocado em y para não passar exatamente por vértices,
- * que ficam sempre na grade de twips.
+ * que ficam sempre na grade de twips. Com duas arestas atingidas no mesmo lugar (a borda que vai e volta), a ordem entre elas não diz nada: aí conta o saldo de cada tinta no raio
+ * inteiro; vale a da aresta mais próxima, se sobra saldo dela, senão a que sobrar, senão nada.
  */
 export function fillAt(shape: Shape, p: Point, index?: EdgeIndex): Fill | null {
   const y = p[1] + 1.37e-6;
   let bestX = Infinity;
   let best: Fill | null = null;
+  let tied = false;
   const candidates = index ? edgesNearY(index, shape, y) : shape.edges;
   spendWork(candidates.length);
   for (const e of candidates) {
     for (const t of crossingsAtY(e.seg, y)) {
       const x = pointAt(e.seg, t)[0];
-      if (x <= p[0] || x >= bestX) continue;
+      if (x <= p[0] || x > bestX + SAME_X) continue;
       const dy = tangentAt(e.seg, t)[1];
       if (dy === 0) continue;
+      tied = x >= bestX - SAME_X;
+      if (x >= bestX) continue;
       bestX = x;
       // Descendo na tela, o que fica a oeste (onde está p) é o lado direito da aresta.
       best = dy > 0 ? e.right : e.left;
     }
   }
-  return best;
+  return tied ? fillByWinding(candidates, p, y, best) : best;
+}
+
+/** Dois encontros do raio a menos disto em x (px) são no mesmo lugar. */
+const SAME_X = 1e-9;
+
+function fillByWinding(candidates: readonly Edge[], p: Point, y: number, nearest: Fill | null): Fill | null {
+  spendWork(candidates.length);
+  const flow = new FillFlow();
+  for (const e of candidates) {
+    if (sameFill(e.left, e.right)) continue;
+    for (const t of crossingsAtY(e.seg, y)) {
+      const dy = pointAt(e.seg, t)[0] > p[0] ? tangentAt(e.seg, t)[1] : 0;
+      if (dy !== 0) flow.add(e, dy > 0 ? 1 : -1);
+    }
+  }
+  return nearest && flow.of(nearest) !== 0 ? nearest : flow.first((n) => n !== 0);
 }
 
 /** Arestas agrupadas por faixas horizontais, para os raios de `fillAt` não varrerem a forma inteira. */
@@ -492,7 +519,7 @@ export function sideSamples(s: Segment, t = 0.5, eps = SIDE_EPS): { mid: Point; 
 }
 
 /** O preenchimento de cada lado de uma aresta. */
-interface Sides {
+export interface Sides {
   left: Fill | null;
   right: Fill | null;
 }
@@ -512,12 +539,95 @@ interface MergedPieces {
  * O parâmetro do corte em `point` (o cruzamento já na grade): numa curva, o do ponto dela mais perto de `point`, e não o do cruzamento exato (`t`). O ponto da grade é o
  * mesmo quando a fusão roda de novo sobre o próprio resultado, o cruzamento exato não (ele é calculado contra o pedaço já arredondado); com o parâmetro do ponto, o pedaço
  * cortado sai com o mesmo controle nas duas. Na reta o parâmetro só ordena os cortes. O corte que já está numa ponta (t 0 ou 1: arestas coincidentes, preenchimento
- * e traço sobre a mesma curva) fica onde está, sem a busca do ponto mais perto (a conta mais cara da fusão).
+ * e traço sobre a mesma curva) fica onde está, sem a busca do ponto mais perto (a conta mais cara da fusão). Na curva que dobra, o ponto da grade fica perto dos dois ramos e
+ * vale o do ramo de `t`: senão o corte da volta caía na ida, a volta ficava sem vértice e o preenchimento não fechava.
  */
 export function cutParam(seg: Segment, point: Point, t: number, snap: number): number {
   if (seg.line || t <= 1e-9 || t >= 1 - 1e-9) return t;
   const near = closestPoint(seg, point);
+  const fold = foldedMinima(seg, point);
+  if (fold && near.t <= fold.turn !== t <= fold.turn) {
+    const own = t <= fold.turn ? fold.first : fold.second;
+    const q = pointAt(seg, own);
+    return Math.hypot(q[0] - point[0], q[1] - point[1]) <= snap ? own : t;
+  }
   return near.distance <= snap ? near.t : t;
+}
+
+/** Até onde (px) o cruzamento calculado de duas curvas pode parar do ponto em que elas se encontram. */
+const CROSSING_ERROR = 1e-4;
+
+/**
+ * O ponto em que as duas arestas de um encontro são cortadas: o cruzamento novo vai para a grade de `crossing`, e o que já é um vértice de uma delas fica nele. O vértice não se
+ * move; se fosse arredondado (o meio twip de um arquivo aberto ou do Distort numa fusão no twip), o corte da outra aresta cairia ao lado dele, o trecho comum ficaria com pontas
+ * diferentes nas duas formas, contado duas vezes, e o preenchimento não fecharia.
+ * Menos quando o vértice só encosta na aresta de cima por folga e o ponto da grade está nela: cortada no vértice, ela se dobraria e sairia de cima das outras da mesma reta.
+ * O encontro a até `CROSSING_ERROR` de um vértice é o vértice: é onde a busca do cruzamento de duas curvas para.
+ */
+export function cutPoint(under: Segment, over: Segment, p: Point, crossing: (p: Point) => Point): Point {
+  const point = crossing(p);
+  const at = (q: Point, tolerance = CROSSING_ERROR): boolean => Math.abs(q[0] - p[0]) <= tolerance && Math.abs(q[1] - p[1]) <= tolerance;
+  if (at(point, 1e-6)) return point;
+  const on = (q: Point): boolean => closestPoint(over, q).distance <= 1e-6;
+  if (!on(p) && on(point)) return point;
+  if (at(under.a)) return under.a;
+  if (at(under.b)) return under.b;
+  if (at(over.a)) return over.a;
+  if (at(over.b)) return over.b;
+  return point;
+}
+
+const flipSides = (s: Sides): Sides => ({ left: s.right, right: s.left });
+
+/** O saldo de cada tinta: +1 por lado direito, −1 por lado esquerdo, na orientação de quem conta. */
+class FillFlow {
+  private readonly net = new Map<string, { fill: Fill; n: number }>();
+  add(sides: Sides, times: number): void {
+    for (const [fill, n] of [[sides.right, times], [sides.left, -times]] as const) {
+      if (!fill) continue;
+      const key = paintKey(fill);
+      const had = this.net.get(key);
+      if (had) had.n += n;
+      else this.net.set(key, { fill, n });
+    }
+  }
+  of(fill: Fill): number {
+    return this.net.get(paintKey(fill))?.n ?? 0;
+  }
+  first(test: (n: number) => boolean): Fill | null {
+    for (const { fill, n } of this.net.values()) if (test(n)) return fill;
+    return null;
+  }
+}
+
+/**
+ * Os lados de cada lugar em que caiu mais de um pedaço (`stacks`, todos na orientação do que ficou): o saldo de cada tinta, positivo à direita e negativo à esquerda. O que vai
+ * e volta se cancela, e dos dois lados há então a mesma coisa, que só o que está em volta diz qual é: a tinta que `rest` (as arestas sem os lugares cancelados) tem no meio do
+ * pedaço, ou nada, numa ponta de área zero. Somar os lados deixava a tinta dos dois, o pedaço sumia e levava a aresta de baixo no mesmo lugar, e o preenchimento dela abria.
+ */
+export function stackedSides(stacks: ReadonlyMap<number, readonly Sides[]>, segOf: (i: number) => Segment, rest: (gone: ReadonlySet<number>) => Edge[]): Map<number, Sides> {
+  const out = new Map<number, Sides>();
+  const cancelled = new Set<number>();
+  for (const [i, stack] of stacks) {
+    if (stack.length === 1) {
+      out.set(i, stack[0]!);
+      continue;
+    }
+    const flow = new FillFlow();
+    for (const s of stack) flow.add(s, 1);
+    const sides: Sides = { left: flow.first((n) => n < 0), right: flow.first((n) => n > 0) };
+    out.set(i, sides);
+    if (!sides.left && !sides.right && stack.some((s) => s.left || s.right)) cancelled.add(i);
+  }
+  if (cancelled.size === 0) return out;
+  const others: Shape = { edges: rest(cancelled) };
+  spendWork(others.edges.length);
+  const index = buildEdgeIndex(others);
+  for (const i of cancelled) {
+    const around = fillAt(others, pointAt(segOf(i), 0.5), index);
+    out.set(i, { left: around, right: around });
+  }
+  return out;
 }
 
 /**
@@ -545,7 +655,7 @@ function mergePieces(base: Shape, added: Shape, track: boolean, crossing: (p: Po
     spendWork(added.edges.length);
     added.edges.forEach((ae, j) => {
       for (const hit of snappedIntersect(be.seg, ae.seg, snap)) {
-        const point = crossing(hit.point);
+        const point = cutPoint(be.seg, ae.seg, hit.point, crossing);
         baseCuts[i]!.push({ t: cutParam(be.seg, point, hit.t1, snap), point });
         addedCuts[j]!.push({ t: cutParam(ae.seg, point, hit.t2, snap), point });
       }
@@ -561,7 +671,8 @@ function mergePieces(base: Shape, added: Shape, track: boolean, crossing: (p: Po
   // As arestas de baixo fora da caixa que já não separavam nada: mergeShapes as conserva, quem limpar o resultado do rastreio tem de as manter.
   if (track) kept.forEach((e, i) => !e.stroke && sameFill(e.left, e.right) && keep.add(i));
   const place = (piece: Piece, samples: ReturnType<typeof sideSamples>, stroke: Stroke | null, origin: Edge, fromAdded: boolean, under?: Sides, cover: Fill | null = null, own: Sides = origin) => {
-    if (samePoint(piece.seg.a, piece.seg.b) && piece.seg.line) return;
+    // A ponta que vai e volta (`isSpike`) sem traço não separa nada; com traço fica, e sai e chega no mesmo vértice.
+    if (samePoint(piece.seg.a, piece.seg.b) && (piece.seg.line || (!stroke && isSpike(piece.seg)))) return;
     // O preenchimento de cada lado do pedaço vem do próprio pedaço, não de pontos 0,004 px ao lado dele: uma aresta rente a outra (uma curva tangente a uma reta, a menos
     // de 0,004 px) deixa a amostra lateral do outro lado da vizinha, e a cor sai errada.
     // - Pedaço de baixo: o que a forma nova cobre no ponto do meio dele (`cover`) vale para os dois lados; descoberto, ficam os lados da aresta de baixo.
@@ -588,11 +699,11 @@ function mergePieces(base: Shape, added: Shape, track: boolean, crossing: (p: Po
   };
 
   // Dois pedaços da forma nova no mesmo lugar (o caminho que vai e volta pela mesma reta) são um só: com os dois, cada lado do que há embaixo ficaria contado duas vezes e o
-  // preenchimento não fecharia. Fica o primeiro, ou o segundo se só ele tem traço, e os lados dos dois se somam (o laço que vai e volta pela mesma reta tem o preenchimento
-  // dos dois lados dela: cada pedaço trazia um).
+  // preenchimento não fecharia. Fica o primeiro, ou o segundo se só ele tem traço, e os lados vêm do saldo de todos (`stackedSides`).
   const addedPieces: { e: Edge; piece: Piece; left: Fill | null; right: Fill | null }[] = [];
+  const addedStacks = new Map<number, Sides[]>();
   const placed = new Map<string, number[]>();
-  const rawPieces = added.edges.flatMap((e, j) => splitMany(e.seg, addedCuts[j]!).map((piece) => ({ e, piece })));
+  const rawPieces = added.edges.flatMap((e, j) => splitMany(e.seg, addedCuts[j]!, true).map((piece) => ({ e, piece })));
   // O pedaço com uma ponta num corte (o cruzamento levado à grade) é o único que a grade pode deitar sobre outra reta (a cauda de 0,35 px de uma curva rasa, K35): só os pares
   // com um pedaço cortado passam pelo `splitOverlaps`. Cortar todo par de retas colineares deixava a fusão de N escalonadas O(N²); as inteiras ficam como estão.
   for (const { e, piece } of splitOverlaps(rawPieces, ({ piece: p }) => p.t0 > 0 || p.t1 < 1)) {
@@ -605,32 +716,54 @@ function mergePieces(base: Shape, added: Shape, track: boolean, crossing: (p: Po
     }
     const kept = addedPieces[twin]!;
     const flipped = !(samePoint(kept.piece.seg.a, piece.seg.a, 1e-6) && samePoint(kept.piece.seg.b, piece.seg.b, 1e-6));
-    const [left, right] = [kept.left ?? (flipped ? e.right : e.left), kept.right ?? (flipped ? e.left : e.right)];
-    if (!kept.e.stroke && e.stroke) addedPieces[twin] = { e, piece, left: flipped ? right : left, right: flipped ? left : right };
-    else addedPieces[twin] = { ...kept, left, right };
+    const stack = addedStacks.get(twin) ?? [{ left: kept.left, right: kept.right }];
+    stack.push(flipped ? flipSides(e) : { left: e.left, right: e.right });
+    // O pedaço com traço toma o lugar do sem traço, e a pilha passa à orientação dele.
+    const swap = !kept.e.stroke && e.stroke !== null;
+    if (swap) addedPieces[twin] = { e, piece, left: e.left, right: e.right };
+    addedStacks.set(twin, swap && flipped ? stack.map(flipSides) : stack);
   }
+  const addedSides = stackedSides(
+    addedStacks,
+    (i) => addedPieces[i]!.piece.seg,
+    (gone) => addedPieces.flatMap((a, i) => (gone.has(i) ? [] : [{ seg: a.piece.seg, left: a.left, right: a.right, stroke: null }])),
+  );
+  for (const [i, sides] of addedSides) addedPieces[i] = { ...addedPieces[i]!, ...sides };
   // O trecho de baixo de cada pedaço da forma nova que cai no mesmo lugar (a mesma geometria, ou a mesma a menos do arredondamento da grade: `nearSameGeometry`).
-  const under = new Map<number, Sides>();
-  touched.forEach((e, i) => {
-    for (const piece of splitMany(e.seg, baseCuts[i]!)) {
-      // Trecho comum com a forma nova (formas encostadas): fica só a aresta nova, com o traço dela,
-      // mesmo que seja nenhum.
-      spendWork(addedPieces.length);
-      const twin = addedPieces.findIndex((a) => nearSameGeometry(a.piece.seg, piece.seg, snap));
-      if (twin >= 0) {
-        // O que havia embaixo, na orientação do pedaço novo; vários pedaços de baixo no mesmo lugar (a aresta de baixo que vai e volta) somam os lados.
-        const { a, b } = addedPieces[twin]!.piece.seg;
-        const flipped = !(samePoint(a, piece.seg.a, 1e-6) && samePoint(b, piece.seg.b, 1e-6));
-        const [left, right] = flipped ? [e.right, e.left] : [e.left, e.right];
-        const had = under.get(twin);
-        under.set(twin, had ? { left: had.left ?? left, right: had.right ?? right } : { left, right });
-        continue;
-      }
-      const samples = sideSamples(e.seg, (piece.t0 + piece.t1) / 2);
-      const cover = fillAt(added, samples.mid, addedIndex);
-      place(piece, samples, cover !== null ? null : e.stroke, e, false, undefined, cover);
+  const basePieces = touched.flatMap((e, i) => splitMany(e.seg, baseCuts[i]!, true).map((piece) => ({ e, piece, twin: -1 })));
+  const claims = new Map<number, number>();
+  for (const b of basePieces) {
+    spendWork(addedPieces.length);
+    b.twin = addedPieces.findIndex((a) => nearSameGeometry(a.piece.seg, b.piece.seg, snap));
+    if (b.twin >= 0) claims.set(b.twin, (claims.get(b.twin) ?? 0) + 1);
+  }
+  // Dois pedaços de baixo no mesmo pedaço novo: o que tem um igual a ele vai para o igual. Preferir o igual sempre abriria outras cenas, por isso só na disputa.
+  for (const b of basePieces) {
+    if (b.twin < 0 || claims.get(b.twin)! < 2) continue;
+    spendWork(addedPieces.length);
+    const exact = addedPieces.findIndex((a) => sameGeometry(a.piece.seg, b.piece.seg));
+    if (exact >= 0) b.twin = exact;
+  }
+  const underStacks = new Map<number, Sides[]>();
+  for (const { e, piece, twin } of basePieces) {
+    // Trecho comum com a forma nova (formas encostadas): fica só a aresta nova, com o traço dela,
+    // mesmo que seja nenhum. O que havia embaixo vai na orientação do pedaço novo.
+    if (twin >= 0) {
+      const { a, b } = addedPieces[twin]!.piece.seg;
+      const flipped = !(samePoint(a, piece.seg.a, 1e-6) && samePoint(b, piece.seg.b, 1e-6));
+      underStacks.set(twin, [...(underStacks.get(twin) ?? []), flipped ? flipSides(e) : { left: e.left, right: e.right }]);
+      continue;
     }
-  });
+    const samples = sideSamples(e.seg, (piece.t0 + piece.t1) / 2);
+    const cover = fillAt(added, samples.mid, addedIndex);
+    place(piece, samples, cover !== null ? null : e.stroke, e, false, undefined, cover);
+  }
+  // Vários pedaços de baixo no mesmo lugar (a aresta de baixo que vai e volta) também valem pelo saldo.
+  const under = stackedSides(
+    underStacks,
+    (k) => addedPieces[k]!.piece.seg,
+    (gone) => [...kept, ...basePieces.flatMap((b) => (gone.has(b.twin) ? [] : [{ ...b.e, seg: b.piece.seg }]))],
+  );
   addedPieces.forEach(({ e, piece, left, right }, k) => place(piece, sideSamples(e.seg, (piece.t0 + piece.t1) / 2), e.stroke, e, true, under.get(k), null, { left, right }));
   return { edges: result, fills, strokes, keep };
 }
@@ -1032,7 +1165,8 @@ export const pointKey = (p: Point) => `${Math.round(p[0] * 20)},${Math.round(p[1
 
 function direction(s: Segment, t: 0 | 1): number {
   let d = tangentAt(s, t);
-  if (Math.hypot(d[0], d[1]) < 1e-9) d = [s.b[0] - s.a[0], s.b[1] - s.a[1]];
+  // Controle a menos de `CROSSING_ERROR` da ponta (a curva cortada onde dobra): a tangente é só o erro do corte e pode sair ao contrário; vale a corda.
+  if (Math.hypot(d[0], d[1]) < 2 * CROSSING_ERROR) d = [s.b[0] - s.a[0], s.b[1] - s.a[1]];
   return Math.atan2(d[1], d[0]);
 }
 

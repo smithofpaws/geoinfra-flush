@@ -1,5 +1,6 @@
 // Só com ?e2e: grava a soma que o motor manda à saída, com o número da amostra, e anota, cada vez que o quadro na tela muda, o quadro e o
 // instante que se ouve. O roteiro compara a gravação com os sons esperados.
+import { heardNow } from '../core/soundClock';
 import type { SoundEngine } from './soundEngine';
 import { recordSound, type RecordedSound, type SoundRecorder } from './soundRecorder';
 
@@ -32,7 +33,9 @@ export function installSoundProbe(engine: () => SoundEngine): void {
         const label = Number(document.querySelector('[data-layout="timeline.currentFrame"]')?.textContent);
         if (!label || shown.at(-1)?.[1] === label) return;
         const stamp = context!.getOutputTimestamp();
-        shown.push([(stamp.contextTime ?? 0) + (performance.now() - (stamp.performanceTime ?? 0)) / 1000, label]);
+        // Sem leitura válida o quadro fica para a próxima troca da tela.
+        const heard = heardNow({ contextTime: stamp.contextTime ?? 0, performanceTime: stamp.performanceTime ?? 0 }, performance.now());
+        if (heard !== null) shown.push([heard, label]);
       };
       observer = new MutationObserver(watch);
       observer.observe(document.body, { subtree: true, childList: true, characterData: true });

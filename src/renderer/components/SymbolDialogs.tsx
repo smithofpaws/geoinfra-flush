@@ -454,7 +454,7 @@ function SwapDialog({ dialog }: { dialog: SwapDialogState }) {
                 </button>
               ))}
             </div>
-            <div className="swap-preview"><SymbolPreview item={item} library={dialog.doc.library ?? []} /></div>
+            <div className="swap-preview"><SymbolPreview item={item} library={dialog.doc.library ?? []} media={dialog.doc.media} /></div>
           </div>
           <div className="modal-buttons">
             <button className="modal-button default" data-answer="ok" onClick={() => dialog.ok(picked)}>OK</button>

@@ -53,7 +53,7 @@ export function pastedImageOffset(width: number, height: number, center: Point, 
   return [width > stage.width ? 0 : dx, height > stage.height ? 0 : dy];
 }
 
-/** classifyImportFile(PASTED_PNG_NAME, bytes) restrito ao PNG: 'image' com o tamanho do IHDR, ou 'unreadable' (cabeçalho ruim, vazio, acima de MAX_IMPORT_PIXELS). Não decodifica. */
+/** classifyImportFile(PASTED_PNG_NAME, bytes) restrito ao PNG: 'image' com o tamanho do IHDR, ou 'unreadable' (cabeçalho ruim, vazio, lado acima de BITMAP_SIDE_MAX ou acima de MAX_IMPORT_PIXELS). Não decodifica. */
 export function classifyPastedImage(bytes: Uint8Array): { readonly kind: 'image'; readonly width: number; readonly height: number } | { readonly kind: 'unreadable' } {
   const cls = classifyImportFile(PASTED_PNG_NAME, bytes);
   return cls.kind === 'image' && cls.format === 'png' ? { kind: 'image', width: cls.width, height: cls.height } : { kind: 'unreadable' };

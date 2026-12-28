@@ -21,7 +21,10 @@ import {
   type ExportProgressEvent,
   type ExportProgressState,
 } from './exportJob';
-import { exportGif, gifMovieOf, gifStepsTotal, GIF_PROGRESS_TITLE } from './gifExport';
+import { screensDocument } from './screensScenario';
+import { slideMovieOfJob } from './exportJob';
+import { slideSource } from './slideshow';
+import { emptyAnimatedGif, exportGif, gifMovieOf, gifStepsTotal, GIF_PROGRESS_TITLE } from './gifExport';
 import { FACTORY_PUBLISH } from './publish';
 import { SWF_PROGRESS_TITLE, swfStepsTotal } from './swfExport';
 import type { RgbaImage } from './png';
@@ -484,5 +487,35 @@ describe('o pedido html', () => {
     expect(exportFinish({ ...initialExportProgress(4), stopped: true }, 'html')).toBe('discard');
     // O Yes dado antes da vez na fila: nenhum arquivo.
     expect(stoppedBeforeStart(job)).toEqual({ bytes: null, frames: 0, complete: false });
+  });
+});
+
+describe('o trabalho de uma apresentação', () => {
+  const doc = screensDocument();
+  const video: ExportJob = { kind: 'video', doc, format: 'mp4', size: { width: 64, height: 48 }, quality: 80, sound: 'disable', slideSeconds: 1 };
+  const gif = (colors: 'standard' | 16): ExportJob => ({ kind: 'gif', doc, options: { ...FACTORY_GIF_OPTIONS, colors }, slideSeconds: 1 });
+
+  it('o total de passos e a parada antes do começo são os do filme de slides', () => {
+    expect([exportStepsTotal(video), exportStepsTotal(gif('standard')), exportStepsTotal(gif(16))]).toEqual([96, 96, 192]);
+    expect(stoppedBeforeStart(gif('standard')).bytes).toEqual(emptyAnimatedGif(gifMovieOf(doc, FACTORY_GIF_OPTIONS)));
+    expect(stoppedBeforeStart(video).bytes).toBeNull();
+  });
+
+  it('atravessa o clone com o tempo por slide, e sem ele vale o de fábrica', () => {
+    expect(exportStepsTotal(structuredClone(video))).toBe(96);
+    expect(exportStepsTotal({ ...video, slideSeconds: undefined } as ExportJob)).toBe(480);
+    expect(slideMovieOfJob({ kind: 'gif', doc: createDocument(), options: FACTORY_GIF_OPTIONS })).toBeNull();
+  });
+});
+
+describe('o trabalho de imagem de um slide', () => {
+  it('a fonte de um slide atravessa o clone sem repetir as timelines do documento', () => {
+    const doc = screensDocument();
+    const job: ExportJob = { kind: 'image', doc, source: slideSource(doc, 'screen-2', 0)!, request: { format: 'svg' } };
+    const cloned = structuredClone(job);
+    if (cloned.kind !== 'image') throw new Error('era imagem');
+    const [root, own] = cloned.source.slide!;
+    expect(root!.source.timeline).toBe(cloned.doc.screens!.screens[0]!.timeline ?? cloned.doc.timelines[0]);
+    expect(own!.source.timeline).toBe(cloned.doc.screens!.screens[1]!.timeline ?? cloned.doc.timelines[0]);
   });
 });

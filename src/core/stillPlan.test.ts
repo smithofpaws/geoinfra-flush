@@ -1,3 +1,4 @@
+import { multiFrameScene } from './multiFrameScenario';
 import { describe, expect, it } from 'vitest';
 import { blankKeyframe, createDocument, createLayer, setFrameContent, type Doc, type GroupElement, type Layer, type SymbolItem } from './document';
 import type { EditBackdrop } from './editInPlace';
@@ -370,5 +371,14 @@ describe('prévia da cópia em várias camadas', () => {
     const both: PlacedSelection = { ...sel, others: [{ layer: 1, lifted: other.lifted, ...(other.groups ? { groups: other.groups } : {}) }] };
     const plan = stillPlan(frame(doc, both, { copy: true, copyOffset: [0, 0] }), frame(doc, both, { copy: true, copyOffset: [5, 3] }))!;
     expect(plan.parts.filter((p) => p.lifted).map((p) => p.layer)).toEqual([0, 1]);
+  });
+});
+
+describe('a prévia da cópia com a seleção em vários quadros', () => {
+  it('a prévia da cópia redesenha todos os keyframes da seleção', () => {
+    const { doc, sel, frame } = multiFrameScene([['rect', [40, 40, 100, 100], '#ff0000', null], ['keyframe', 2], ['rect', [40, 40, 100, 100], '#ff0000', null], ['frame', 1]], 0);
+    const before = { doc, frame, selection: sel, copy: true, copyOffset: [0, 0] as const, onion: false };
+    const plan = stillPlan(before, { ...before, copyOffset: [10, 0] as const })!;
+    expect(plan.parts.map((p) => p.at)).toEqual([0, 1]);
   });
 });

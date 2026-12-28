@@ -1,7 +1,13 @@
 // Timeline do original: árvore de pastas, contadores, Insert e Delete, seleção de linhas, renomear, arrastar, colunas, menu de
 // contexto, contorno, avisos de desenho, seleção guardada da camada travada ou escondida e Layer Properties. As regras vêm de
 //;
+import { frameOutlineColor } from './layers';
+import { setKeyframeTween } from './tweenFrames';
+import { buildSymbolScene } from './symbolScenario';
 import { describe, expect, it } from 'vitest';
+import { screenTimeline, switchScreen } from './screenTree';
+import { FACTORY_DOCUMENT_DEFAULTS } from './document';
+import { insertScreen, newPresentation } from './screenEdit';
 import { OUTLINE_COLORS, blankKeyframe, createDocument, createLayer, frameContentAt, setFrameContent, setLayerShape, timelineFrameCount, type Doc, type Layer, type Timeline } from './document';
 import type { EditScope } from './editInPlace';
 import { frameSelectionOf, groupsOnly, placeFrameSelection } from './group';
@@ -1333,5 +1339,26 @@ describe('camadas Guide', () => {
     expect(showTree(locked)).toEqual(['Top', 'Guide+!', 'A^<Guide', 'B^<Guide', 'Bottom']);
     const hidden = toggleColumn(t, 1, 'eye', 'none');
     expect(hidden.layers.map((l) => l.visible)).toEqual([true, false, true, true, true]);
+  });
+});
+
+describe('contadores de camada entre telas', () => {
+  it('desfazer um passo de outra tela não mistura os contadores de camada das telas', () => {
+    const one = newPresentation('p', FACTORY_DOCUMENT_DEFAULTS);
+    const two = insertScreen(one, 'screen')!;
+    // A tela 2 ganhou camadas (contador 4) e está atual; o documento restaurado tem a tela 1 atual.
+    const busy = { ...two.doc, timelines: [{ ...two.doc.timelines[0]!, counters: { layers: 4, folders: 0, created: 4 } }] };
+    const restored = switchScreen(busy, 'screen-2');
+    const kept = keepCounters(busy, switchScreen(two.doc, 'screen-2'));
+    expect(kept.timelines[0]!.counters).toBe(restored.timelines[0]!.counters);
+    expect(screenTimeline(kept, two.id)!.counters).toEqual({ layers: 4, folders: 0, created: 4 });
+  });
+});
+
+describe('frameOutlineColor', () => {
+  it('frameOutlineColor: o keyframe troca vermelho e azul, o quadro do meio de um tween não', () => {
+    const shapes = buildSymbolScene([['rect', [100, 100, 300, 250], '#ff0000', null], ['keyframe', 5], ['frame', 1]]).doc.timelines[0]!;
+    const layer = { ...setKeyframeTween(shapes, 0, 0, {}).layers[0]!, outlineColor: '#ff800a' };
+    expect([0, 2, 4].map((f) => frameOutlineColor(layer, f))).toEqual(['#0a80ff', '#ff800a', '#0a80ff']);
   });
 });

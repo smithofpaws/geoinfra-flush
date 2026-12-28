@@ -2,6 +2,9 @@ import { sizeCanvas } from '../canvasSize';
 import type { CellSelection } from '../../core/frames';
 import { clickAddsToSelection, type Preferences } from '../../core/preferences';
 import { bitmapStoredPixel, useBitmapTick } from '../bitmapCache';
+import { beginVideoDraw, countStaleVideoDraw, useVideoViewer, videoBudget } from '../videoCache';
+import { documentHasVideo } from '../../core/embeddedVideo';
+import { VIDEO_AHEAD, videoWantsAhead } from '../../core/videoFrames';
 import { editLayoutOf, fontEnvironment, textLayoutOf, useFontTick } from '../fontCache';
 import { caretBox } from '../../core/text/caret';
 import { IDENTITY, applyMatrix } from '../../core/affine';
@@ -45,8 +48,9 @@ import {
   stageSelectionBox,
   type FrameEdit,
   type FrameSelection,
+  multiFrameCurrent,
 } from '../../core/group';
-import { BLOCKED_CURSORS, DRAW_ALERT_TOOLS, drawingNotice, layerBlocksDrawing, outlineDrawColor, type LayerSelection } from '../../core/layers';
+import { BLOCKED_CURSORS, DRAW_ALERT_TOOLS, drawingNotice, layerBlocksDrawing, frameOutlineColor, outlineDrawColor, type LayerSelection } from '../../core/layers';
 import { exceedsDragThreshold, LASSO_PATH_COLOR, lassoInput, lassoPreview, startLasso, type LassoGesture, type LassoStep } from '../../core/lasso';
 import {
   lassoMoveStage,
@@ -60,7 +64,7 @@ import {
   stageSelectionHit,
   beginStageGesture,
   stageGestureAt,
-  stageSelectionHasShape,
+  distortEnvelopeEnabled,
   stageTransformView,
   stepStageGesture,
   type StageGesture,
@@ -85,6 +89,7 @@ import { beginElementGesture, beginMultiGesture, canDistortFrame, elementGesture
 import {
   clickTolerancePx,
   floatingAtOffset,
+  hasOtherParts,
   hitsFloating,
   isMultiFrame,
   isMultiLayer,
@@ -170,7 +175,7 @@ import type { FreeTransformMode, GapSize } from '../../core/toolOptions';
 import { PLAIN_SELECTION_TOOLS, SHOWS_PATHS_TOOLS, type ToolId } from '../../core/tools';
 import { playbackStagePress } from '../../core/playback';
 import { onionPlan, type OnionSkin } from '../../core/onion';
-import { currentKeys, placeKeySelection, type MultiFrameView, type StageKey } from '../../core/multiFrame';
+import { currentKeys, placeKeySelection, stageShownOptions, stageSteps, type MultiFrameView, type StageKey } from '../../core/multiFrame';
 import { paintLayers } from '../maskPaint';
 import { drawsText, frameReadsBackdrop, pieceMoves, RUNS_START, sameBackdrop, samePlan, stepRuns, stillPlan, textAbove, type RunState, type StillFrame, type StillPiece, type StillPlan } from '../../core/stillPlan';
 import { applyCtxState, captureCtxState, closePair, compositeCanvas, compositePair, copyCanvas, openPair, peekStillCanvas, releaseStillCanvases, stillCanvas, teeContext, type CtxState, type StillRole } from '../stillCanvas';
@@ -181,13 +186,13 @@ import { frameCacheKey, frameCacheable, frameViewKey, objectId, type EditKeyInpu
 import { countFrameCache, frameCacheOn, framePrefetchOn, useFrameCacheTick, useFrameRedrawTick } from '../frameCacheProbe';
 import { dropBelow, frameCache, peekBelow, storeBelow, storeFrame, type BelowRecord, type FrameImage } from '../frameCacheStore';
 import { PrefetchAbort, clearPrefetchSource, inputPending, patchPrefetchGate, setPrefetchSource, type PrefetchPainter } from '../framePrefetch';
-import { beginScreenSampling, beginStageCull, beginStageSampling, beginTextAuthoring, withScreenSampling, drawShown, drawBitmapHighlight, drawVideoHighlight, drawTextHighlight, drawTextEditing, drawRegistrationCross, drawInstanceHighlight, drawAlignGuides, drawBrushPreview, drawElements, drawEraserTrail, drawFills, drawFreehandPreview, drawGhost, drawBitmapHandles, drawGradientHandles, drawElementsOutline, drawGroupHighlight, drawHintMarkers, drawLassoPath, drawMarquee, drawOnionFrame, drawOutline, drawOutlineSelection, drawPenPath, drawPreview, drawReshapePreview, drawSelectedShape, drawShape, drawSnapRing, drawStrokes, drawSubselection, drawTransformBox, drawEnvelope, drawTweenFrame, drawTweenOutline } from '../drawShape';
+import { beginScreenSampling, beginStageCull, beginStageSampling, beginVideoMedia, beginTextAuthoring, withScreenSampling, drawShown, drawBitmapHighlight, drawVideoHighlight, drawTextHighlight, drawTextEditing, drawRegistrationCross, drawInstanceHighlight, drawAlignGuides, drawBrushPreview, drawElements, drawEraserTrail, drawFills, drawFreehandPreview, drawGhost, drawBitmapHandles, drawGradientHandles, drawElementsOutline, drawGroupHighlight, drawHintMarkers, drawLassoPath, drawMarquee, drawOnionFrame, drawOutline, drawOutlineSelection, drawPenPath, drawPreview, drawReshapePreview, drawSelectedShape, drawShape, drawSnapRing, drawStrokes, drawSubselection, drawTransformBox, drawEnvelope, drawTweenFrame, drawTweenOutline } from '../drawShape';
 import { guideLayerOf } from '../../core/guidePath';
 import { isTweenFrame, shownFrameAt } from '../../core/shapeTween';
 import { interpolatedElementAt } from '../../core/classicTween';
 import { BUTTON_POINTER_IDLE, buttonPassages, buttonPressOf, simpleButtonAt, type ButtonPassage, type ButtonPointer, type ButtonTarget } from '../../core/button';
 import { stagePressStep, type StagePressInput, type StagePressState } from '../../core/stagePress';
-import { stageShownDoc, type ButtonPress } from '../../core/looping';
+import { NO_SYMBOLS, stageShownDoc, type ButtonPress } from '../../core/looping';
 import { HINT_HIT_RADIUS, hintAt, hintDropPoint, hintMarkers, type HintMarker, type HintSite, type HintVisibilityEvent } from '../../core/shapeHints';
 import { stageContextMode, stageContextPick, stageMenuTarget, textEditMenuTarget, type StageMenuTarget } from '../../core/stageContextMenu';
 import { CURSOR_EYEDROPPER, cursorFromSvg } from '../cursors';
@@ -814,7 +819,9 @@ export function StageArea(props: Props) {
   // O tema entra na chave da vista: o desenho do documento que lê um token (o Pasteboard desligado, por uiColor) é refeito quando ele muda.
   const uiTheme = useContext(UiThemeContext);
   const scene = doc.timelines[0]!;
-  const library = doc.library ?? [];
+  const library = doc.library ?? NO_SYMBOLS;
+  // A mídia dos vídeos embutidos (só quando o documento tem algum: sem vídeo, nada muda no desenho).
+  const videoMedia = useMemo(() => (documentHasVideo(doc) ? doc.media : undefined), [doc]);
   // O palco desenha e testa cliques numa vista SÓ PARA LER do documento, com o conteúdo das instâncias no quadro mostrado (Looping, onion, estado do
   // botão sob o mouse). O que grava (arraste, Shift+clique, Free Transform, Subselection) continua no conteúdo guardado.
   const [buttonPress, setButtonPress] = useState<ButtonPress | null>(null);
@@ -844,18 +851,12 @@ export function StageArea(props: Props) {
   // O onion de um quadro qualquer (o adiantamento desenha outro quadro com a mesma fórmula do mostrado).
   const onionFor = (frame: number) =>
     props.onion && (!editing || editing.layer === null) ? onionPlan(props.previewMode === 'outlines' ? outlinesTimeline(scene) : scene, frame, props.onion, library, props.multiFrame?.drawn) : null;
-  const onionAtOf = (plan: ReturnType<typeof onionFor>) => {
-    const at = new Map<number, number>();
-    plan?.forEach((l, i) => l.currentAt !== undefined && at.set(i, l.currentAt));
-    return at.size ? at : undefined;
-  };
   const onionNow = useMemo(
     () => onionFor(currentFrame),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [scene, currentFrame, props.onion, library, editing, props.multiFrame, props.previewMode],
   );
-  const onionAt = useMemo(() => onionAtOf(onionNow), [onionNow]);
-  const shownOf = (d: Doc) => stageShownDoc(d, currentFrame, { at: onionAt, button: buttonPress });
+  const shownOf = (d: Doc) => stageShownDoc(d, currentFrame, { ...stageShownOptions(onionNow, props.multiFrame ?? null), button: buttonPress });
   const shownDoc = shownOf(doc);
   const shownScene = shownDoc.timelines[0]!;
   /** O elemento que recebe o ponteiro e dá o lugar do palco (toStage); o desenho sai no `paintRef`, do tamanho da vista. */
@@ -1080,6 +1081,10 @@ export function StageArea(props: Props) {
   const snapGuides = drag?.mode === 'move' ? drag.guides : null;
   /** Sobe quando um bitmap termina de decodificar (o palco desenha de novo). */
   const bitmapTick = useBitmapTick();
+  /** Sobe quando chega um quadro de vídeo que o desenho não teve. */
+  // O palco e o adiantamento dos quadros em ocioso seguram, cada um, os quadros de vídeo do próprio desenho.
+  const video = useVideoViewer('stage');
+  const videoAhead = useVideoViewer('ahead');
   /** Sobe quando um arquivo de fonte chega ou o mapeamento muda (o palco desenha o texto de novo). */
   const fontTick = useFontTick();
   /** Sobe quando a chave de teste do caminho guardado e do pulo troca (o palco desenha de novo). */
@@ -1127,6 +1132,9 @@ export function StageArea(props: Props) {
     // E os bitmaps sem suavização saem pela regra do original no palco (a escala dele, não a do canvas).
     const endSampling = beginStageSampling();
     const endHatch = beginHatchLibrary(doc.library);
+    const endVideo = beginVideoMedia(videoMedia);
+    // O que o desenho pedir de vídeo: com um quadro faltando, a imagem feita agora não é guardada.
+    const videoDraw = beginVideoDraw();
     // A tela atual de um documento de telas tem outra conta de posição (as translações das telas, a escala exata e o buffer do filtro no pixel inteiro); a edição no lugar fica na do palco comum.
     const screenChain = props.screen && !editing ? props.screen.sampling : null;
     const endScreenSampling = beginScreenSampling(screenChain);
@@ -1206,7 +1214,7 @@ export function StageArea(props: Props) {
     const ghostBase = drag?.mode === 'transform' && SHOWS_ORIGINAL_WHILE_DRAGGING.has(drag.gesture.zone.kind) ? drag.gesture.base : null;
     const keyNow: readonly unknown[] = [
       props.pasteboard, props.previewMode, props.hideEdges, scrollTick, outer.w, outer.h, bars.horizontal, bars.vertical, currentFrame, width, height, scale, zoom, dpr, cw, ch, stageX, stageY,
-      activeTool, props.onion, guideDrag?.index ?? null, guideDrag !== null, ghostBase, buttonPress, bitmapTick, fontTick, drawCacheTick, stagePaintTick, frameCacheTick, frameRedrawTick,
+      activeTool, props.onion, guideDrag?.index ?? null, guideDrag !== null, ghostBase, buttonPress, video.tick, bitmapTick, fontTick, drawCacheTick, stagePaintTick, frameCacheTick, frameRedrawTick,
       props.prefs, props.grid.settings, props.grid.over, props.grid.pixels, props.guides.settings, JSON.stringify(props.guides.placed), uiTheme,
       // O arraste vai por último: o quadro de edição compara a chave sem ele (ao soltar o Brush o arraste some no quadro em que o documento muda).
       drag !== null,
@@ -1382,7 +1390,7 @@ export function StageArea(props: Props) {
      */
     const atBelow = () => {
       if (mode === 'below') throw new BelowStop();
-      if (mode !== 'full' || !env.visible || !belowSnapshot) return;
+      if (mode !== 'full' || !env.visible || !belowSnapshot || videoDraw.missing()) return;
       if (storeBelow(belowSlot, props.frameCacheOwner, paint, captureCtxState(canvasCtx), { layer: belowLayer, frame: currentFrame, doc, key: viewKeyOf(keyNow), editing })) countStagePaint('belowBuilds');
     };
     const gate = {
@@ -1497,7 +1505,7 @@ export function StageArea(props: Props) {
       if (!shown) return;
       if (isTweenFrame(shown)) {
         gate.still();
-        if (layer.outline) drawTweenOutline(ctx, shown, outlineDrawColor(layer.outlineColor), pixel);
+        if (layer.outline) drawTweenOutline(ctx, shown, frameOutlineColor(layer, env.frame), pixel);
         else drawTweenFrame(ctx, shown, pixel);
         return;
       }
@@ -1505,7 +1513,7 @@ export function StageArea(props: Props) {
       // O quadro do meio de um Classic Tween (o interpolado, ou a partida parada se quebrado) é um conteúdo à parte: desenhado, sem seleção nem destaque.
       if (shown !== key) {
         gate.still();
-        drawShown(ctx, shown, pixel, layer.outline ? outlineDrawColor(layer.outlineColor) : undefined);
+        drawShown(ctx, shown, pixel, layer.outline ? frameOutlineColor(layer, env.frame) : undefined);
         return;
       }
       // Camada em contorno: cada aresta vira uma linha de 1 px na cor da camada com vermelho e azul trocados; o que está selecionado, uma
@@ -1534,11 +1542,11 @@ export function StageArea(props: Props) {
       }
       // Com a seleção em várias camadas cada camada tem a própria prévia, do documento e da seleção do aperto.
       const copying =
-        drag?.mode !== 'move' || !drag.copy || at !== env.frame
+        drag?.mode !== 'move' || !drag.copy
           ? null
           : drag.multi
-            ? stageCopyPreview(drag.multi.doc, drag.multi.selection, i, env.frame, drag.offset[0], drag.offset[1])
-            : selection && selection.layer === i && selection.frame === env.frame
+            ? stageCopyPreview(drag.multi.doc, drag.multi.selection, i, at, drag.offset[0], drag.offset[1])
+            : at === env.frame && selection && selection.layer === i && selection.frame === env.frame
               ? copyPreview(drag.origin.content, drag.origin.sel, drag.offset[0], drag.offset[1])
               : null;
       const afterElements: (() => void)[] = [];
@@ -1678,8 +1686,7 @@ export function StageArea(props: Props) {
           drawLayer(editing.layer);
         } else {
           for (const i of layers) {
-            if (props.multiFrame) for (const at of props.multiFrame.drawn[i]!) drawLayer(i, at);
-            else if (!env.onion?.[i]!.replacesCurrent) drawLayer(i);
+            for (const step of stageSteps(i, env.frame, env.onion, props.multiFrame ?? null)) if (step.kind === 'layer') drawLayer(i, step.at);
           }
         }
         return;
@@ -1698,17 +1705,14 @@ export function StageArea(props: Props) {
           (target, i) => {
             ctx = target;
             try {
-              onion?.[i]!.below.forEach((d) => {
-                gate.still();
-                drawOnionFrame(ctx, d, pixel);
-              });
-              // O Edit Multiple Frames desenha cada keyframe do intervalo da camada, na ordem dos quadros, com o atual no lugar dele.
-              if (props.multiFrame) props.multiFrame.drawn[i]!.forEach((at) => drawLayer(i, at));
-              else if (!onion?.[i]!.replacesCurrent) drawLayer(i);
-              onion?.[i]!.above.forEach((d) => {
-                gate.still();
-                drawOnionFrame(ctx, d, pixel);
-              });
+              // Com o Edit Multiple Frames, os keyframes opacos e os quadros do onion saem na ordem dos quadros (stageSteps).
+              for (const step of stageSteps(i, env.frame, onion, props.multiFrame ?? null)) {
+                if (step.kind === 'layer') drawLayer(i, step.at);
+                else {
+                  gate.still();
+                  drawOnionFrame(ctx, step.draw, pixel);
+                }
+              }
             } finally {
               ctx = cur;
             }
@@ -1861,7 +1865,7 @@ export function StageArea(props: Props) {
       if (memo?.build) releaseStillCanvases();
       copyCanvas(stillCanvas('shot', cw, ch).getContext('2d')!, paint);
       // O documento do quadro (sem auxílios) também entra no cache de quadros, como no desenho inteiro.
-      if (cacheable) storeFrame(cacheKeyOf(currentFrame), props.frameCacheOwner, paint, endState, { prefetched: false });
+      if (cacheable && !videoDraw.missing()) storeFrame(cacheKeyOf(currentFrame), props.frameCacheOwner, paint, endState, { prefetched: false });
     } else if (decision === 'cached') {
       // A imagem do documento guardada volta como cópia exata, com o estado do contexto que os auxílios herdam.
       const image = cachedImage!;
@@ -1938,16 +1942,23 @@ export function StageArea(props: Props) {
         if (!props.playing) copyCanvas(stillCanvas('shot', cw, ch).getContext('2d')!, paint);
       }
       // O documento sem auxílios (eles vão por cima, depois) fica guardado. Na reprodução entra pela regra da rodada: só tira o que não foi usado desde o Play.
-      if (decision === 'full' && cacheable) {
+      if (decision === 'full' && cacheable && !videoDraw.missing()) {
         storeFrame(cacheKeyOf(currentFrame), props.frameCacheOwner, paint, out.shotState ?? captureCtxState(canvasCtx), { prefetched: false, ...(props.playing ? { since: playSince.current! } : {}) });
       }
     }
     setStillImages(out.record ? out.record.images : 0);
+    const abortWithoutVideo = (work: ReturnType<typeof beginVideoDraw>) => {
+      if (!videoMedia) return;
+      // Faltando, os quadros ficam seguros até a próxima tentativa do pintor, que os encontra.
+      const drawn = work();
+      videoAhead.viewer.drew(drawn, videoMedia);
+      if (drawn.missing) throw new PrefetchAbort();
+    };
     // O pintor do adiantamento, preso a esta vista: desenha OUTRO quadro na tela de trabalho com o mesmo paintDocument, trocando só o `env`.
     const render = (frame: number, target: HTMLCanvasElement): CtxState => {
       const tctx = target.getContext('2d')!;
       const onion = onionFor(frame);
-      const shown = stageShownDoc(doc, frame, { at: onionAtOf(onion), button: null }).timelines[0]!;
+      const shown = stageShownDoc(doc, frame, { ...stageShownOptions(onion, null), button: null }).timelines[0]!;
       const saved = { ...env };
       env.frame = frame;
       env.scene = props.previewMode === 'outlines' ? outlinesTimeline(shown) : shown;
@@ -1965,13 +1976,19 @@ export function StageArea(props: Props) {
       const endHatch = beginHatchLibrary(doc.library);
       const endScreenWork = beginScreenSampling(screenChain);
       const endCullWork = beginStageCull();
+      const endVideoWork = beginVideoMedia(videoMedia);
+      const work = beginVideoDraw();
       try {
         paintDocument();
         const state = captureCtxState(tctx);
         tctx.restore();
         tctx.restore();
+        // Com um quadro de vídeo faltando nada é guardado: pede e tenta de novo depois.
+        abortWithoutVideo(work);
         return state;
       } finally {
+        work();
+        endVideoWork();
         endCullWork();
         endScreenWork();
         endSampling();
@@ -2001,6 +2018,8 @@ export function StageArea(props: Props) {
       const endHatch = beginHatchLibrary(doc.library);
       const endScreenWork = beginScreenSampling(screenChain);
       const endCullWork = beginStageCull();
+      const endVideoWork = beginVideoMedia(videoMedia);
+      const work = beginVideoDraw();
       try {
         try {
           paintDocument();
@@ -2013,8 +2032,11 @@ export function StageArea(props: Props) {
         const state = captureCtxState(tctx);
         tctx.restore();
         tctx.restore();
+        abortWithoutVideo(work);
         return state;
       } finally {
+        work();
+        endVideoWork();
         endCullWork();
         endScreenWork();
         endSampling();
@@ -2072,6 +2094,17 @@ export function StageArea(props: Props) {
     endSampling();
     endHatch();
     endTextAuthoring();
+    const videoDrawn = videoDraw();
+    endVideo();
+    if (videoDrawn.missing) countStaleVideoDraw();
+    // Os quadros que faltaram e, à frente do cursor, os que vêm a seguir.
+    // Um desenho que reaproveita a imagem anterior (só os auxílios, o movimento) não solta o que ainda falta, senão a caixa ficaria presa no palco.
+    if (videoMedia) {
+      const ahead = videoWantsAhead(doc, currentFrame, props.playing ? VIDEO_AHEAD.playing : VIDEO_AHEAD.still, props.playing, { bytes: videoBudget(), drawn: videoDrawn.wants });
+      video.viewer.drew(videoDrawn, videoMedia, { ahead, partial: decision !== 'full' && decision !== 'cached' });
+    } else video.viewer.clear();
+    // O desenho do palco solta o que o pintor ocioso segurava.
+    videoAhead.viewer.clear();
     // A imagem de baixo da camada atual existe (o roteiro espera por isto) e o tempo do desenho com documento novo.
     if (!stillOn) dropBelow(belowSlot);
     setBelowReady(belowReadyNow);
@@ -2082,7 +2115,7 @@ export function StageArea(props: Props) {
     }
     // Todo quadro do palco é atividade (a reprodução e um arraste parado mantêm a interface ocupada); o adiantamento espera ela parar.
     setPrefetchSource(painter, { playing: props.playing, gesture: drag !== null || guideDrag !== null, textSession: !!props.text?.session || composing !== '', cacheOn, prefetchOn: framePrefetchOn(), cacheable, selection: selection !== null }, paint);
-  }, [props.frameCacheOwner, props.selectedLayer, frameCacheTick, frameRedrawTick, props.pasteboard, props.previewMode, props.hideEdges, scrollTick, outer.w, outer.h, bars.horizontal, bars.vertical, doc, scene, shownScene, onionNow, currentFrame, width, height, scale, preview, selection, subselection, drag, gradientAt, activeTool, drawStyle, props.freeTransformMode, props.brushOptions.shape, props.brushOptions.size, props.eraserOptions.tip, editing, props.onion, props.multiFrame, props.guides.settings, props.guides.placed, guideDrag, bitmapTick, fontTick, drawCacheTick, stagePaintTick, dprNow, props.prefs, props.grid.settings, props.grid.over, props.grid.pixels, zoom, props.text?.session, composing, uiTheme]);
+  }, [props.frameCacheOwner, props.selectedLayer, frameCacheTick, frameRedrawTick, props.pasteboard, props.previewMode, props.hideEdges, scrollTick, outer.w, outer.h, bars.horizontal, bars.vertical, doc, scene, shownScene, onionNow, currentFrame, width, height, scale, preview, selection, subselection, drag, gradientAt, activeTool, drawStyle, props.freeTransformMode, props.brushOptions.shape, props.brushOptions.size, props.eraserOptions.tip, editing, props.onion, props.multiFrame, props.guides.settings, props.guides.placed, guideDrag, video.tick, bitmapTick, fontTick, drawCacheTick, stagePaintTick, dprNow, props.prefs, props.grid.settings, props.grid.over, props.grid.pixels, zoom, props.text?.session, composing, uiTheme]);
 
   // As duas camadas do contorno ficam sobre a área visível do pasteboard, em pixels de dispositivo: o caminho
   // em preto e o elástico em branco com mix-blend-mode: difference (o invertido do original). Assim o contorno
@@ -2268,7 +2301,7 @@ export function StageArea(props: Props) {
       const canvas = canvasRef.current;
       if (!canvas) return;
       if (drag?.mode === 'move') {
-        const copy = mayCopy(drag) && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
+        const copy = mayCopy() && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
         continueMove(drag, drag.offset, copy);
         setDragCursor(canvas, copy ? CURSOR_COPY : CURSOR_MOVE);
       } else if (!drag) refreshCursor({ alt: e.altKey, ctrl: e.ctrlKey });
@@ -2723,21 +2756,21 @@ export function StageArea(props: Props) {
   /**
    * A caixa e o ponto da Free Transform para a seleção atual (null = sem caixa): a da parte solta, sem grupos; um grupo ou Drawing Object
    * sozinho tem a caixa dele, que gira junto; vários elementos ou parte solta + elemento têm uma caixa só, sem traço; com a seleção
-   * em várias camadas a caixa é uma só, sem traço, de tudo (stageTransformView).
+   * em várias camadas ou keyframes a caixa é uma só, sem traço, de tudo (stageTransformView). Um elemento sozinho noutro keyframe é o caso de um só.
    */
   const freeTransformView = (): TransformView | null => {
     if (!selection || selection.frame !== currentFrame) return null;
-    if (isMultiLayer(selection)) return isMultiFrame(selection) ? null : stageTransformView(doc, selection);
+    if (hasOtherParts(selection)) return stageTransformView(doc, selection);
     if (!selection.groups?.length) return transformView(selection.lifted);
-    const content = frameContentAt(doc, selection.layer, currentFrame);
+    const content = frameContentAt(doc, selection.layer, mainKeyFrame(selection));
     return content ? frameTransformView(content, frameSelectionOf(selection)) : null;
   };
 
   /** O Distort aceita a seleção de agora (forma solta ou Drawing Object): o Ctrl no modo livre só faz o Distort com ela. */
   const canDistortNow = (): boolean => {
     if (!selection || selection.frame !== currentFrame) return false;
-    if (isMultiLayer(selection)) return stageSelectionHasShape(doc, selection);
-    const content = frameContentAt(doc, selection.layer, currentFrame);
+    if (hasOtherParts(selection)) return distortEnvelopeEnabled(doc, selection);
+    const content = frameContentAt(doc, selection.layer, mainKeyFrame(selection));
     return !!content && canDistortFrame(content, frameSelectionOf(selection));
   };
 
@@ -2747,12 +2780,15 @@ export function StageArea(props: Props) {
     return zone && ctrl && !props.freeTransformMode ? ctrlDistortZone(zone, canDistortNow()) : zone;
   };
 
+  /** Com a seleção em vários quadros o passo da Free Transform devolve no Desfazer a camada atual de antes. */
+  const transformStepExtras = (): CheckpointBefore | undefined => (!editing && isMultiFrame(selection) ? { restoresLayers: true } : undefined);
+
   /** Free Transform: uma zona da caixa começa o arraste; fora de todas, solta a seleção e segue como a Selection. */
   const startFreeTransformDrag = (e: PointerEvent<HTMLElement>, p: Point) => {
     const mods = { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey };
     const mode = props.freeTransformMode;
-    if (selection && selection.frame === currentFrame && isMultiLayer(selection) && !isMultiFrame(selection)) {
-      // Várias camadas: uma caixa só e a mesma transformação em cada parte.
+    if (selection && selection.frame === currentFrame && hasOtherParts(selection)) {
+      // Várias camadas ou keyframes: uma caixa só e a mesma transformação em cada parte.
       const gesture = beginStageGesture(doc, selection, p, 1 / scale, mode, mods);
       if (gesture) {
         liveGesture.current = gesture;
@@ -2760,10 +2796,10 @@ export function StageArea(props: Props) {
         props.onDragActiveChange(true);
         return;
       }
-    } else if (selection && selection.frame === currentFrame && !isMultiLayer(selection)) {
+    } else if (selection && selection.frame === currentFrame) {
       if (selection.groups?.length) {
         // Um grupo ou Drawing Object sozinho, ou vários elementos / parte solta + elemento: o gesto muda a matriz deles, o conteúdo não é refeito.
-        const content = frameContentAt(doc, selection.layer, currentFrame);
+        const content = frameContentAt(doc, selection.layer, mainKeyFrame(selection));
         const sel = frameSelectionOf(selection);
         const gesture = content && (beginElementGesture(content, sel, p, 1 / scale, mode, mods) ?? beginMultiGesture(content, sel, p, 1 / scale, mode, mods));
         if (gesture) {
@@ -2799,8 +2835,8 @@ export function StageArea(props: Props) {
       if (content) props.onContentChange(part.layer, at, content);
     }
   };
-  /** Alt ou Ctrl copia só com a Selection; com a seleção em vários quadros o arraste só move. */
-  const mayCopy = (d: Extract<Drag, { mode: 'move' }>): boolean => activeTool === 'selection' && !(d.multi && isMultiFrame(d.multi.selection));
+  /** Alt ou Ctrl copia só com a Selection. */
+  const mayCopy = (): boolean => activeTool === 'selection';
   /** Com várias camadas o passo do arraste devolve no Desfazer a camada atual de antes e no Refazer a de depois. */
   const moveStepExtras = (d: Extract<Drag, { mode: 'move' }>): CheckpointBefore | undefined =>
     d.multi && !editing && isMultiLayer(d.multi.selection) ? { restoresLayers: true } : undefined;
@@ -2867,7 +2903,7 @@ export function StageArea(props: Props) {
     }
     if (d.multi) {
       // Várias camadas: um passo Move (ou Duplicate, com Alt ou Ctrl); cada parte funde na própria camada e a atual vira a mais de baixo com forma solta.
-      const copies = mayCopy(d) && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
+      const copies = mayCopy() && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
       const edit = copies
         ? duplicateStageSelection(d.multi.doc, d.multi.selection, offset[0], offset[1])
         : moveStageSelection(d.multi.doc, d.multi.selection, offset[0], offset[1]);
@@ -2890,7 +2926,7 @@ export function StageArea(props: Props) {
       return;
     }
     const { content, sel } = d.origin;
-    const copies = mayCopy(d) && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
+    const copies = mayCopy() && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
     const edit: FrameEdit = copies
       ? (duplicateFrameSelection(content, sel, offset[0], offset[1]) ?? { content, selection: sel })
       : moveFrameSelection(content, sel, offset[0], offset[1]);
@@ -2978,20 +3014,21 @@ export function StageArea(props: Props) {
     if (d.mode === 'transform') {
       const lifted = gestureAt(d.gesture, preview.at, mods);
       if (lifted === d.gesture.base) return;
-      props.onCheckpoint('freeTransform.envelope');
+      props.onCheckpoint('freeTransform.envelope', transformStepExtras());
       props.onSelectionChange({ ...selection, lifted });
     } else if (d.mode === 'elementTransform') {
       const edit = elementGestureAt(d.gesture, preview.at, mods);
       if (edit.content === d.gesture.content && edit.selection === d.gesture.sel) return;
-      props.onCheckpoint('freeTransform.envelope');
-      if (edit.content !== d.gesture.content) props.onContentChange(selection.layer, selection.frame, edit.content);
+      props.onCheckpoint('freeTransform.envelope', transformStepExtras());
+      if (edit.content !== d.gesture.content) props.onContentChange(selection.layer, mainKeyFrame(selection), edit.content);
       props.onSelectionChange(edit.selection && placeFrameSelection(selection, edit.selection));
     } else {
       const edit = stageGestureAt(d.gesture, preview.at, mods);
       if (edit.selection === d.gesture.sel) return;
-      props.onCheckpoint('freeTransform.envelope');
+      props.onCheckpoint('freeTransform.envelope', transformStepExtras());
       if (edit.selection) changedGroups(edit.doc, edit.selection);
       props.onSelectionChange(edit.selection);
+      if (!editing && edit.current !== null) props.onSelectLayer(edit.current);
     }
   };
 
@@ -3002,12 +3039,12 @@ export function StageArea(props: Props) {
     if (!d.recorded && !moved) return;
     const at = transformMouse(d.gesture.zone, d.pivotSnap, p);
     const mods = { shift: e.shiftKey, alt: e.altKey };
-    if (!d.recorded) props.onCheckpoint(freeTransformStepAction(d.gesture.zone.kind));
+    if (!d.recorded) props.onCheckpoint(freeTransformStepAction(d.gesture.zone.kind), transformStepExtras());
     const gesture = stepElementGesture((liveGesture.current as ElementGesture | null) ?? d.gesture, at.point, mods);
     liveGesture.current = gesture;
     if (!d.recorded || at.ring !== d.ring || gesture !== d.gesture) setDrag({ ...d, gesture, recorded: true, ring: at.ring });
     const edit = elementGestureAt(gesture, at.point, mods, rotationSnapPx);
-    if (edit.content !== gesture.content) props.onContentChange(selection.layer, selection.frame, edit.content);
+    if (edit.content !== gesture.content) props.onContentChange(selection.layer, mainKeyFrame(selection), edit.content);
     props.onSelectionChange(edit.selection && placeFrameSelection(selection, edit.selection));
   };
 
@@ -3019,7 +3056,7 @@ export function StageArea(props: Props) {
     if (!d.recorded && !moved) return;
     const at = transformMouse(d.gesture.zone, d.pivotSnap, p);
     const mods = { shift: e.shiftKey, alt: e.altKey };
-    if (!d.recorded) props.onCheckpoint(freeTransformStepAction(d.gesture.zone.kind));
+    if (!d.recorded) props.onCheckpoint(freeTransformStepAction(d.gesture.zone.kind), transformStepExtras());
     // No Distort cada movimento passa pelo gesto (o que dobra a forma é ignorado).
     const gesture = stepGesture((liveGesture.current as TransformGesture | null) ?? d.gesture, at.point, mods);
     liveGesture.current = gesture;
@@ -3034,7 +3071,7 @@ export function StageArea(props: Props) {
     const moved = Math.hypot(p[0] - d.gesture.start[0], p[1] - d.gesture.start[1]) >= DRAG_THRESHOLD_PX / scale;
     if (!d.recorded && !moved) return;
     const mods = { shift: e.shiftKey, alt: e.altKey };
-    if (!d.recorded) props.onCheckpoint(freeTransformStepAction(d.gesture.zone.kind));
+    if (!d.recorded) props.onCheckpoint(freeTransformStepAction(d.gesture.zone.kind), transformStepExtras());
     const gesture = stepStageGesture((liveGesture.current as StageGesture | null) ?? d.gesture, p, mods);
     liveGesture.current = gesture;
     if (!d.recorded || gesture !== d.gesture) setDrag({ ...d, gesture, recorded: true });
@@ -3856,21 +3893,21 @@ export function StageArea(props: Props) {
     if (activeTool !== 'selection' && activeTool !== 'freeTransform') return;
     const p = toStage(e);
     // Duplo clique no ponto de transformação de um grupo ou Drawing Object: volta ao centro da caixa (um passo só se o ponto estava fora dele).
-    if (activeTool === 'freeTransform' && selection && selection.frame === currentFrame && !isMultiLayer(selection) && selection.groups?.length) {
+    if (activeTool === 'freeTransform' && selection && selection.frame === currentFrame && !hasOtherParts(selection) && selection.groups?.length) {
       const box = freeTransformView();
       if (box && zoneAt(box, p, 1 / scale, props.freeTransformMode)?.kind === 'pivot') {
-        const content = frameContentAt(doc, selection.layer, currentFrame);
+        const content = frameContentAt(doc, selection.layer, mainKeyFrame(selection));
         const edit = content && resetElementPivot(content, frameSelectionOf(selection));
         if (edit) {
           props.onCheckpoint('freeTransform.pivotReset');
-          if (edit.content !== content) props.onContentChange(selection.layer, selection.frame, edit.content);
+          if (edit.content !== content) props.onContentChange(selection.layer, mainKeyFrame(selection), edit.content);
           props.onSelectionChange(edit.selection && placeFrameSelection(selection, edit.selection));
         }
         return;
       }
     }
     // Duplo clique no ponto de transformação: volta ao centro da caixa.
-    if (activeTool === 'freeTransform' && selection && selection.frame === currentFrame && !isMultiLayer(selection) && !selection.groups?.length) {
+    if (activeTool === 'freeTransform' && selection && selection.frame === currentFrame && !hasOtherParts(selection) && !selection.groups?.length) {
       if (zoneAt(transformView(selection.lifted), p, 1 / scale, props.freeTransformMode)?.kind === 'pivot') {
         const next = resetPivot(selection.lifted);
         const before = selection.lifted.transform?.pivot;
@@ -4301,7 +4338,7 @@ export function StageArea(props: Props) {
             }
             else if (drag.mode === 'move') {
               // O Alt (ou o Ctrl) do último evento decide se este arraste copia; o cursor acompanha.
-              const copy = mayCopy(drag) && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
+              const copy = mayCopy() && copiesOnRelease({ alt: e.altKey, ctrl: e.ctrlKey });
               const snapped = moveSnapAt(drag, p);
               continueMove(drag, snapped?.offset ?? quantize([p[0] - drag.start[0], p[1] - drag.start[1]]), copy, snapped ?? { ring: null, guides: [] });
               setDragCursor(e.currentTarget, copy ? CURSOR_COPY : CURSOR_MOVE);
@@ -4320,6 +4357,11 @@ export function StageArea(props: Props) {
             if (drag.mode === 'transform' || drag.mode === 'elementTransform' || drag.mode === 'stageTransform') {
               props.onDragActiveChange(false);
               if (drag.gesture.zone.kind === 'envelope') finishEnvelope(drag);
+              // Vários quadros: ao soltar, a atual vai para a camada mais de baixo com forma solta, como o original.
+              else if (drag.recorded && !editing && selection) {
+                const current = multiFrameCurrent(selection);
+                if (current !== null) props.onSelectLayer(current);
+              }
             }
             if (drag.mode === 'draw') {
               const end = snapDrawEnd(drag.snap, activeTool as 'line' | 'rectangle' | 'oval', drag.start, p, e.shiftKey);

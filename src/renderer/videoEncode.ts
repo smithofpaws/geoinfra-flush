@@ -3,7 +3,7 @@
 // nada daqui muda o documento.
 
 import { createDocument, type Doc } from '../core/document';
-import { movieFrameSource } from '../core/scenePlay';
+import type { SlideMovie } from '../core/slideMovie';
 import type { RgbaImage } from '../core/png';
 import {
   exportVideo,
@@ -23,7 +23,7 @@ import {
 import { videoColorOf } from '../core/videoFile';
 import { MIX_HZ, movieSoundOf, type MixChannels } from '../core/movieSound';
 import { audioEncoderSettings, videoSoundPlan, type VideoSound, type VideoSoundLoss } from '../core/videoSound';
-import { renderExportImage } from './exportImage';
+import { movieFrames } from './exportImage';
 
 /** Quantos quadros podem esperar dentro do encoder antes de a entrega esperar o `dequeue`. */
 const MAX_QUEUE = 2;
@@ -62,7 +62,7 @@ async function canEncodeSound(format: VideoFormat): Promise<boolean> {
 }
 
 /** O `AudioEncoder` do Chromium ao lado do de vídeo: PCM planar em sequência entra, pacotes e a configuração saem. */
-function soundEncoder(doc: Doc, format: VideoFormat, channels: MixChannels): { readonly deps: VideoSoundDeps; close(): void } {
+function soundEncoder(doc: Doc, format: VideoFormat, channels: MixChannels, slides: SlideMovie | null): { readonly deps: VideoSoundDeps; close(): void } {
   const packets: Uint8Array[] = [];
   let description: Uint8Array | null = null;
   let failure: Error | null = null;
@@ -86,7 +86,7 @@ function soundEncoder(doc: Doc, format: VideoFormat, channels: MixChannels): { r
   return {
     close,
     deps: {
-      sound: movieSoundOf(doc, channels),
+      sound: movieSoundOf(doc, channels, slides),
       encode: async (pcm) => {
         if (failure) throw failure;
         const frames = pcm[0]!.length;
@@ -115,7 +115,7 @@ function soundEncoder(doc: Doc, format: VideoFormat, channels: MixChannels): { r
 const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
 
 /**
- * exportVideo(movie, deps) com render = renderExportImage(movieFrameSource(doc, k), movie.plan, doc.backgroundColor); encode = VideoFrame RGBA → encoder.encode, esperando o
+ * exportVideo(movie, deps) com prepare e render de movieFrames(doc, slides, movie.plan, movie.frameCount); encode = VideoFrame RGBA → encoder.encode, esperando o
  * `dequeue` enquanto encodeQueueSize > 2 e cedendo a vez à interface a cada quadro; finish = flush + close. Guarda cada EncodedVideoChunk (copyTo), o description e a cor do
  * primeiro decoderConfig.
  * Roda na janela e dentro do Worker de exportação (o mesmo código); `onFrame` vê cada imagem entregue ao encoder (a sonda do e2e guarda o hash dela).
@@ -125,7 +125,7 @@ const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
 export async function encodeVideo(
   doc: Doc,
   movie: VideoMovie,
-  control: Pick<VideoExportDeps, 'gate' | 'progress'> & { onFrame?(image: RgbaImage, frame: number): void; readonly sound: VideoSound; readonly audio?: boolean },
+  control: Pick<VideoExportDeps, 'gate' | 'progress'> & { onFrame?(image: RgbaImage, frame: number): void; readonly sound: VideoSound; readonly audio?: boolean; readonly slides?: SlideMovie | null },
 ): Promise<VideoExportResult & { readonly soundLost?: VideoSoundLoss }> {
   const settings = videoEncoderSettings(movie) as VideoEncoderConfig;
   if (typeof VideoEncoder === 'undefined' || !(await VideoEncoder.isConfigSupported(settings)).supported) throw new Error('The video encoder does not accept these settings.');
@@ -157,13 +157,15 @@ export async function encodeVideo(
   const waitForRoom = async () => {
     while (encoder.encodeQueueSize > MAX_QUEUE && !failure) await new Promise<void>((r) => encoder.addEventListener('dequeue', () => r(), { once: true }));
   };
-  const { onFrame, sound, audio, ...flow } = control;
+  const { onFrame, sound, audio, slides = null, ...flow } = control;
   const planned = videoSoundPlan(movie, sound, sound !== 'disable' && audio !== false && (await canEncodeSound(movie.format)));
-  const track = planned && 'channels' in planned ? soundEncoder(doc, movie.format, planned.channels) : null;
+  const track = planned && 'channels' in planned ? soundEncoder(doc, movie.format, planned.channels, slides) : null;
+  const frames = movieFrames(doc, slides, movie.plan, movie.frameCount);
   const deps: VideoExportDeps = {
     ...flow,
     ...(track ? { sound: track.deps } : {}),
-    render: (k): RgbaImage => renderExportImage(movieFrameSource(doc, k), movie.plan, doc.backgroundColor),
+    render: frames.render,
+    ...(frames.prepare ? { prepare: frames.prepare } : {}),
     encode: async (image, k, key) => {
       if (failure) throw failure;
       onFrame?.(image, k);
@@ -201,5 +203,7 @@ export async function encodeVideo(
       // já fechado
     }
     throw err;
+  } finally {
+    frames.close();
   }
 }

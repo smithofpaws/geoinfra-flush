@@ -5,6 +5,7 @@ import { losslessToRgba } from './bitmap';
 import type { BitmapItem } from './document';
 import { alphaPlane, encodePhotoJpeg } from './photoJpeg';
 import type { RgbaImage } from './png';
+import type { PublishSettings } from './publish';
 
 /** O que o palco (e o Export Image, o GIF e o vídeo) mostra de um item. */
 export type BitmapLook =
@@ -13,12 +14,24 @@ export type BitmapLook =
   /** Photo com Custom (a qualidade dela), ou Photo sem Custom de um item sem perda (a JPEG Quality do documento). */
   | { readonly kind: 'jpeg'; readonly quality: number; readonly deblocking: boolean };
 
-/** Enable deblocking só vale com Custom (`quality` definida); com a qualidade do documento ou os dados importados a marca não muda nada. */
-export function bitmapLook(item: BitmapItem, documentQuality: number): BitmapLook {
+/** O que as Publish Settings dizem do JPEG de quem não tem qualidade própria. */
+export type DocumentJpeg = Pick<PublishSettings, 'jpegQuality' | 'jpegDeblocking'>;
+
+/**
+ * O que o palco mostra de um item. A marca Enable deblocking do item só vale com Custom (`quality` definida); com a qualidade do documento quem
+ * manda é o Enable JPEG deblocking das Publish Settings; com os dados importados e em Lossless, nenhum dos dois.
+ */
+export function bitmapLook(item: BitmapItem, document: DocumentJpeg): BitmapLook {
   if (item.compression === 'lossless') return { kind: 'stored' };
   if (item.quality !== undefined) return { kind: 'jpeg', quality: item.quality, deblocking: item.deblocking === true };
   if (item.data.format === 'jpeg') return { kind: 'stored' };
-  return { kind: 'jpeg', quality: documentQuality, deblocking: false };
+  return { kind: 'jpeg', quality: document.jpegQuality, deblocking: document.jpegDeblocking };
+}
+
+/** O que a prévia da Bitmap Properties mostra: só a Custom aparece comprimida; a qualidade do documento mostra a origem, com ou sem a caixa dele. */
+export function bitmapPreviewLook(item: BitmapItem): BitmapLook {
+  if (item.quality === undefined) return { kind: 'stored' };
+  return bitmapLook(item, { jpegQuality: item.quality, jpegDeblocking: false });
 }
 
 /** Item sem perda: R,G,B como guardados (pré-multiplicados) e A; sem alfa, A = 255; item de JPEG: null (quem chama decodifica pelo Chromium). */
@@ -73,7 +86,7 @@ export interface SwfBitmapPlan {
 }
 
 /** `pixels` só é chamado quando precisa (recodificar, ou o Lossless de um JPEG): pixels de bitmapEncoderPixels ou o JPEG decodificado. */
-export function swfBitmapPlan(item: BitmapItem, documentQuality: number, pixels: () => RgbaImage): SwfBitmapPlan {
+export function swfBitmapPlan(item: BitmapItem, document: DocumentJpeg, pixels: () => RgbaImage): SwfBitmapPlan {
   const tag = bitmapSwfTag(item);
   const { width, height } = item;
   if (tag === 'DefineBitsLossless' || tag === 'DefineBitsLossless2') {
@@ -90,9 +103,9 @@ export function swfBitmapPlan(item: BitmapItem, documentQuality: number, pixels:
     return { tag, width, height, toDeflate: argb };
   }
   if (tag === 'DefineBitsJPEG2' && item.quality === undefined && item.data.format === 'jpeg') return { tag, width, height, jpeg: item.data.bytes };
-  const custom = item.quality !== undefined;
+  const look = bitmapLook(item, document) as Extract<BitmapLook, { kind: 'jpeg' }>;
   const img = pixels();
-  const jpeg = encodePhotoJpeg(img, item.quality ?? documentQuality, custom && item.deblocking === true);
+  const jpeg = encodePhotoJpeg(img, look.quality, look.deblocking);
   return tag === 'DefineBitsJPEG3' ? { tag, width, height, jpeg, toDeflate: alphaPlane(img) } : { tag, width, height, jpeg };
 }
 

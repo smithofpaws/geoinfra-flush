@@ -21,7 +21,7 @@ import { onionPlan, type OnionSkin } from '../core/onion';
 import { buildSymbolScene } from '../core/symbolScenario';
 import { buildScenario, type ScenarioStep } from '../core/scenario';
 import { withProbeLayers } from '../core/layerScenario';
-import { outlineDrawColor } from '../core/layers';
+import { frameOutlineColor } from '../core/layers';
 import { guideLayerOf } from '../core/guidePath';
 import { shownFrameAt } from '../core/shapeTween';
 import { exportCaseOf, type ExportEntryJson } from '../core/exportScenario';
@@ -32,18 +32,22 @@ import { importFla } from '../core/fla/import';
 import { libraryPath } from '../core/library';
 import { fadeContent, type BackdropContent } from '../core/editInPlace';
 import { screenStage, switchScreen } from '../core/screens';
-import { slideExportFrame, slideShowPlan } from '../core/slideshow';
+import { slideExportFrame, slideShowPlan, exportImageSource } from '../core/slideshow';
 import { htmlCanvasPlan } from '../core/htmlCanvas/layout';
 import { exportSvg } from '../core/svgExport';
+import { publishSettingsOf, setPublishSettings, type PublishSettings } from '../core/publish';
 import { composeGifFrames, readGif } from '../core/gif';
 import { gifTimelineFrames, overBackground } from '../core/gifCompare';
 import { gifOptionsOf, gifSceneOf, type GifEntryJson } from '../core/gifScenario';
 import { encodeJpeg } from '../core/jpeg';
 import { quantizeWebPalette, WEB_PALETTE, type RgbaImage } from '../core/png';
-import { renderExportImage } from './exportImage';
+import { renderExportImage, withSourceVideo } from './exportImage';
+import { beginVideoDraw, withVideoFrames } from './videoCache';
+import { documentHasVideo } from '../core/embeddedVideo';
+import { videoSceneDoc, type StageScene } from '../core/embeddedVideoScenario';
 import { paintSlideFrame } from './framePaint';
 import { gifBytes } from './gifBytes';
-import { drawElements, drawFrame, drawOnionFrame, drawShape, drawShown, withScreenSampling, withStageSampling, withTextAuthoring } from './drawShape';
+import { drawElements, drawFrame, drawOnionFrame, drawShape, drawShown, withScreenSampling, withStageSampling, withTextAuthoring, withVideoMedia } from './drawShape';
 import { fontEnvironment, installFonts } from './fontCache';
 import { withTrueFamilies } from '../core/text/fonts';
 import { resolveTexts } from '../core/text/layout';
@@ -124,7 +128,7 @@ export interface CompareInput {
    * renderExportImage com fundo transparente), como o exportPNG do original que gerou `refPng`.
    */
   /** `frame`: o quadro a partir de 0; ausente = o de abertura do .fla. `screen`: o nome da tela de um documento de telas que vira a atual antes da exportação (a imagem exportada dela). */
-  flaScene?: { fla: string; name: string; frame?: number; screen?: string };
+  flaScene?: { fla: string; name: string; frame?: number; screen?: string; /** a fonte do menu numa apresentação (o slide atual com a raiz e as mães), sobre o fundo do documento e com as fontes; sem ele, só a timeline da tela. */ slide?: boolean; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] } };
   /**
    * O palco de um .fla com Library, instâncias e bitmaps (bytes em base64) desenhado pelo caminho do palco (drawFrame com a Library, depois de decodificar
    * as mídias): `frame` a partir de 0 (ausente = o quadro de abertura). O Export Image não desenha bitmap, por isso o palco tem a sua entrada.
@@ -138,7 +142,9 @@ export interface CompareInput {
    * `fonts` são as faces dos textos (como as do flaStage).
    */
   flaSlide?: { fla: string; name: string; stop: number; tick: number; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] } };
-  flaStage?: { fla: string; name: string; /** o PNG de referência é o palco do original (e não o Export Image): os bitmaps sem suavização saem pela regra do palco; `origin` = o canto do palco na área de desenho do original. */ sampling?: { readonly origin: readonly [number, number] }; /** o nome da tela a escolher antes de desenhar (o palco dela: as mães esmaecidas e a tela no deslocamento dela). */ screen?: string; asExport?: boolean; size?: readonly [number, number]; frame?: number; zoom?: number; crop?: readonly [number, number, number, number]; dotPhase?: readonly [number, number]; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] };
+  /** Uma cena de vídeo embutido (`fla` em base64, ou `scene` com as `streams` por nome do item), o quadro a partir de 0 e o tamanho da referência. */
+  videoStage?: { fla?: string; scene?: StageScene; streams?: Record<string, string>; frame: number; size: readonly [number, number] };
+  flaStage?: { fla: string; name: string; /** o PNG de referência é o palco do original (e não o Export Image): os bitmaps sem suavização saem pela regra do palco; `origin` = o canto do palco na área de desenho do original. */ sampling?: { readonly origin: readonly [number, number] }; /** o nome da tela a escolher antes de desenhar (o palco dela: as mães esmaecidas e a tela no deslocamento dela). */ screen?: string; asExport?: boolean; /** Publish Settings aplicadas antes de desenhar (o perfil do .fla o importFla não lê). */ publish?: Partial<PublishSettings>; size?: readonly [number, number]; frame?: number; zoom?: number; crop?: readonly [number, number, number, number]; dotPhase?: readonly [number, number]; fonts?: { catalog: readonly FontFaceInfo[]; files: readonly { file: string; index: number; base64: string }[] };
     /** A cena (índice em doc.timelines; ausente = 0). */
     scene?: number;
     /** Desenha a timeline do item da Library cujo caminho (libraryPath) é `name`, deslocada por `offset` px. Pede `size` (o PNG do original); o quadro é `frame ?? 0`. */
@@ -165,6 +171,11 @@ export interface CompareInput {
   tolerance?: number;
   /** Só pixels lisos (vizinhança 5×5 opaca no PNG do original e a ±16 por canal do pixel), com este limiar por canal: o gradiente não tem miolo uniforme. */
   smooth?: number;
+  /**
+   * A média por canal dentro do retângulo do vídeo não pode passar de `maxMean`. `trim` = a fração dos pixels que mais diferem e fica fora da conta
+   * (outra camada por cima do vídeo), com o motivo em `reason`.
+   */
+  video?: { rect: readonly [x: number, y: number, w: number, h: number]; maxMean: number; trim?: number; reason?: string };
 }
 
 export interface CompareResult {
@@ -181,6 +192,8 @@ export interface CompareResult {
   interior?: boolean;
   /** Só com `smooth`: os pixels contados são os lisos. */
   smooth?: boolean;
+  /** Só com `video`: média e máxima por canal no retângulo, a média com o corte e se passou de `maxMean` (com o corte, quando há). */
+  video?: { mean: number; max: number; trimmed?: number; over: boolean; reason?: string };
   /** Imagem lado a lado: o original | Flush | diferenças em vermelho. */
   composite: string;
   /** O tamanho da imagem do Flush, só quando difere do do original (conta como tudo diferente). */
@@ -254,7 +267,7 @@ function drawMaskScene(ctx: CanvasRenderingContext2D, scene: NonNullable<Compare
       if (layer.layerType === 'folder' || !layer.visible) return;
       plan[i]!.below.forEach((d) => drawOnionFrame(target, d, pixel));
       const shown = plan[i]!.replacesCurrent ? null : shownFrameAt(layer, frame, guideLayerOf(timeline, i));
-      if (shown) drawShown(target, shown, pixel, layer.outline ? outlineDrawColor(layer.outlineColor) : undefined);
+      if (shown) drawShown(target, shown, pixel, layer.outline ? frameOutlineColor(layer, frame) : undefined);
       plan[i]!.above.forEach((d) => drawOnionFrame(target, d, pixel));
     });
   }
@@ -278,7 +291,7 @@ function drawGuideScene(ctx: CanvasRenderingContext2D, scene: NonNullable<Compar
     if (layer.layerType === 'folder' || !layer.visible) return;
     plan[i]!.below.forEach((d) => drawOnionFrame(target, d, 1));
     const shown = plan[i]!.replacesCurrent ? null : shownFrameAt(layer, frame, guideLayerOf(timeline, i));
-    if (shown) drawShown(target, shown, 1, layer.outline ? outlineDrawColor(layer.outlineColor) : undefined);
+    if (shown) drawShown(target, shown, 1, layer.outline ? frameOutlineColor(layer, frame) : undefined);
     plan[i]!.above.forEach((d) => drawOnionFrame(target, d, 1));
   });
 }
@@ -379,8 +392,9 @@ async function flaStageImage(f: NonNullable<CompareInput['flaStage']>): Promise<
   const bytes = Uint8Array.from(atob(flaBase64(f.fla)), (c) => c.charCodeAt(0));
   const opened = importFla(bytes, f.name);
   if (!opened.ok) throw new Error(`${f.name}: ${opened.error.message}`);
-  await ensureBitmaps(opened.doc);
-  const doc = withCompareFonts(opened.doc, f.fonts);
+  const published = f.publish ? setPublishSettings(opened.doc, { ...publishSettingsOf(opened.doc), ...f.publish }) : opened.doc;
+  await ensureBitmaps(published);
+  const doc = withCompareFonts(published, f.fonts);
   const zoom = f.zoom ?? 1;
   // size: o exportPNG do original dos arquivos do usuário dá 1736 × 659 ao palco de 1735,45 × 658,75 mas 319 × 200 ao de 319,45 × 199,55 (regra não medida); o tamanho do PNG de referência vale, como compareOne exige.
 
@@ -424,8 +438,20 @@ async function flaStageImage(f: NonNullable<CompareInput['flaStage']>): Promise<
       faded(onStage.backdrop.above);
     }
   };
-  if (f.sampling) withStageSampling(paint, f.sampling.origin);
-  else paint();
+  const draw = (): void => {
+    ctx.save();
+    if (f.sampling) withStageSampling(paint, f.sampling.origin);
+    else paint();
+    ctx.restore();
+  };
+  await paintWithVideo(documentHasVideo(doc) ? doc.media : undefined, draw, () => {
+    // O segundo passo desenha do zero, sobre o fundo.
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = doc.backgroundColor;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  });
   const [cx, cy, cw, ch] = f.crop ?? [0, 0, width, height];
   return ctx.getImageData(cx, cy, cw, ch);
 }
@@ -454,20 +480,55 @@ async function flaGifImage(f: NonNullable<CompareInput['flaGif']>): Promise<Imag
 async function flaVideoImage(f: NonNullable<CompareInput['flaVideo']>): Promise<ImageData> {
   const opened = await openedFla(f);
   const source = movieFrameSource(opened.doc, f.frame ?? 0);
-  const image = renderExportImage(source, exportPlan(source, 'full', f.resolution ?? 72), opened.doc.backgroundColor);
+  const image = await withSourceVideo(source, () => renderExportImage(source, exportPlan(source, 'full', f.resolution ?? 72), opened.doc.backgroundColor));
   return new ImageData(new Uint8ClampedArray(image.data), image.width, image.height);
 }
 
 /** O .fla aberto pelo importFla e exportado como o Export Image (PNG Full, 72 dpi, fundo transparente). */
 async function flaSceneImage(f: NonNullable<CompareInput['flaScene']>): Promise<ImageData> {
   const opened = await openedFla(f);
-  // Com `screen`, a tela escolhida pelo nome vira a atual antes da fonte: a imagem exportada de cada tela sem passar pelo menu de exportação (desligado num documento de telas).
+  // Com `screen`, a tela escolhida pelo nome vira a atual antes da fonte: a imagem exportada de cada tela sozinha, sem passar pelo menu de exportação (que leva as mães).
   const picked = f.screen !== undefined ? opened.doc.screens?.screens.find((t) => t.name === f.screen) : undefined;
   if (f.screen !== undefined && !picked) throw new Error(`${f.name}: a tela "${f.screen}" não existe`);
-  const doc = picked ? switchScreen(opened.doc, picked.id) : opened.doc;
-  const source = exportSource(doc, null, f.frame ?? opened.view.frame, opened.view.scene);
-  const image = renderExportImage(source, exportPlan(source, 'full', 72), null);
+  const switched = picked ? switchScreen(opened.doc, picked.id) : opened.doc;
+  const doc = f.slide ? withCompareFonts(switched, f.fonts) : switched;
+  const source = (f.slide ? exportImageSource : exportSource)(doc, null, f.frame ?? opened.view.frame, opened.view.scene);
+  const image = await withSourceVideo(source, () => renderExportImage(source, exportPlan(source, 'full', 72), f.slide ? doc.backgroundColor : null));
   return new ImageData(new Uint8ClampedArray(image.data), image.width, image.height);
+}
+
+/** Desenha com os vídeos embutidos: a primeira passada anota os quadros que faltam; com eles prontos, limpa e desenha de novo. */
+async function paintWithVideo(media: Doc['media'], draw: () => void, clear: () => void): Promise<void> {
+  if (!media) return draw();
+  const done = beginVideoDraw();
+  withVideoMedia(media, draw);
+  const { wants, missing } = done();
+  if (!missing) return;
+  await withVideoFrames(wants, media, () => {
+    clear();
+    withVideoMedia(media, draw);
+  });
+}
+
+/** Uma cena de vídeo embutido no palco: o .fla dela, ou a montada pelas camadas com as streams dadas. */
+async function videoStageImage(f: NonNullable<CompareInput['videoStage']>): Promise<ImageData> {
+  const bytesOf = (b64: string): Uint8Array => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  let doc: Doc;
+  if (f.fla !== undefined) {
+    const opened = importFla(bytesOf(f.fla), 'video.fla');
+    if (!opened.ok) throw new Error(opened.error.message);
+    await ensureBitmaps(opened.doc);
+    doc = opened.doc;
+  } else doc = videoSceneDoc(f.scene!, (item) => bytesOf(f.streams![item]!));
+  const canvas = Object.assign(document.createElement('canvas'), { width: f.size[0], height: f.size[1] });
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  const clear = (): void => {
+    ctx.fillStyle = doc.backgroundColor;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  };
+  clear();
+  await paintWithVideo(doc.media, () => withStageSampling(() => drawFrame(ctx, exportTimeline(doc.timelines[0]!), f.frame, 1, doc.library), [0, 0]), clear);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
 async function exportedImage(input: CompareInput): Promise<ImageData> {
@@ -475,6 +536,7 @@ async function exportedImage(input: CompareInput): Promise<ImageData> {
   if (input.flaGif) return flaGifImage(input.flaGif);
   if (input.flaVideo) return flaVideoImage(input.flaVideo);
   if (input.flaStage) return flaStageImage(input.flaStage);
+  if (input.videoStage) return videoStageImage(input.videoStage);
   if (input.flaSlide) return flaSlideImage(input.flaSlide);
   if (input.dxfStage) return dxfStageImage(input.dxfStage);
   if (input.gifScene) return gifFrameImage(input.gifScene);
@@ -532,7 +594,7 @@ async function compareOne(input: CompareInput): Promise<CompareResult> {
   // O Export Image; um tamanho diferente do do original conta como tudo diferente.
   let oursRaw: ImageData | null = null;
   let ourSize: [number, number] | undefined;
-  if (input.exportScene || input.ours || input.gifScene || input.flaScene || input.flaStage || input.flaSlide || input.dxfStage || input.flaGif || input.flaVideo) {
+  if (input.exportScene || input.ours || input.gifScene || input.flaScene || input.flaStage || input.flaSlide || input.dxfStage || input.flaGif || input.flaVideo || input.videoStage) {
     oursRaw = await exportedImage(input);
     if (oursRaw.width !== width || oursRaw.height !== height) ourSize = [oursRaw.width, oursRaw.height];
     else {
@@ -696,13 +758,37 @@ async function compareOne(input: CompareInput): Promise<CompareResult> {
     }
   }
   if (ourSize) mismatched = width * height;
+  const video = input.video && videoMeasure(a, b, width, height, input.video);
 
   const composite = canvas(width * 3);
   const c = composite.getContext('2d')!;
   c.drawImage(ref, 0, 0);
   c.drawImage(ours, width, 0);
   c.putImageData(diff, width * 2, 0);
-  return { name: input.name, width, height, mismatched, ...(input.ignore ? { ignored } : {}), ...(ourSize ? { ourSize } : {}), ...(alphaMismatched !== undefined ? { alphaMismatched } : {}), mean: sum / (width * height * 3), ...(measures ? { measures } : {}), ...(input.smooth !== undefined ? { smooth: true } : input.tolerance === undefined ? {} : { interior: true }), composite: composite.toDataURL('image/png') };
+  return { name: input.name, width, height, mismatched, ...(input.ignore ? { ignored } : {}), ...(ourSize ? { ourSize } : {}), ...(alphaMismatched !== undefined ? { alphaMismatched } : {}), mean: sum / (width * height * 3), ...(video ? { video } : {}), ...(measures ? { measures } : {}), ...(input.smooth !== undefined ? { smooth: true } : input.tolerance === undefined ? {} : { interior: true }), composite: composite.toDataURL('image/png') };
+}
+
+/** A diferença dentro do retângulo do vídeo (cortado na imagem). Retângulo vazio conta como reprovado. */
+function videoMeasure(a: Uint8ClampedArray, b: Uint8ClampedArray, width: number, height: number, v: NonNullable<CompareInput['video']>): NonNullable<CompareResult['video']> {
+  const [x, y, w, h] = v.rect;
+  const sums: number[] = [];
+  let max = 0;
+  for (let py = Math.max(0, Math.ceil(y)); py < Math.min(height, Math.floor(y + h)); py++) {
+    for (let px = Math.max(0, Math.ceil(x)); px < Math.min(width, Math.floor(x + w)); px++) {
+      const i = (py * width + px) * 4;
+      const d = [Math.abs(a[i]! - b[i]!), Math.abs(a[i + 1]! - b[i + 1]!), Math.abs(a[i + 2]! - b[i + 2]!)] as const;
+      sums.push(d[0] + d[1] + d[2]);
+      max = Math.max(max, ...d);
+    }
+  }
+  const meanOf = (n: number): number => sums.slice(0, n).reduce((t, s) => t + s, 0) / (n * 3);
+  const mean = meanOf(sums.length);
+  let trimmed: number | undefined;
+  if (v.trim) {
+    sums.sort((p, q) => p - q);
+    trimmed = meanOf(Math.floor(sums.length * (1 - v.trim)));
+  }
+  return { mean, max, ...(trimmed !== undefined ? { trimmed } : {}), over: !((trimmed ?? mean) <= v.maxMean), ...(v.reason ? { reason: v.reason } : {}) };
 }
 
 declare global {

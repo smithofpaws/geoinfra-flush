@@ -23,6 +23,7 @@ import {
   lift,
   noParts,
   selectAll,
+  isMultiFrame,
   stagePartFrame,
   stageParts,
   type LiftedSelection,
@@ -76,9 +77,10 @@ export interface FrameEdit {
 export const frameSelectionOf = (s: PlacedSelection): FrameSelection => ({ lifted: s.lifted, groups: s.groups ?? [], ...(s.pivot ? { pivot: s.pivot } : {}), ...(s.box ? { box: s.box } : {}), ...(s.applied ? { applied: s.applied } : {}), ...(s.envelope && s.envelope.base.kind === 'frame' ? { envelope: s.envelope as EnvelopeSession<FrameEnvelopeBase> } : {}) });
 
 /** A seleção do palco a partir da do core; `groups` só existe quando há grupos selecionados. */
-export const placeFrameSelection = (at: { layer: number; frame: number }, f: FrameSelection): PlacedSelection => ({
+export const placeFrameSelection = (at: { layer: number; frame: number; keyFrame?: number }, f: FrameSelection): PlacedSelection => ({
   layer: at.layer,
   frame: at.frame,
+  ...(at.keyFrame !== undefined && at.keyFrame !== at.frame ? { keyFrame: at.keyFrame } : {}),
   lifted: f.lifted,
   ...(f.groups.length ? { groups: f.groups } : {}),
   ...(f.pivot ? { pivot: f.pivot } : {}),
@@ -192,9 +194,17 @@ export interface MaskClip {
   readonly parts: readonly (Shape | TweenFrame)[];
 }
 
+/** Qualquer preenchimento: a silhueta não é desenhada. */
+const VIDEO_CLIP_FILL = { color: '#000000' }; // doc-color
+
 /** A forma do elemento e a dos aninhados, com a matriz aplicada (o elemento de baixo da máscara corta com tudo o que tem de preenchimento). */
 function elementParts(e: FrameElement): Shape[] {
   if (isEmptyInstance(e)) return [];
+  // O vídeo como máscara vale o retângulo dele (uma forma só para cortar; a matriz já vem composta).
+  if (e.video) {
+    const box = rectangleShape({ left: 0, top: 0, right: e.video.width, bottom: e.video.height }, VIDEO_CLIP_FILL, null);
+    return [e.matrix ? transformShape(box, e.matrix, 'products') : box];
+  }
   const placed = placedElement(e);
   return [placed.shape, ...placed.elements.flatMap(elementParts)];
 }
@@ -815,6 +825,9 @@ export function bottomLooseLayer(sel: PlacedSelection): number | null {
   const layers = stageParts(sel).flatMap((p) => (hasShapeParts(p.selection) ? [p.layer] : []));
   return layers.length ? Math.max(...layers) : null;
 }
+
+/** A atual depois de um gesto ou painel com a seleção de vários quadros: a de baixo com forma solta; num quadro só a atual não muda (null). */
+export const multiFrameCurrent = (sel: PlacedSelection): number | null => (isMultiFrame(sel) ? bottomLooseLayer(sel) : null);
 
 /** Caixa de tudo o que está selecionado no palco (a união de selectionBox de cada camada), sem traço; null se nada. */
 export function stageSelectionBox(doc: Doc, sel: PlacedSelection): Box | null {

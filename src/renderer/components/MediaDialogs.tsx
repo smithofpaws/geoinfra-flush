@@ -200,19 +200,19 @@ function BitmapPropertiesDialog({ dialog }: { dialog: BitmapDialogState }) {
   );
   const controls = bitmapDialogControls(item, form, dialog.documentQuality);
 
-  /** A linha e o preview do formulário; `compressed` só no Test. */
-  const refresh = (next: BitmapPropertiesForm, withCompressed: boolean): Promise<void> =>
+  /** A linha e o preview do formulário (ao abrir, no Test, no Update e no Import...; mexer nos controles não os muda). */
+  const refresh = (next: BitmapPropertiesForm): Promise<void> =>
     dialog.inspect(next).then((r) => {
       if ('warning' in r) {
         show(r.warning);
         return;
       }
       setLine(r.text);
-      setImage(withCompressed && r.compressed ? r.compressed : r.stored);
+      setImage(r.image);
     });
 
   useEffect(() => {
-    void refresh(dialog.form, false);
+    void refresh(dialog.form);
   }, []);
 
   const run = async (work: () => Promise<BitmapPropertiesForm | null>): Promise<void> => {
@@ -222,7 +222,7 @@ function BitmapPropertiesDialog({ dialog }: { dialog: BitmapDialogState }) {
       const next = await work();
       if (next) {
         setForm(next);
-        await refresh(next, false);
+        await refresh(next);
       }
     } finally {
       setBusy(false);
@@ -257,7 +257,7 @@ function BitmapPropertiesDialog({ dialog }: { dialog: BitmapDialogState }) {
         <button {...partProps(L, 'cancel', 'modal-button')} data-answer="cancel" onClick={() => dialog.cancel()}>Cancel</button>
         <button {...partProps(L, 'update', 'modal-button')} data-action="update" onClick={() => void run(() => dialog.update(form, tell))}>Update</button>
         <button {...partProps(L, 'import', 'modal-button')} data-action="import" onClick={() => void run(() => dialog.importFile(form, tell))}>Import...</button>
-        <button {...partProps(L, 'test', 'modal-button')} data-action="test" onClick={() => void (busy ? undefined : refresh(form, true))}>Test</button>
+        <button {...partProps(L, 'test', 'modal-button')} data-action="test" onClick={() => void (busy ? undefined : refresh(form))}>Test</button>
         <button {...partProps(L, 'advanced', 'modal-button')} disabled>Advanced</button>
       </MediaFrame>
       {over && <Notice text={over.text} onOk={closeOver} />}

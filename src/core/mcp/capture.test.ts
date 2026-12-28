@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { slideExportFrame, slideShowPlan } from '../slideshow';
 import { createDocument } from '../document';
 import { bufferShift, EXPORT_SCREEN_CHAIN, sampleAxis, type SampleLevel, type SampleView } from '../bitmapSampling';
 import { exportPlan, exportSource } from '../exportImage';
@@ -132,5 +133,39 @@ describe('MCP captura de um documento de telas', () => {
     const s = ok(planCapture(worldOf([{ id: 1, file: untitledFile(1), editor: inSymbol }]), {}));
     expect(s.timeline.kind).toBe('symbol');
     expect('screens' in s.source).toBe(false);
+  });
+});
+
+describe('capture_stage de um slide', () => {
+  const doc = screensDocument();
+  const world = () => worldOf([openDoc(1, doc)]);
+  const plan = (args: Record<string, unknown>) => planCapture(world(), args);
+
+  it('capture_stage com slide planeja o quadro que a página mostra, sem trocar o slide atual', () => {
+    const out = plan({ slide: 'slide2a1' });
+    if (!out.ok) throw new Error(out.message);
+    const show = slideShowPlan(doc)!;
+    expect(out.value.slide).toEqual(slideExportFrame(doc, show, 1, 0));
+    expect(out.value.timeline).toEqual({ kind: 'slide', name: 'slide2a1' });
+    expect(out.value.frame).toBe(1);
+    expect(out.value.plan).toMatchObject({ width: doc.width, height: doc.height });
+    expect(plan({ slide: 'slide2a1', width: 100 })).toMatchObject({ value: { plan: { width: 100 } } });
+  });
+
+  it('o quadro pedido vale na timeline daquele slide, e o padrão é o 1', () => {
+    expect(plan({ slide: 'slide1', frame: 99 })).toEqual({ ok: false, message: expect.stringMatching(/^Frame 99 is outside the timeline \(1 to \d+\)\.$/) });
+    expect(plan({ slide: 'slide1', frame: 1 })).toMatchObject({ value: { frame: 1 } });
+  });
+
+  it('sem slide o plano é o de antes, sem chave nova', () => {
+    const out = plan({});
+    if (!out.ok) throw new Error(out.message);
+    expect(Object.keys(out.value)).toEqual(['source', 'plan', 'frame', 'timeline']);
+  });
+
+  it('slide com scene ou symbol, slide que não existe e documento sem slides são erro', () => {
+    for (const extra of [{ scene: 'Scene 1' }, { symbol: 'x' }]) expect(plan({ slide: 'slide1', ...extra })).toEqual({ ok: false, message: 'Invalid arguments: slide cannot be combined with scene or symbol.' });
+    expect(plan({ slide: 'nope' })).toMatchObject({ ok: false, message: expect.stringContaining('Slide "nope" does not exist') });
+    expect(planCapture(worldOf([openDoc(1, createDocument('a'))]), { slide: 'a' })).toMatchObject({ ok: false, message: expect.stringContaining('has no slides') });
   });
 });

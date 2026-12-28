@@ -3,7 +3,7 @@
 // Código puro e imutável.
 import { IDENTITY, type Matrix } from './affine';
 import { hitsRect, quadBox, quadTouchesRect, rectQuad } from './bitmap';
-import type { Doc, FrameElement, GroupElement, Timeline, VideoItem, VideoRef } from './document';
+import type { Doc, FrameElement, GroupElement, SymbolItem, Timeline, VideoItem, VideoRef } from './document';
 import type { Box, Point } from './geometry';
 import { mapScreenTimelines } from './screenTree';
 import type { Quad } from './selection';
@@ -107,6 +107,40 @@ export function hitsVideo(e: GroupElement, p: Point, tolerance: number): boolean
 export function videoTouchesRect(e: GroupElement, rect: Box): boolean {
   const q = videoQuad(e);
   return q ? quadTouchesRect(q, rect) : false;
+}
+
+/** Os vídeos que as timelines dadas mostram em algum quadro, também por dentro dos símbolos das instâncias. */
+export function usedVideoIds(timelines: readonly Timeline[], library: readonly SymbolItem[]): ReadonlySet<string> {
+  const out = new Set<string>();
+  const seen = new Set<string>();
+  const list = (elements: readonly FrameElement[]): void => {
+    for (const e of elements) {
+      if (e.video) out.add(e.video.mediaId);
+      else if (e.instance) symbol(e.instance.symbolId);
+      else list(e.elements);
+    }
+  };
+  const timeline = (t: Timeline): void => {
+    for (const l of t.layers) for (const k of l.keyframes) list(k.elements);
+  };
+  const symbol = (id: string): void => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const item = library.find((i) => i.id === id);
+    if (item) timeline(item.timeline);
+  };
+  timelines.forEach(timeline);
+  return out;
+}
+
+/** Quantos vídeos o SWF e o HTML Canvas deixam de fora: os do documento em uso. */
+export function videosLeftOut(doc: Doc, _format: 'swf' | 'html'): number {
+  return documentHasVideo(doc) ? usedVideoIds(doc.timelines, doc.library ?? []).size : 0;
+}
+
+/** A linha do Output de um formato que não leva vídeo: uma por exportação, com quantos ficaram de fora; [] sem nenhum. */
+export function videoLeftOutLines(fileName: string, count: number): string[] {
+  return count ? [`${fileName}: ${count} embedded ${count === 1 ? 'video' : 'videos'} left out: this format does not carry video yet.`] : [];
 }
 
 /** O documento sem nenhuma instância de vídeo (timelines, símbolos, grupos, telas). Devolve o mesmo objeto se não há vídeo. */

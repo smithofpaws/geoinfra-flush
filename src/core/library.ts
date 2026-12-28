@@ -758,6 +758,36 @@ function directUses(t: Timeline): { symbols: Set<string>; media: Set<string>; fo
 }
 
 /**
+ * Junta em `symbols` e `media` o que a visita de `ids` alcança: os símbolos (em qualquer profundidade), os bitmaps, vídeos, sons dos
+ * keyframes e itens de fonte que eles usam.
+ */
+function symbolVisitor(doc: Doc): { symbols: Set<string>; media: Set<string>; visit: (id: string) => void; use: (t: Timeline) => void } {
+  const symbols = new Set<string>();
+  const media = new Set<string>();
+  const byId = new Map(libraryOf(doc).map((i) => [i.id, i]));
+  const use = (t: Timeline): void => {
+    const uses = directUses(t);
+    uses.media.forEach((m) => media.add(m));
+    for (const m of mediaItemsOf(doc)) if (m.kind === 'font' && uses.fonts.has(fontSymbolRef(m))) media.add(m.id);
+    uses.symbols.forEach(visit);
+  };
+  const visit = (id: string): void => {
+    const item = byId.get(id);
+    if (!item || symbols.has(id)) return;
+    symbols.add(id);
+    use(item.timeline);
+  };
+  return { symbols, media, visit, use };
+}
+
+/** Os símbolos (em qualquer profundidade) e as mídias que `timelines` usam, na ordem da Library. */
+export function timelineDependencies(doc: Doc, timelines: readonly Timeline[]): { symbols: SymbolItem[]; media: MediaItem[] } {
+  const found = symbolVisitor(doc);
+  timelines.forEach(found.use);
+  return { symbols: libraryOf(doc).filter((i) => found.symbols.has(i.id)), media: mediaItemsOf(doc).filter((m) => found.media.has(m.id)) };
+}
+
+/**
  * O que um Copy, Cut ou arrastar de `ids` leva junto: os próprios itens (símbolos, mídias, pastas), tudo o que mora dentro das
  * pastas escolhidas (qualquer nível) e, de cada símbolo levado, os símbolos das instâncias e os bitmaps das instâncias de bitmap de
  * todas as camadas e keyframes (qualquer profundidade, sem descer no conteúdo resolvido de uma instância), e os sons dos keyframes
@@ -767,17 +797,7 @@ export function libraryDependencies(doc: Doc, ids: readonly string[]): { symbols
   const chosen = ids.filter((id) => findLibraryEntry(doc, id));
   const taken = new Set<string>();
   for (const e of libraryEntries(doc)) if (chosen.some((id) => isInsideFolder(doc, e.id, id))) taken.add(e.id);
-  const symbols = new Set<string>();
-  const media = new Set<string>();
-  const visit = (id: string): void => {
-    const item = libraryOf(doc).find((i) => i.id === id);
-    if (!item || symbols.has(id)) return;
-    symbols.add(id);
-    const uses = directUses(item.timeline);
-    uses.media.forEach((m) => media.add(m));
-    for (const m of mediaItemsOf(doc)) if (m.kind === 'font' && uses.fonts.has(fontSymbolRef(m))) media.add(m.id);
-    uses.symbols.forEach(visit);
-  };
+  const { symbols, media, visit } = symbolVisitor(doc);
   for (const id of taken) {
     const e = findLibraryEntry(doc, id)!;
     if (e.kind === 'symbol') visit(id);

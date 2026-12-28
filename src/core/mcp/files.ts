@@ -1,7 +1,11 @@
 // As ferramentas MCP de arquivos e exportação: new_document, open_document, save_document, export_image e export_movie (e export_html). Cada uma confere o pedido como a
 // janela do gesto confere (as funções de exportDialog.ts, o planOpen e o saveAsBlocked do File) e devolve o plano que o renderer executa sem abrir janela nenhuma.
 // Nada aqui muda o mundo recebido, grava arquivo nem é passo de Desfazer. Puro: a gravação é do main e os bytes, do renderer.
-import type { Doc } from '../document';
+import { timelineFrameCount, type Doc } from '../document';
+import type { NewDocumentRequest } from '../newDocument';
+import { currentScreen, screensKind, screenTimeline } from '../screenTree';
+import { slideMovieOf, type SlideMovie } from '../slideMovie';
+import { hostSymbol } from '../symbolEdit';
 import type { DocumentPropertiesChange } from '../documentProperties';
 import { dxfExportExtents } from '../dxf/dxfExport';
 import {
@@ -10,10 +14,14 @@ import {
   checkAnimation,
   checkQuality,
   checkResolution,
+  checkSlideSeconds,
   checkVideoFields,
   chooseInclude,
+  FACTORY_JPEG_OPTIONS,
+  FACTORY_PNG_OPTIONS,
   htmlTitleOf,
   openExportFields,
+  proposedSlideSeconds,
   openVideoFields,
   setMaintainAspect,
   typeHeight,
@@ -36,16 +44,17 @@ import type { HtmlExportOptions } from '../htmlCanvas/exportHtml';
 import { samePath } from '../launchFiles';
 import { planOpen, saveAsBlocked } from '../openDocuments';
 import { sceneLengths } from '../scenePlay';
-import { htmlCanvasExportable, slideShowFrames, slideShowPlan } from '../slideshow';
+import { htmlCanvasExportable, slideShowFrames, slideShowPlan, slideSource } from '../slideshow';
 import { documentPathOf, ensureSaveExtension, fileNameOf, saveFormatOf, type DocumentFile, type SaveFormat } from '../session';
 import { videoMovieOf, type VideoFormat, type VideoSize } from '../videoExport';
 import { proposedVideoSound, VIDEO_SOUND_LIST, type VideoSound } from '../videoSound';
 import { MCP_BUSY_TEXT, type McpBusy } from './edit';
 import { MCP_FILE_TOOLS, isFileTool } from './fileTools';
 import type { McpToolResult } from './protocol';
+import { resolveSlide, slidesProblem } from './slideTarget';
 import { readDocumentChange } from './timeline';
 import { checkToolArguments } from './tools';
-import { failOutcome, okOutcome, resolveDocument, resolveTarget, savedDoc, type McpOutcome, type McpWorld } from './world';
+import { failOutcome, okOutcome, resolveDocument, resolveTarget, savedDoc, type McpOpenDocument, type McpOutcome, type McpWorld } from './world';
 import { APP_NAME } from '../packaging';
 
 type Args = Readonly<Record<string, unknown>>;
@@ -76,12 +85,13 @@ export const MCP_FILE_BUSY_TEXT = `${APP_NAME} is busy with a file command (Open
 /** Pedido de vídeo, GIF ou SWF já conferido como o OK da janela. */
 export type McpMovieRequest =
   | { readonly format: 'swf' }
-  | { readonly format: 'gif'; readonly options: GifExportOptions }
-  | { readonly format: VideoFormat; readonly size: VideoSize; readonly quality: number; readonly sound: VideoSound };
+  /** `slideSeconds`: só numa apresentação. */
+  | { readonly format: 'gif'; readonly options: GifExportOptions; readonly slideSeconds?: number }
+  | { readonly format: VideoFormat; readonly size: VideoSize; readonly quality: number; readonly sound: VideoSound; readonly slideSeconds?: number };
 
 export type McpFilePlan =
   /** New: os campos dados, já conferidos (readDocumentChange); o renderer junta com newDocumentDefaults. */
-  | { readonly kind: 'new'; readonly change: DocumentPropertiesChange }
+  | { readonly kind: 'new'; readonly change: DocumentPropertiesChange; readonly request: NewDocumentRequest }
   /** Open: `alreadyOpen` = o id do documento com esse caminho (planOpen por 'argument'), ou null = ler. */
   | { readonly kind: 'open'; readonly path: string; readonly alreadyOpen: number | null }
   /** Save: `overwrite` já inclui o próprio arquivo (decisão 3); `path` já com a extensão (.flu, .nfl ou .fla) e `format` é a dela. */
@@ -100,6 +110,8 @@ export type McpFilePlan =
       readonly width: number;
       readonly height: number;
       readonly options: Readonly<Record<string, unknown>>;
+      /** Só numa apresentação: o slide pintado e o quadro dele (a partir de 0). */
+      readonly slide?: { readonly id: string; readonly name: string; readonly frame: number };
     }
   /** Export Movie: o documento como o Save o grava, o pedido, o tamanho e os quadros do filme. */
   | {
@@ -113,6 +125,9 @@ export type McpFilePlan =
       readonly height: number;
       readonly frames: number;
       readonly options: Readonly<Record<string, unknown>>;
+      /** Só numa apresentação: as paradas e a duração em segundos (paradas × tempo por slide). */
+      readonly slides?: number;
+      readonly duration?: number;
     }
   /** Export HTML Canvas: o documento como o Save o grava, o título, o Fit to window e o número do slide já decididos, o tamanho do palco e os quadros do filme (numa apresentação, os das telas e `slides` = as paradas). */
   | {
@@ -219,8 +234,10 @@ function chainFields(f: ExportFields, args: Args, areas: ReturnType<typeof expor
 }
 
 function newDocument(args: Args): McpOutcome<McpFilePlan> {
-  const change = readDocumentChange(args, { required: false });
-  return change.ok ? okOutcome({ kind: 'new', change: change.value }) : change;
+  const { type, ...fields } = args;
+  const change = readDocumentChange(fields, { required: false });
+  const request: NewDocumentRequest = type === 'presentation' ? { kind: 'presentation' } : { kind: 'general', script: 3 };
+  return change.ok ? okOutcome({ kind: 'new', change: change.value, request }) : change;
 }
 
 function openDocument(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<McpFilePlan> {
@@ -263,10 +280,15 @@ function exportImage(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<M
   if (!path.ok) return path;
   const ext = extensionOf(path.value);
   const format = ext === 'png' ? 'png' : ext === 'svg' ? 'svg' : ext === 'dxf' ? 'dxf' : 'jpeg';
+  const found = resolveDocument(world, args);
+  if (!found.ok) return found;
+  const kind = screensKind(savedDoc(found.value.editor));
+  if (kind === 'application') return failOutcome(screensExportText(found.value.id));
+  if (kind === 'presentation') return exportSlideImage(args, found.value, path.value, format);
+  if (args.slide !== undefined) return failOutcome(slidesProblem(savedDoc(found.value.editor), found.value.file.name)!);
   const target = resolveTarget(world, args, { frame: true });
   if (!target.ok) return target;
   const { entry, doc } = target.value;
-  if (doc.screens) return failOutcome(screensExportText(entry.id));
   const source = exportSource(doc, target.value.symbolId, target.value.frame, target.value.scene);
   const overwrite = args.overwrite === true;
   if (format === 'dxf') {
@@ -281,11 +303,41 @@ function exportImage(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<M
     const request: ExportRequest = { format: 'svg' };
     return okOutcome({ kind: 'image', document: entry.id, path: path.value, overwrite, doc, source, request, width: source.width, height: source.height, options: {} });
   }
+  // Como a janela abre: as opções do último OK (de fábrica sem nenhum), o Filter do PNG sempre None.
+  const remembered = format === 'png' ? { ...env.exportPrefs.png, filter: 'none' as const } : env.exportPrefs.jpeg;
+  return rasterPlan(args, entry.id, path.value, overwrite, doc, source, format, remembered);
+}
+
+/**
+ * O PNG ou JPEG de um slide, como a página o mostra: o palco inteiro, 72 dpi e 24 bit opaco, e não o que a janela lembra, porque a imagem é a da página. Sem `slide`, o atual,
+ * no quadro atual (1 com um símbolo em edição); com ele, o quadro 1. Não troca o slide atual.
+ */
+function exportSlideImage(args: Args, entry: McpOpenDocument, path: string, format: 'png' | 'jpeg' | 'svg' | 'dxf'): McpOutcome<McpFilePlan> {
+  const doc = savedDoc(entry.editor);
+  const name = args.slide as string | undefined;
+  if (args.scene !== undefined || args.symbol !== undefined) {
+    return name === undefined ? bad('scene and symbol do not apply to a presentation. Use slide') : bad('slide cannot be combined with scene or symbol');
+  }
+  const found = name === undefined ? okOutcome(currentScreen(doc)!) : resolveSlide(doc, entry.file.name, name);
+  if (!found.ok) return found;
+  const screen = found.value;
+  if (format === 'svg' || format === 'dxf') return failOutcome('A slide of a presentation can be exported as PNG or JPEG only.');
+  if (args.include === 'minimum') return bad('a slide is always exported at full document size');
+  const current = name === undefined && hostSymbol(entry.editor.symbolLevels) === null ? Math.max(0, entry.editor.stage.frame) + 1 : 1;
+  const frame = typeof args.frame === 'number' ? args.frame : current;
+  const count = Math.max(1, timelineFrameCount(screenTimeline(doc, screen.id)!));
+  // O quadro pedido fora da timeline é erro; o playhead além do fim do slide atual vale como está (o desenho dá a volta).
+  if (typeof args.frame === 'number' && (frame < 1 || frame > count)) return failOutcome(`Frame ${frame} is outside the timeline (1 to ${count}).`);
+  const base = format === 'png' ? { ...FACTORY_PNG_OPTIONS, include: 'full' as const, colors: 'bit24' as const } : { ...FACTORY_JPEG_OPTIONS, include: 'full' as const };
+  const made = rasterPlan(args, entry.id, path, args.overwrite === true, doc, slideSource(doc, screen.id, frame - 1)!, format, base);
+  return made.ok && made.value.kind === 'image' ? okOutcome({ ...made.value, slide: { id: screen.id, name: screen.name, frame: frame - 1 } }) : made;
+}
+
+/** As opções de PNG e JPEG sobre `remembered`, o tamanho e o plano. */
+function rasterPlan(args: Args, document: number, path: string, overwrite: boolean, doc: Doc, source: ExportSource, format: 'png' | 'jpeg', remembered: PngExportOptions | JpegExportOptions): McpOutcome<McpFilePlan> {
   const foreign = format === 'png' ? foreignOption(args, ['quality', 'progressive'], 'jpeg') : foreignOption(args, PNG_ONLY, 'png');
   if (!foreign.ok) return foreign;
   if (sizeGiven(args) > 1) return bad(MULTIPLE_SIZES);
-  // Como a janela abre: as opções do último OK (de fábrica sem nenhum), o Filter do PNG sempre None.
-  const remembered = format === 'png' ? { ...env.exportPrefs.png, filter: 'none' as const } : env.exportPrefs.jpeg;
   const areas = exportAreaSizes(source);
   const fields = chainFields(openExportFields(areas, remembered.resolution, remembered.include), args, areas, true);
   if (!fields.ok) return fields;
@@ -327,7 +379,7 @@ function exportImage(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<M
   }
   const plan = exportPlan(source, include, resolution.resolution);
   if (exportTooLarge(plan)) return failOutcome(EXPORT_ALERTS.tooLarge);
-  return okOutcome({ kind: 'image', document: entry.id, path: path.value, overwrite, doc, source, request, width: plan.width, height: plan.height, options });
+  return okOutcome({ kind: 'image', document, path, overwrite, doc, source, request, width: plan.width, height: plan.height, options });
 }
 
 const GIF_ONLY = ['resolution', 'colors', 'interlace', 'transparent', 'smooth', 'dither', 'animation'];
@@ -339,8 +391,9 @@ const VIDEO_NAMES: Readonly<Record<VideoFormat, string>> = { mp4: 'MP4', webm: '
 const orList = (names: readonly string[]): string => (names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`);
 
 /** O erro do vídeo que este computador não codifica, com o que ele codifica ("Use WebM, GIF or SWF."); também da exportação pela linha de comando. */
-export function videoUnavailableText(format: VideoFormat, available: readonly VideoFormat[]): string {
-  const others = [...(['mp4', 'webm'] as const).filter((f) => f !== format && available.includes(f)).map((f) => VIDEO_NAMES[f]), 'GIF', 'SWF'];
+export function videoUnavailableText(format: VideoFormat, available: readonly VideoFormat[], slides = false): string {
+  // Uma apresentação não tem SWF a oferecer.
+  const others = [...(['mp4', 'webm'] as const).filter((f) => f !== format && available.includes(f)).map((f) => VIDEO_NAMES[f]), 'GIF', ...(slides ? [] : ['SWF'])];
   return `This computer cannot encode ${VIDEO_NAMES[format]} video. Use ${orList(others)}.`;
 }
 
@@ -357,13 +410,40 @@ function exportMovie(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<M
   if (!found.ok) return found;
   const entry = found.value;
   const doc = savedDoc(entry.editor);
-  if (doc.screens) return failOutcome(screensExportText(entry.id));
+  const kind = screensKind(doc);
+  if (kind === 'application') return failOutcome(screensExportText(entry.id));
+  const presentation = kind === 'presentation';
+  if (!presentation && args.secondsPerSlide !== undefined) return bad('secondsPerSlide is only for a presentation');
+  if (presentation && format === 'swf') return failOutcome("A presentation can't be exported as SWF. Use export_html for a page with all the slides, or a .mp4, .webm or .gif path.");
   const overwrite = args.overwrite === true;
-  const done = (request: McpMovieRequest, width: number, height: number, frames: number, options: Record<string, unknown>): McpOutcome<McpFilePlan> =>
-    okOutcome({ kind: 'movie', document: entry.id, path: path.value, overwrite, doc, request, width, height, frames, options });
   if (format === 'mp4' || format === 'webm') {
-    if (!env.videoFormats.includes(format)) return failOutcome(videoUnavailableText(format, env.videoFormats));
+    if (!env.videoFormats.includes(format)) return failOutcome(videoUnavailableText(format, env.videoFormats, presentation));
   }
+  let slides: SlideMovie | null = null;
+  if (presentation) {
+    let seconds = proposedSlideSeconds(env.exportPrefs, doc.frameRate);
+    if (args.secondsPerSlide !== undefined) {
+      const checked = checkSlideSeconds(String(args.secondsPerSlide), doc.frameRate);
+      if (!checked.ok) return failOutcome(checked.alert);
+      seconds = checked.seconds;
+    }
+    slides = slideMovieOf(doc, seconds);
+  }
+  const slideSeconds = slides ? { slideSeconds: slides.seconds } : {};
+  const done = (request: McpMovieRequest, width: number, height: number, frames: number, options: Record<string, unknown>): McpOutcome<McpFilePlan> =>
+    okOutcome({
+      kind: 'movie',
+      document: entry.id,
+      path: path.value,
+      overwrite,
+      doc,
+      request,
+      width,
+      height,
+      frames,
+      options: slides ? { ...options, secondsPerSlide: slides.seconds } : options,
+      ...(slides ? { slides: slides.plan.stops.length, duration: slides.plan.stops.length * slides.seconds } : {}),
+    });
   if (format === 'swf') {
     if (MOVIE_OPTIONS.some((n) => args[n] !== undefined)) return bad("swf has no options (it uses the document's Publish Settings)");
     return done({ format: 'swf' }, doc.width, doc.height, sceneLengths(doc).reduce((a, b) => a + b, 0), {});
@@ -400,9 +480,9 @@ function exportMovie(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<M
       ...(args.smooth !== undefined ? { smooth: args.smooth as boolean } : {}),
       ...(args.dither !== undefined ? { dither: args.dither as boolean } : {}),
     };
-    const movie = gifMovieOf(doc, options);
+    const movie = gifMovieOf(doc, options, slides);
     if (exportTooLarge(movie.plan)) return failOutcome(EXPORT_ALERTS.tooLarge);
-    return done({ format: 'gif', options }, movie.width, movie.height, movie.frameCount, { ...options });
+    return done({ format: 'gif', options, ...slideSeconds }, movie.width, movie.height, movie.frameCount, { ...options });
   }
   const foreign = foreignOption(args, GIF_ONLY, 'gif');
   if (!foreign.ok) return foreign;
@@ -418,8 +498,8 @@ function exportMovie(world: McpWorld, env: McpFileEnv, args: Args): McpOutcome<M
   // Sem janela nem cena à vista, a proposta conta os sons de todas as cenas: ninguém recebe um vídeo mudo sem saber.
   const sound = args.sound === undefined ? proposedVideoSound(doc, null) : VIDEO_SOUND_LIST.find((i) => i.value === args.sound)?.value;
   if (sound === undefined) return bad('sound must be "disable", "mono" or "stereo"');
-  const movie = videoMovieOf(doc, format, checked.size, checked.quality);
-  return done({ format, size: checked.size, quality: checked.quality, sound }, movie.width, movie.height, movie.frameCount, { width: checked.size.width, height: checked.size.height, quality: checked.quality, sound });
+  const movie = videoMovieOf(doc, format, checked.size, checked.quality, slides);
+  return done({ format, size: checked.size, quality: checked.quality, sound, ...slideSeconds }, movie.width, movie.height, movie.frameCount, { width: checked.size.width, height: checked.size.height, quality: checked.quality, sound });
 }
 
 /** O caminho .html ou .htm, o título (padrão: o nome do arquivo sem a extensão), o Fit to window e o Include sound (padrão: os da janela). Sem opções de imagem: a página é do filme todo. */
@@ -548,8 +628,8 @@ export interface McpFileDone {
  *  open  → { document, name, path: documentPathOf(file), alreadyOpen, modified, omitted: { text, groups } | null, missingFonts }
  *  save  → { document, name, path, modified: false }
  *  close → { document, name, discarded, front, noDocument } (front: null sem documento)
- *  image → { document, path, format, width, height, options, bytes }
- *  movie → { document, path, format, width, height, frames, options, bytes }
+ *  image → { document, path, format, width, height, options, bytes } e, numa apresentação, slide (o nome)
+ *  movie → { document, path, format, width, height, frames, options, bytes } e, numa apresentação, slides (as paradas) e duration (segundos)
  *  html  → { document, path, format: 'html', width, height, frames, storedFrames, title, fitToWindow, includeSound, bytes, output } e, numa apresentação, slides (as paradas)
  * O texto é o JSON do structuredContent.
  */
@@ -570,6 +650,9 @@ export function fileDoneResult(plan: McpFilePlan, done: McpOutcome<McpFileDone>,
         frameRate: doc?.frameRate ?? null,
         backgroundColor: doc?.backgroundColor ?? null,
         front: true,
+        ...(plan.request.kind === 'presentation' && doc?.screens
+          ? { type: 'presentation', slides: doc.screens.screens.map((s) => s.name), currentSlide: currentScreen(doc)!.name }
+          : {}),
       };
       break;
     }
@@ -594,7 +677,7 @@ export function fileDoneResult(plan: McpFilePlan, done: McpOutcome<McpFileDone>,
       structured = { document: plan.document, name: plan.name, discarded: plan.dirty && plan.discard, front: after.front, noDocument: after.documents.length === 0 };
       break;
     case 'image':
-      structured = { document: plan.document, path: plan.path, format: plan.request.format, width: plan.width, height: plan.height, options: plan.options, bytes: d.bytes ?? 0 };
+      structured = { document: plan.document, path: plan.path, format: plan.request.format, width: plan.width, height: plan.height, options: plan.options, ...(plan.slide ? { slide: plan.slide.name } : {}), bytes: d.bytes ?? 0 };
       break;
     case 'movie':
       structured = {
@@ -604,6 +687,7 @@ export function fileDoneResult(plan: McpFilePlan, done: McpOutcome<McpFileDone>,
         width: plan.width,
         height: plan.height,
         frames: plan.frames,
+        ...(plan.slides !== undefined ? { slides: plan.slides, duration: plan.duration } : {}),
         options: plan.options,
         bytes: d.bytes ?? 0,
         // As linhas do Output (o vídeo que saiu sem som, a hachura, os sons trocados).

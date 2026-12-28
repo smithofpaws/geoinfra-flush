@@ -3,6 +3,7 @@
 // Puro e imutável; nada daqui entra no documento nem no Desfazer.
 
 import { bitmapLocalBox } from './bitmap';
+import { documentHasVideo, videoLocalBox } from './embeddedVideo';
 import { EXPORT_SCREEN_CHAIN, type ScreenChain } from './bitmapSampling';
 import { fieldBox } from './text/field';
 import { DXF_FILTER_BASE_MARGIN, dxfFilterMargin, type DxfFilterMargin } from './dxf/dxfFilterMargin';
@@ -14,6 +15,7 @@ import {
   type Doc,
   type FrameContent,
   type FrameElement,
+  type MediaItem,
   type SymbolItem,
   type Timeline,
 } from './document';
@@ -33,7 +35,13 @@ export type ExportArea = 'minimum' | 'full';
 /** O pedido de uma exportação de imagem já conferido (o que o OK da janela dá); vinha do renderer, o plano do MCP o carrega. */
 export type ExportRequest = { format: 'png'; options: PngExportOptions } | { format: 'jpeg'; options: JpegExportOptions } | { format: 'svg' } | { format: 'dxf' };
 
-/** O que sai: uma Timeline (a da cena ou a de um símbolo, em coordenadas dele) num quadro, com a Library e o tamanho e fundo do documento. */
+/** Uma tela de um slide: a fonte dela (a timeline, o quadro e a cadeia de translações para o bitmap sem suavização) e a translação dela no palco. */
+export interface SlideScreenSource {
+  readonly source: ExportSource;
+  readonly matrix: Matrix;
+}
+
+/** O que sai: uma Timeline (a da cena ou a de um símbolo, em coordenadas dele) num quadro, com a Library e o tamanho e fundo do documento; ou um slide (`slide`). */
 export interface ExportSource {
   readonly timeline: Timeline;
   /** Quadro atual da Timeline, a partir de 0. */
@@ -43,12 +51,19 @@ export interface ExportSource {
   readonly height: number;
   /** #rrggbb do documento. */
   readonly background: string;
+  /** A mídia do documento, só quando ele tem vídeo: de onde o desenho tira as streams. */
+  readonly media?: readonly MediaItem[];
   /**
    * Documento de telas na tela atual: as translações das telas que o plano já soma na matriz, e os bitmaps sem suavização seguem a conta das telas (bitmapSampling.ts). A exportação
    * desenha a timeline da tela nas coordenadas dela, sem as matrizes das telas (EXPORT_SCREEN_CHAIN, o que exportSource põe, com o buffer dos filtros na posição exata e misturado);
    * a captura do palco soma a da tela atual na matriz e leva a cadeia dela (screenChain, buffer ao pixel inteiro). Ausente no documento comum e na edição de um símbolo.
    */
   readonly screens?: ScreenChain;
+  /**
+   * O slide de uma apresentação: as telas que ele mostra, de baixo para cima. Com ele, é isto que se mede, desenha e grava; `timeline` e `frame` ficam com os da tela do slide só para
+   * a fonte continuar completa. As fontes de dentro nunca têm `slide`.
+   */
+  readonly slide?: readonly SlideScreenSource[];
 }
 
 /**
@@ -66,6 +81,7 @@ export function exportSource(doc: Doc, symbolId: string | null, frame: number, s
     width: doc.width,
     height: doc.height,
     background: doc.backgroundColor,
+    ...(documentHasVideo(doc) ? { media: doc.media! } : {}),
     ...(doc.screens && !item ? { screens: EXPORT_SCREEN_CHAIN } : {}),
   };
 }
@@ -116,11 +132,13 @@ export interface ExportFrame {
   readonly screens?: ScreenChain;
   /** A Library da fonte: o pintor desenha as hachuras de símbolo por ela (as prontas não precisam). Ausente = só as prontas (a página do HTML Canvas não tem a Library). */
   readonly library?: readonly SymbolItem[];
+  /** Copiado da fonte (ExportSource.media). */
+  readonly media?: readonly MediaItem[];
 }
 
 /**
  * O quadro `source.frame` da fonte, pronto para o pintor (paintExportFrame): o produtor único do que o Export Image desenha. Os objetos são os memos do palco (exportShownLayer,
- * maskClipAt), então o mesmo quadro dá os mesmos objetos. Não muta.
+ * maskClipAt), então o mesmo quadro dá os mesmos objetos. Não muta. Num slide é chamado em cada parte (`slide[i].source`), nunca na fonte do slide.
  */
 export function exportFrameOf(source: ExportSource): ExportFrame {
   const t = exportTimeline(source.timeline);
@@ -128,7 +146,7 @@ export function exportFrameOf(source: ExportSource): ExportFrame {
   const layers = t.layers.map((layer, i) => (isFolder(layer) || !layer.visible || roles[i]!.kind === 'hidden' ? null : exportShownLayer(t, i, source.frame, source.library)));
   const clips = new Map<number, MaskClip | null>();
   for (const role of roles) if (role.kind === 'clipped' && !clips.has(role.mask)) clips.set(role.mask, maskClipAt(t, role.mask, source.frame, source.library));
-  return { layers, roles, clips, library: source.library, ...(source.screens ? { screens: source.screens } : {}) };
+  return { layers, roles, clips, library: source.library, ...(source.media ? { media: source.media } : {}), ...(source.screens ? { screens: source.screens } : {}) };
 }
 
 // ---- Caixa do Minimum Image Area ----
@@ -204,8 +222,8 @@ function elementBox(e: FrameElement, outer: Matrix | null, library: readonly Sym
   // O DXF conta o bitmap pela caixa dele sem a posição: de (0, 0) até o tamanho, sem matriz nenhuma.
   if (e.bitmap && options.bitmapAtOrigin) return bitmapLocalBox(e);
   // O campo de texto: a caixa do campo (a área com a margem de 2 px), levada pela matriz pelos quatro cantos; o filtro ligado a estica.
-  // O vídeo embutido não é exportado: nem a caixa dele entra na do conteúdo.
-  if (e.video) return null;
+  // O vídeo conta pelos quatro cantos, como o bitmap; o DXF não o leva.
+  if (e.video) return options.bitmapAtOrigin ? null : movedBox(videoLocalBox(e)!, m);
   if (e.text) return options.texts ? filtered(movedBox(fieldBox(e.text), m), e.text.filters, options) : null;
   // O bitmap conta pela caixa dos quatro cantos levados pela matriz (Export Image "content").
   if (e.bitmap) {
@@ -279,6 +297,21 @@ export function timelineContentBox(t: Timeline, library: readonly SymbolItem[], 
 }
 
 /**
+ * Caixa do Minimum Image Area: união, em todos os quadros e em todas as camadas que não são pasta nem Guide (escondidas dentro), do conteúdo mostrado:
+ * cada aresta pela segmentBounds da geometria (levada pela matriz acumulada dos grupos de fora) aumentada da meia espessura do próprio traço (sem
+ * escalar); instância = os 4 cantos da caixa do símbolo (com traço, todos os quadros) levados pela matriz acumulada; campo de texto = os 4 cantos da
+ * caixa do campo; o filtro ligado de uma instância ou de um campo estica a caixa (`imageFilterBox`). Num slide, a união das telas que ele mostra,
+ * cada uma no lugar dela no palco. null se vazio.
+ */
+export function exportContentBox(source: ExportSource): Box | null {
+  if (!source.slide) return timelineContentBox(source.timeline, source.library, IMAGE_CONTENT_BOX);
+  return source.slide.reduce<Box | null>((box, part) => {
+    const own = exportContentBox(part.source);
+    return own ? union(box, movedBox(own, part.matrix)) : box;
+  }, null);
+}
+
+/**
  * Show All: a caixa (com meio traço) do quadro `frame` de todas as camadas que não são pasta (escondidas e Guide entram: o original conta tudo o que
  * o quadro tem), levada por `place`. null se vazio. Os contornos e as travas não mudam a caixa, então a Timeline entra como está.
  */
@@ -301,16 +334,6 @@ export function layerFrameContentBox(t: Timeline, index: number, frame: number, 
   const shown = exportShownLayer(t, index, frame, library);
   if (!shown) return null;
   return isTweenFrame(shown) ? tweenBox(shown, null) : contentBox(shown, null, library, PLAIN_BOX);
-}
-
-/**
- * Caixa do Minimum Image Area: união, em todos os quadros e em todas as camadas que não são pasta nem Guide (escondidas dentro), do conteúdo mostrado:
- * cada aresta pela segmentBounds da geometria (levada pela matriz acumulada dos grupos de fora) aumentada da meia espessura do próprio traço (sem
- * escalar); instância = os 4 cantos da caixa do símbolo (com traço, todos os quadros) levados pela matriz acumulada; campo de texto = os 4 cantos da
- * caixa do campo; o filtro ligado de uma instância ou de um campo estica a caixa (`imageFilterBox`). null se vazio.
- */
-export function exportContentBox(source: ExportSource): Box | null {
-  return timelineContentBox(source.timeline, source.library, IMAGE_CONTENT_BOX);
 }
 
 const symbolBoxMemo = new WeakMap<Timeline, WeakMap<readonly SymbolItem[], Map<string, Box | null>>>();

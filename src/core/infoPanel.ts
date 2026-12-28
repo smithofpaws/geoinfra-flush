@@ -11,7 +11,7 @@ import { distanceToSegment, type Box, type Point } from './geometry';
 import { hasShapeParts, hitsGroup, instanceRegistration, isSymbolLike, parsePropertyValue, stageSelectionBox } from './group';
 import { maskRoles } from './mask';
 import type { StageEdit } from './multiLayer';
-import { floatingAtOffset, isMultiFrame, partOn, selectionHoldsEdits, stagePartFrame, stageParts, type PlacedSelection } from './selection';
+import { floatingAtOffset, partOn, selectionHoldsEdits, stagePartFrame, stageParts, type PlacedSelection } from './selection';
 import { buildEdgeIndex, fillAt, strokePaintOf, type EdgeIndex, type Fill, type Shape } from './shape';
 import type { SymbolLevel } from './symbolEdit';
 import type { StepAction } from './historyPanel';
@@ -61,12 +61,12 @@ export interface InfoSelectionView {
 }
 
 /**
- * null: sem seleção, seleção vazia ou de vários quadros. "Uma coisa só" = um elemento sozinho (grupo, Drawing Object, instância, bitmap) sem
+ * null: sem seleção ou seleção vazia. "Uma coisa só" = um elemento sozinho (grupo, Drawing Object, instância, bitmap) sem
  * forma solta, ou só forma solta numa camada. Uma coisa só: modo do registro → registro se é instância ou bitmap, senão o canto; modo do ponto →
  * o ponto de transformação. Qualquer outra seleção (vários elementos, forma + elemento, várias camadas) → o canto, nos dois modos. Lê `doc` como as ferramentas o veem (focusDocument e symbolView já aplicados). Não muta.
  */
 export function infoSelectionView(doc: Doc, sel: PlacedSelection | null, mode: InfoMode): InfoSelectionView | null {
-  if (!sel || isMultiFrame(sel)) return null;
+  if (!sel) return null;
   const box = stagePropertiesTarget(doc, sel)?.box ?? stageSelectionBox(doc, sel);
   if (!box) return null;
   const corner: Point = [box.minX, box.minY];
@@ -168,7 +168,7 @@ const isUnit = (m: Matrix): boolean => Math.abs(m.a - 1) < EPS && Math.abs(m.b) 
 /**
  * Aplica o alvo (em twips, os quatro campos juntos como o original): a escala fx, fy = (alvo / medida atual) por eixo (medida 0: 1) em volta do ponto
  * de referência do modo, e o ponto vai a (X, Y) do alvo. Forma solta sozinha pela afim exata (continua levantada); elementos e várias camadas pela
- * matriz na grade 16.16 (applyStageDelta, sem criar ponto de transformação novo). null = nada a fazer. current = null. Não muta.
+ * matriz na grade 16.16 (applyStageDelta, sem criar ponto de transformação novo). null = nada a fazer. current como em applyStageDelta. Não muta.
  */
 export function infoEdit(doc: Doc, sel: PlacedSelection, mode: InfoMode, target: { w: number; h: number; x: number; y: number }): StageEdit | null {
   const view = infoSelectionView(doc, sel, mode);

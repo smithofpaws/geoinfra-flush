@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { createDocument, FACTORY_FRAME_SOUND, SOUND_LOOP, type Doc } from './document';
 import { movieSoundOf } from './movieSound';
 import { SOUND_PADDING } from './videoSound';
@@ -23,6 +24,8 @@ import {
   type VideoSoundDeps,
 } from './videoExport';
 import { readVideoFile } from './videoFile';
+import { screensDocument } from './screensScenario';
+import { slideMovieOf } from './slideMovie';
 
 const AVCC = Uint8Array.of(1, 0x64, 0x00, 0x33, 0xff, 0xe0, 0x00);
 const docOf = (frames: number, over: Partial<Doc> = {}): Doc => {
@@ -309,5 +312,32 @@ describe('exportVideo com som', () => {
     const r = await exportVideo(movie, deps);
     expect(log).toEqual(['render 0', 'encode 0', 'progress 1/3', 'render 1', 'encode 1', 'progress 2/3', 'render 2', 'encode 2', 'progress 3/3']);
     expect(readVideoFile(r.bytes!).sound).toBeNull();
+  });
+});
+
+describe('um documento comum dá os bytes de antes', () => {
+  it('MP4 e WebM com o encoder falso', async () => {
+    const out: string[] = [];
+    for (const format of ['mp4', 'webm'] as const) {
+      const movie = videoMovieOf(docOf(20), format, { width: 64, height: 48 }, 80);
+      const r = await exportVideo(movie, fake(movie).deps);
+      out.push(createHash('sha256').update(r.bytes!).digest('hex').slice(0, 16));
+    }
+    expect(out).toEqual(['685f5e2f1ca800e0', '2b1e7a18104acb1f']);
+  });
+});
+
+describe('o vídeo de uma apresentação', () => {
+  it('um quadro codificado por quadro do filme e a duração no arquivo', async () => {
+    const doc = screensDocument();
+    const slides = slideMovieOf(doc, 1.3)!;
+    for (const format of ['mp4', 'webm'] as const) {
+      const movie = videoMovieOf(doc, format, { width: 64, height: 48 }, 80, slides);
+      expect([movie.frameCount, movie.fps]).toEqual([125, 24]);
+      const r = await exportVideo(movie, { ...fake(movie).deps, render: () => image(movie.width, movie.height, 7), encode: async () => undefined, finish: async () => ({ samples: Array.from({ length: movie.frameCount }, (_, k) => ({ data: Uint8Array.of(k, 1), key: k % 15 === 0 })), description: format === 'mp4' ? AVCC : null, color: null }) });
+      const file = readVideoFile(r.bytes!);
+      expect(file.frames).toBe(125);
+      expect(file.durationSeconds).toBeCloseTo(125 / 24, 2);
+    }
   });
 });

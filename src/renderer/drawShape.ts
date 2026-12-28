@@ -8,10 +8,9 @@ import { ENVELOPE_TANGENT_PX, envelopeCubics, type Envelope } from '../core/enve
 import { sweepHulls } from '../core/brush';
 import { ERASER_TRAIL_COLOR, squareHull, type EraserTip } from '../core/eraser';
 import type { GroupElement, SymbolItem, Timeline } from '../core/document';
-import { shownLayerAt } from '../core/looping';
+import { NO_SYMBOLS, shownLayerAt } from '../core/looping';
 import { guideLayerOf } from '../core/guidePath';
-import { shownFrameAt } from '../core/shapeTween';
-import { outlineDrawColor } from '../core/layers';
+import { frameOutlineColor } from '../core/layers';
 import { applyMatrix, IDENTITY, invert, type Matrix } from '../core/affine';
 import { TEXT_CORNER_SQUARE_PX, textMarks } from '../core/text/element';
 import { caretBox, selectionRects } from '../core/text/caret';
@@ -36,13 +35,14 @@ import type { ReshapePreview } from '../core/reshape';
 import type { AlignGuide, Snapped } from '../core/snap';
 import { HINT_MARKER_SIZE, HINT_OUTLINE_COLOR, SHAPE_HINT_COLORS, type HintMarker } from '../core/shapeHints';
 import { ANCHOR_FILL, ANCHOR_SIZE_PX, type SubselectionView } from '../core/subselection';
-import { addDiscs, drawFills, drawOutline, drawShape, drawShown, drawStrokes, drawTextElement, marksOf, paintBitmapStroke, strokeQuad, traceOutline, visibleFillPaths } from './contentDraw';
+import { addDiscs, drawFills, drawOutline, drawShape, drawShown, drawStrokes, drawTextElement, marksOf, paintBitmapStroke, strokeQuad, traceOutline, visibleFillPaths, withVideoAlpha } from './contentDraw';
 
 export {
   beginScreenSampling,
   beginStageCull,
   beginStageSampling,
   beginTextAuthoring,
+  beginVideoMedia,
   drawBitmapElement,
   drawCacheOn,
   drawCacheStats,
@@ -64,6 +64,7 @@ export {
   withScreenSampling,
   withStageSampling,
   withTextAuthoring,
+  withVideoMedia,
 } from './contentDraw';
 export type { DrawCacheStats } from './contentDraw';
 
@@ -127,8 +128,9 @@ export function drawFrame(ctx: CanvasRenderingContext2D, timeline: Timeline, fra
       const layer = timeline.layers[i]!;
       if (layer.layerType === 'folder' || !layer.visible) return;
       const guide = guideLayerOf(timeline, i);
-      const shown = library ? shownLayerAt(layer, frame, library, frame, guide) : shownFrameAt(layer, frame, guide);
-      if (shown) drawShown(target, shown, pixel, layer.outline ? outlineDrawColor(layer.outlineColor) : undefined);
+      // Sem símbolo nenhum a posição no keyframe ainda vale (o vídeo embutido).
+      const shown = shownLayerAt(layer, frame, library ?? NO_SYMBOLS, frame, guide);
+      if (shown) drawShown(target, shown, pixel, layer.outline ? frameOutlineColor(layer, frame) : undefined);
     },
     library,
   );
@@ -163,11 +165,16 @@ export function drawOutlineSelection(ctx: CanvasRenderingContext2D, shape: Shape
  */
 export function drawOnionFrame(ctx: CanvasRenderingContext2D, draw: OnionDraw, pixel: number): void {
   ctx.save();
-  if (draw.style.kind === 'outline') drawShown(ctx, draw.content, pixel, draw.style.color);
-  else {
-    ctx.globalAlpha = draw.style.alpha;
-    drawShown(ctx, draw.content, pixel);
-  }
+  const paint = () => {
+    if (draw.style.kind === 'outline') drawShown(ctx, draw.content, pixel, draw.style.color);
+    else {
+      ctx.globalAlpha = draw.style.alpha;
+      drawShown(ctx, draw.content, pixel);
+    }
+  };
+  // O vídeo do vizinho tem a opacidade do quadro dele mais perto do cursor.
+  if (draw.videoAlpha === undefined) paint();
+  else withVideoAlpha(draw.videoAlpha, paint);
   ctx.restore();
 }
 

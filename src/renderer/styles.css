@@ -207,6 +207,8 @@
   /* O Screen Outline: linha atual sem o foco do painel, borda da miniatura e a linha pontilhada do recuo. */
   --screen-row-current-blur: #4d4d4d;
   --screen-thumb-border: #5a5a5a;
+  --screen-chosen-border: #00a8ff;
+  --screen-thumb-border-shown: #e6e6e6;
   --screen-outline-line: #6a6a6a;
   --menu-hover: #3b7ddd;
   --menu-hover-text: #ffffff;
@@ -455,6 +457,8 @@
   --selection: #0078d7;
   --screen-row-current-blur: #6d6d6d;
   --screen-thumb-border: #c0c0c0;
+  --screen-chosen-border: #00a8ff;
+  --screen-thumb-border-shown: #000000;
   --screen-outline-line: #a0a0a0;
   --menu-hover: #f0f0f0;
   --menu-hover-text: #000000;
@@ -1894,6 +1898,8 @@ input.hot-text-edit { width: 46px; height: 15px; padding: 0 2px; background: var
 .sr-unit { color: var(--text); }
 .sr-field { width: 60px; height: 21px; padding: 0 4px; background: var(--field-sunken); color: var(--text); border: 1px solid var(--control-border); font: inherit; }
 .sr-field:focus { border-color: var(--focus); outline: 0; }
+/* A lista "As:" do Paste Special. */
+.sr-field.ps-list { display: block; width: 100%; height: auto; margin: 4px 0 12px; }
 /* Expand Fill e Soften Fill Edges: campos à esquerda, OK e Cancel na coluna da direita. */
 .exs-dialog { width: 330px; }
 .exs-body { display: flex; gap: 14px; margin-bottom: 4px; }
@@ -2297,6 +2303,10 @@ input.hot-text-edit { width: 46px; height: 15px; padding: 0 2px; background: var
 .screen-box { flex: none; width: 9px; height: 9px; box-sizing: border-box; border: 1px solid var(--screen-outline-line); display: flex; align-items: center; justify-content: center; font: 9px/1 var(--font-panel); }
 .screen-box.none { visibility: hidden; }
 .screen-thumb { flex: none; width: 47px; height: 33px; box-sizing: border-box; border: 1px solid var(--screen-thumb-border); }
+/* Escolhida que não é a atual: a linha fica sem realce e a miniatura ganha a borda, por dentro (a caixa não muda). */
+.screen-row.chosen .screen-thumb { outline: 2px solid var(--screen-chosen-border); outline-offset: -2px; }
+/* Tela sem a marca Hide Screen (aparece no palco das outras): a borda mais forte. */
+.screen-thumb.shown { border-color: var(--screen-thumb-border-shown); }
 .screen-name { overflow: hidden; text-overflow: ellipsis; }
 .screen-row .guide { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dotted var(--screen-outline-line); }
 .screen-row .guide.last { bottom: 50%; }

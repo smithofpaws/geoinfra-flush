@@ -1847,7 +1847,11 @@ function ScreenProperties({ view, onRename }: { view: ScreenPropertiesView; onRe
         </div>
       </div>
       <div className="prop-row">
-        <ScreenNameInput className="prop-edit wide" label="Screen instance name" value={view.instanceName} onCommit={(name) => onRename?.(name) ?? true} />
+        {view.many ? (
+          <input className="prop-edit wide" aria-label="Screen instance name" placeholder="<Instance Name>" value="" readOnly />
+        ) : (
+          <ScreenNameInput className="prop-edit wide" label="Screen instance name" value={view.instanceName} onCommit={(name) => onRename?.(name) ?? true} />
+        )}
       </div>
       <div className="prop-row"><span className="prop-label">{view.name}</span></div>
       <details open className="prop-section">

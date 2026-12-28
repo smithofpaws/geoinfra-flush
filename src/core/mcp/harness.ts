@@ -8,6 +8,12 @@ import { applyDocumentProperties } from '../documentProperties';
 import { documentDifference } from '../documentDiff';
 import { FACTORY_EXPORT_PREFS } from '../exportDialog';
 import { stageSpanCells, type FramesStageState } from '../frames';
+import { composeGifFrames, readGif } from '../gif';
+import { imageHeader, type ImageFormat } from '../imageFile';
+import { gifFrameDelays, rgbaToLossless, type ImportedImage } from '../importMedia';
+import { inflateRaw } from '../inflate';
+import { decodePng, type RgbaImage } from '../png';
+import { zlibStored } from '../zlibStore';
 import { emptyHistory, endMerge, record, undo, undoneSteps, type History } from '../history';
 import { stepRecord, type StepAction } from '../historyPanel';
 import { keepCounters, singleLayer } from '../layers';
@@ -17,6 +23,9 @@ import { beginPlayback, endPlayback } from '../playback';
 import type { ReplayOp } from '../replayOp';
 import { DEFAULT_TOOLBAR, type ToolbarPaint } from '../repaint';
 import { sceneView, unSceneView } from '../scenes';
+import { renameScreen, revealScreens, type ScreenEdit } from '../screenEdit';
+import { enterScreen, initialScreenSession, leaveScreen, type ScreenLeave } from '../screens';
+import { currentScreen, screenById, switchScreen } from '../screenTree';
 import { mainKeyFrame } from '../selection';
 import { markChanged, untitledFile } from '../session';
 import { unSymbolView } from '../symbolEdit';
@@ -27,19 +36,22 @@ import { preferUserFaces, type FontLoadResult } from '../text/userFonts';
 import { keepTweenSymbols } from '../tweenFrames';
 import { planCapture } from './capture';
 import { MCP_BUSY_TEXT, editResult, runEditTool, type McpBusy, type McpEdit, type McpDxfRead, type McpImportFile, type McpSvgFile, type McpSvgRead } from './edit';
-import { isEditTool } from './editTools';
+import { MCP_EDIT_TOOLS, isEditTool } from './editTools';
 import { fileDoneResult, runFileTool, type McpFileEnv } from './files';
 import { isFileTool } from './fileTools';
 import { fontToolResult, runFontTool, type McpFontEnv } from './fonts';
 import { isFontTool } from './fontTools';
+import { runSlideTool, slideResult } from './slides';
+import { isSlideTool } from './slideTools';
 import { dxfPathProblem } from './importDxf';
+import { checkImageFile, damagedImageText, imageReadFailureText, imageSourceOf } from './importImage';
 import { svgPathProblem } from './importSvg';
 import type { McpToolResult } from './protocol';
 import { outcomeResult, runReadTool } from './read';
 import { runTimelineTool, timelineResult, type McpTimelineEdit } from './timeline';
 import { isTimelineTool } from './timelineTools';
 import { MCP_READ_TOOLS, checkToolArguments } from './tools';
-import { editorFramesState, editorView, okOutcome, type McpOutcome, type McpWorld } from './world';
+import { editorFramesState, editorView, failOutcome, okOutcome, type McpOutcome, type McpWorld } from './world';
 
 export interface McpHarnessOptions {
   readonly fonts: FontEnvironment;
@@ -63,6 +75,12 @@ export interface McpHarnessOptions {
   readonly dxfFiles?: Readonly<Record<string, Uint8Array>>;
   /** A leitura do DXF que o renderer faz antes da chamada (McpEditEnv.dxfRead), passada a toda chamada de import_dxf. Nenhuma. */
   readonly dxfRead?: McpDxfRead;
+  /** Os arquivos de imagem que o import_image pode ler, por caminho (como svgFiles). Nenhum. */
+  readonly imageFiles?: Readonly<Record<string, Uint8Array>>;
+  /** Os quadros da imagem como o Chromium os daria. Padrão: o PNG e o GIF pelo core; JPEG e BMP, um quadro do tamanho do cabeçalho (os pixels não são conferidos aqui). */
+  readonly decodeImage?: (bytes: Uint8Array, format: ImageFormat, allFrames: boolean) => RgbaImage[];
+  /** A compressão dos pixels sem perda. Padrão: zlib sem comprimir. */
+  readonly deflate?: (raw: Uint8Array) => Uint8Array;
   /** As faces de <userData>/fonts no começo (as que o list_fonts diz carregadas). Nenhuma. */
   readonly loadedFonts?: readonly FontFaceInfo[];
   /** O que o main responde ao load_font (o renderer chama loadFontFile). Padrão: ok sem faces, com o arquivo guardado = o caminho (o plano aceito, sem E/S, como as de arquivo). */
@@ -94,12 +112,52 @@ export interface McpHarness {
   /** savedDocumentOf(editor()). */
   saved(): Doc;
   playing(): boolean;
+  /** Um Ctrl+Z, com a tela do passo (planScreenHistoryStep); devolve o passo desfeito, null sem nada a desfazer. */
+  undo(): StepAction | null;
   /** Ctrl+Z até o começo como o App.restore (keepTweenSymbols dos passos com keepsLibrary e keepCounters do presente). */
   undoAll(): { readonly restored: Doc; readonly start: Doc; readonly steps: number };
 }
 
 /** Sem o corte do Preferences > Undo levels (100): a sequência longa desfaz todos os passos. */
 const HARNESS_UNDO_LIMIT = 1_000_000;
+
+function decodeInCore(bytes: Uint8Array, format: ImageFormat, allFrames: boolean): RgbaImage[] {
+  const { width, height } = imageHeader(bytes)!;
+  // O teto da saída: as linhas com o byte do filtro, com folga para as passadas do Adam7.
+  if (format === 'png') return [decodePng(bytes, (zlib) => inflateRaw(zlib.subarray(2), (width * 4 + 1) * height * 2))];
+  if (format === 'gif') {
+    const frames = composeGifFrames(readGif(bytes));
+    return allFrames ? frames : frames.slice(0, 1);
+  }
+  return [{ width, height, data: new Uint8Array(width * height * 4) }];
+}
+
+/** O readMcpImage sem espera: a mesma ordem e as mesmas recusas, com os arquivos da memória. */
+function readImageNow(args: Readonly<Record<string, unknown>>, platform: string, opts: McpHarnessOptions): McpOutcome<ImportedImage> {
+  const source = imageSourceOf(args, platform);
+  if (!source.ok) return source;
+  const { name, path } = source.value;
+  const bytes = source.value.bytes ?? opts.imageFiles?.[path];
+  if (!bytes) return failOutcome(imageReadFailureText(name, 'The file does not exist.'));
+  const checked = checkImageFile(name, bytes);
+  if (!checked.ok) return checked;
+  const { format } = checked.value;
+  try {
+    const delays = format === 'gif' ? gifFrameDelays(bytes) : [];
+    const images = (opts.decodeImage ?? decodeInCore)(bytes, format, delays.length > 1);
+    if (images.length === 0) return failOutcome(damagedImageText(name));
+    const frames = images.map((img) => {
+      if (format === 'jpeg') return { width: img.width, height: img.height, data: { format: 'jpeg' as const, bytes } };
+      const { raw, hasAlpha } = rgbaToLossless(img);
+      return { width: img.width, height: img.height, data: { format: 'lossless' as const, hasAlpha, zlib: (opts.deflate ?? zlibStored)(raw) } };
+    });
+    // Como o renderer: os bytes do `data` não têm data de arquivo.
+    const modified = source.value.bytes ? {} : { modified: opts.now ?? 1000 };
+    return okOutcome({ kind: 'image', name, path, ...modified, format, frames, ...(format === 'gif' ? { delays: frames.map((_, i) => delays[i] ?? 0) } : {}) });
+  } catch {
+    return failOutcome(damagedImageText(name));
+  }
+}
 
 const errorResult = (text: string): McpToolResult => ({ content: [{ type: 'text', text }], isError: true });
 
@@ -129,12 +187,15 @@ export function createMcpHarness(start: DocumentEditorState, opts: McpHarnessOpt
   let history = emptyHistory<DocumentEditorState>(HARNESS_UNDO_LIMIT);
   let file = untitledFile(1);
   let playing = false;
+  // O passo do histórico só guarda o nome da linha; o undo() devolve a ação.
+  const actions: StepAction[] = [];
 
   const world = (): McpWorld => ({ documents: [{ id: 1, file, editor }], front: 1 });
 
   /** App.checkpoint: grava o estado de antes como um passo e marca o documento. */
   const checkpoint = (action: StepAction, before: DocumentEditorState, replay?: readonly ReplayOp[]): void => {
     history = record(history, before, { ...stepRecord(action), ...(replay ? { replay } : {}) });
+    actions.push(action);
     file = markChanged(file);
   };
 
@@ -192,13 +253,76 @@ export function createMcpHarness(start: DocumentEditorState, opts: McpHarnessOpt
     return { action: e.action, recorded };
   }
 
-  // ---- As seis portas ----
+  // ---- Slides (App.mcpSlides) ----
+
+  /** App.pickScreen e App.runScreenEdit: sai da tela (leaveScreen), aplica na que fica atual e entra nela (enterScreen); as mães recolhidas se abrem. */
+  function enterSlide(left: ScreenLeave, next: Doc, forget: string | null): void {
+    const session = editor.screens ?? initialScreenSession();
+    const memory = new Map(left.memory);
+    if (forget !== null) memory.delete(forget);
+    const collapsed = revealScreens(next, session.collapsed, [currentScreen(next)!.id]);
+    const scenes = new Map(left.scenes);
+    scenes.delete(editor.scenes.ids[editor.scenes.current]!);
+    editor = { ...editor, real: next, sceneMemory: scenes, symbolLevels: [], symbolMemory: left.symbols, stage: enterScreen(next, editor.scenes, memory), screens: { ...session, picked: true, choice: null, memory, collapsed } };
+  }
+
+  function leaveSlide(): ScreenLeave {
+    const root = sceneView(editor.real, editor.scenes.current);
+    const session = { root, levels: editor.symbolLevels, state: editorFramesState(editor), memory: editor.symbolMemory };
+    return leaveScreen(session, editor.scenes, editor.sceneMemory, (editor.screens ?? initialScreenSession()).memory);
+  }
+
+  function callSlide(name: string, args: Readonly<Record<string, unknown>>, busy: McpBusy | null): McpHarnessCall {
+    const env = (b: McpBusy | null) => ({ busy: b, fileBusy: false });
+    let out = runSlideTool(world(), env(busy), name, args)!;
+    if (out.ok && out.value.kind === 'stopFirst') {
+      playing = false;
+      out = runSlideTool(world(), env(null), name, args)!;
+    }
+    let step: StepAction | null = null;
+    let recorded: DocumentEditorState | null = null;
+    if (out.ok) {
+      const e = out.value;
+      if (e.kind === 'select') {
+        const session = editor.screens ?? initialScreenSession();
+        if (currentScreen(editor.real)!.id === e.id && editor.symbolLevels.length === 0) {
+          const collapsed = revealScreens(editor.real, session.collapsed, [e.id]);
+          if (collapsed !== session.collapsed || !session.picked || session.choice) editor = { ...editor, screens: { ...session, picked: true, choice: null, collapsed } };
+        } else {
+          playing = false;
+          const left = leaveSlide();
+          enterSlide(left, switchScreen(left.real, e.id), null);
+        }
+      } else if (e.kind === 'rename') {
+        const renamed = renameScreen(editor.real, e.edit.id, screenById(e.edit.doc, e.edit.id)!.name) as ScreenEdit;
+        recorded = editor;
+        step = renamed.action;
+        history = endMerge(history);
+        checkpoint(step, recorded);
+        editor = { ...editor, real: renamed.doc };
+      } else if (e.kind === 'tree') {
+        playing = false;
+        recorded = editor;
+        step = e.action;
+        history = endMerge(history);
+        checkpoint(step, recorded);
+        const left = leaveSlide();
+        const edit = e.make(left.real)!;
+        enterSlide(left, edit.doc, e.inserted ? edit.id : null);
+      }
+    }
+    return { result: slideResult(out, world()), step, recorded };
+  }
+
+  // ---- As sete portas ----
 
   function callEdit(name: string, args: Readonly<Record<string, unknown>>, busy: McpBusy | null): McpHarnessCall {
     // mcpActions.callEditTool: o arquivo do import_svg é conferido e lido antes da chamada.
     const svgFile: McpSvgFile | undefined = name === 'import_svg' && typeof args.path === 'string' ? (svgPathProblem(args.path, platform) ?? (svgFiles[args.path] ? { path: args.path, bytes: svgFiles[args.path]! } : { path: args.path, failure: 'unreadable' as const })) : undefined;
     const dxfFile: McpImportFile | undefined = name === 'import_dxf' && typeof args.path === 'string' ? (dxfPathProblem(args.path, platform) ?? (dxfFiles[args.path] ? { path: args.path, bytes: dxfFiles[args.path]! } : { path: args.path, failure: 'unreadable' as const })) : undefined;
-    const out = runEditTool(world(), { toolbar, objectDrawing, textAttrs, fonts, contactSensitive, now, busy, ...(svgFile ? { svgFile } : {}), ...(opts.svgRead && name === 'import_svg' ? { svgRead: opts.svgRead } : {}), ...(dxfFile ? { dxfFile } : {}), ...(opts.dxfRead && name === 'import_dxf' ? { dxfRead: opts.dxfRead } : {}) }, name, args) as McpOutcome<McpEdit>;
+    // Como o renderer: os argumentos são conferidos antes de qualquer leitura.
+    const imageRead = name === 'import_image' && checkToolArguments(MCP_EDIT_TOOLS.find((t) => t.name === name)!, args) === null ? readImageNow(args, platform, opts) : undefined;
+    const out = runEditTool(world(), { ...(imageRead ? { imageRead } : {}), toolbar, objectDrawing, textAttrs, fonts, contactSensitive, now, busy, ...(svgFile ? { svgFile } : {}), ...(opts.svgRead && name === 'import_svg' ? { svgRead: opts.svgRead } : {}), ...(dxfFile ? { dxfFile } : {}), ...(opts.dxfRead && name === 'import_dxf' ? { dxfRead: opts.dxfRead } : {}) }, name, args) as McpOutcome<McpEdit>;
     let step: StepAction | null = null;
     let recorded: DocumentEditorState | null = null;
     if (out.ok) {
@@ -286,6 +410,7 @@ export function createMcpHarness(start: DocumentEditorState, opts: McpHarnessOpt
       if (isTimelineTool(name)) return callTimeline(name, args, effective);
       if (isFileTool(name)) return callFile(name, args, effective);
       if (isFontTool(name)) return callFont(name, args, effective);
+      if (isSlideTool(name)) return callSlide(name, args, effective);
       if (name === 'capture_stage') return callCapture(args);
       const outcome = runReadTool(world(), name, args);
       return { result: outcome === null ? errorResult(`Unknown tool: ${name}`) : outcomeResult(outcome), step: null, recorded: null };
@@ -294,6 +419,16 @@ export function createMcpHarness(start: DocumentEditorState, opts: McpHarnessOpt
     world,
     saved: () => savedDocumentOf(editor),
     playing: () => playing,
+    undo() {
+      playing = false;
+      const result = undo(history, editor);
+      if (!result) return null;
+      const undone = undoneSteps(history, result.history, result.present);
+      const kept = keepTweenSymbols(result.present.real, undone.map((u) => ({ before: u.before.real, after: u.after.real, ...(u.step.keepsLibrary ? { keepsLibrary: true as const } : {}) })));
+      editor = { ...result.present, real: keepCounters(editor.real, kept) };
+      history = result.history;
+      return actions.pop() ?? null;
+    },
     undoAll() {
       playing = false;
       let present = editor;

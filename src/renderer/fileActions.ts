@@ -74,7 +74,7 @@ export interface FileActionsDeps {
   /** O documento novo começa com o último Preview Mode escolhido (preferência do programa); ausente = o de fábrica. */
   newDocumentView?(doc: Doc): Doc;
   /** Preferences > Text > Show for missing fonts; ausente = ligada (a janela Font Mapping abre com a fonte que falta). */
-  showForMissingFonts?(): boolean;
+  showForMissingFonts?(missing: readonly string[], fileName: string): boolean;
   /** Linhas para o painel Output (as notas do arquivo aberto, como os primitivos que viraram Drawing Object). */
   output?(lines: readonly string[]): void;
   /** Show font names in English (Preferences > Text): os nomes das listas da janela Font Mapping. */
@@ -177,7 +177,7 @@ export interface FileActions {
     /** Uma ação de arquivo rodando (busy) ou um aviso, pergunta ou janela do sistema aberta (prompt). */
     busy(): boolean;
     /** startUntitled com { ...newDocumentDefaults(), ...change }; devolve o id do documento novo (o da frente). */
-    newDocument(change: DocumentPropertiesChange): number;
+    newDocument(change: DocumentPropertiesChange, request: NewDocumentRequest): number;
     /** rememberOpenFolder(path); alreadyOpen → activate(id, 'open'); senão loadQuiet(path) e a aba nova (openDocument + Open Recent), sem aviso do .fla. Segura `busy` até o fim. */
     open(path: string, alreadyOpen: number | null): Promise<McpOutcome<McpFileDone>>;
     /** documentText(target(id).saved()) → writeFileChecked(path, text, overwrite); ok → setFile(markSaved) + Open Recent; falha → writeFailureText(path, 'save', r). Segura `busy`. */
@@ -366,7 +366,7 @@ export function useFileActions(deps: FileActionsDeps): FileActions {
     const warnings: string[] = [];
     // Sem Show for missing fonts a janela não abre: vale o mapeamento lembrado ou a padrão, e a fonte nova que falta não entra na lista guardada.
     // O MCP abre sem janela nenhuma: é o mesmo caminho da preferência desligada (as que faltam voltam ao cliente).
-    if (openFontMappingAction(missing, quiet ? false : (d().showForMissingFonts?.() ?? true)) === 'dialog') {
+    if (openFontMappingAction(missing, quiet ? false : (d().showForMissingFonts?.(missing, name) ?? true)) === 'dialog') {
       const initial = fontMappingRows(missing, env.mapping, env.catalog);
       const answer = await askFontMapping(name, initial, env.catalog);
       // Ao abrir OK e Cancel fazem o mesmo (o original), menos o que os Load Font File... trouxeram: o Cancel os desfaz e nada é guardado; o OK guarda os arquivos.
@@ -694,8 +694,8 @@ export function useFileActions(deps: FileActionsDeps): FileActions {
       closeIo('home').close(id);
       return okOutcome({ document: id });
     },
-    newDocument(change) {
-      startUntitled(change);
+    newDocument(change, request) {
+      startUntitled(change, request);
       return d().documents().docs.current;
     },
     async open(path, alreadyOpen) {

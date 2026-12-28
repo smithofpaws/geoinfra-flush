@@ -4,8 +4,9 @@
 import { frameContentAt, pickableLayers, setFrameContent, type Doc, type FrameContent, type FrameElement } from './document';
 import { groupBounds, groupsOnly, hasShapeParts, isLocked, type FrameEdit, type FrameSelection } from './group';
 import type { Box } from './geometry';
+import type { StageKey } from './multiFrame';
 import type { StageEdit } from './multiLayer';
-import { isMultiFrame, placeStageSelection, stagePartFrame, stageParts, type PlacedSelection, type StagePart } from './selection';
+import { placeStageSelection, stagePartFrame, stageParts, type PlacedSelection, type StagePart } from './selection';
 
 export type ArrangeCommand = 'front' | 'forward' | 'backward' | 'back';
 /** Na ordem do menu: Bring to Front, Bring Forward, Send Backward, Send to Back. */
@@ -84,15 +85,16 @@ export function arrangeSelection(content: FrameContent, sel: FrameSelection | nu
   };
 }
 
-/** Os quatro do Arrange com a seleção do palco: um quadro só, algum elemento e nenhuma parte solta em nenhuma camada. */
+/** Os quatro do Arrange com a seleção do palco: algum elemento e nenhuma parte solta em nenhuma camada ou keyframe. */
 export function arrangeStageEnabled(sel: PlacedSelection | null): boolean {
   const parts = stageParts(sel);
-  return !!sel && !isMultiFrame(sel) && parts.every((p) => !hasShapeParts(p.selection)) && parts.some((p) => p.selection.groups.length > 0);
+  return !!sel && parts.every((p) => !hasShapeParts(p.selection)) && parts.some((p) => p.selection.groups.length > 0);
 }
 
 /**
- * Modify > Arrange com a seleção do palco: arrangeSelection em cada parte, na própria camada (ninguém troca de camada). current sempre
- * null (a atual não muda). null = desabilitado, ou nenhuma camada mudou (sem passo).
+ * Modify > Arrange com a seleção do palco: arrangeSelection em cada parte, na própria camada e keyframe (ninguém troca de lugar). current
+ * sempre null (a atual não muda). null = desabilitado, ou Bring Forward e Send Backward sem efeito (sem passo). Bring to Front e Send to Back
+ * sem efeito são um passo vazio, como no original.
  */
 export function arrangeStageSelection(doc: Doc, sel: PlacedSelection, cmd: ArrangeCommand): StageEdit | null {
   if (!arrangeStageEnabled(sel)) return null;
@@ -100,17 +102,19 @@ export function arrangeStageSelection(doc: Doc, sel: PlacedSelection, cmd: Arran
   const parts: StagePart[] = [];
   let changed = false;
   for (const part of stageParts(sel)) {
-    const content = frameContentAt(out, part.layer, sel.frame);
+    const at = stagePartFrame(sel, part);
+    const content = frameContentAt(out, part.layer, at);
     const edit = content && arrangeSelection(content, part.selection, cmd);
     if (!edit) {
       parts.push(part);
       continue;
     }
     changed = true;
-    out = setFrameContent(out, part.layer, sel.frame, edit.content);
+    out = setFrameContent(out, part.layer, at, edit.content);
     parts.push({ ...part, selection: edit.selection! });
   }
-  return changed ? { doc: out, selection: placeStageSelection(sel.frame, parts, sel.layer), current: null } : null;
+  if (changed) return { doc: out, selection: placeStageSelection(sel.frame, parts, sel.layer), current: null };
+  return cmd === 'front' || cmd === 'back' ? { doc, selection: sel, current: null } : null;
 }
 
 // ---- Lock e Unlock All ----
@@ -177,10 +181,14 @@ export function lockStageSelection(doc: Doc, sel: PlacedSelection | null): Stage
   return { doc: out, selection: null, current: null };
 }
 
-/** Unlock All habilitado: alguma camada de pickableLayers(frame) tem hasLockedElements no quadro, qualquer que seja a seleção. */
-export const unlockAllEnabled = (doc: Doc, frame: number): boolean =>
-  pickableLayers(doc.timelines[0]!, frame).some((layer) => {
-    const content = frameContentAt(doc, layer, frame);
+/** Os keyframes que o Unlock All alcança: os dados (Edit Multiple Frames) ou as camadas pegáveis do quadro. */
+const unlockKeys = (doc: Doc, frame: number, keys: readonly StageKey[] | undefined): readonly StageKey[] =>
+  keys ?? pickableLayers(doc.timelines[0]!, frame).map((layer) => ({ layer, frame }));
+
+/** Unlock All habilitado: algum keyframe ao alcance tem hasLockedElements, qualquer que seja a seleção. */
+export const unlockAllEnabled = (doc: Doc, frame: number, keys?: readonly StageKey[]): boolean =>
+  unlockKeys(doc, frame, keys).some((key) => {
+    const content = frameContentAt(doc, key.layer, key.frame);
     return !!content && hasLockedElements(content);
   });
 
@@ -189,15 +197,15 @@ export const unlockAllEnabled = (doc: Doc, frame: number): boolean =>
  * pickableLayers(frame); a seleção é placeStageSelection(frame, partes, current) com só os destravados, e current = a de
  * menor índice entre as camadas com destravado (e-layers-unlocked, -both-unlocked). null = nenhum travado.
  */
-export function unlockAllOnLayers(doc: Doc, frame: number): StageEdit | null {
+export function unlockAllOnLayers(doc: Doc, frame: number, keys?: readonly StageKey[]): StageEdit | null {
   let out = doc;
   const parts: StagePart[] = [];
-  for (const layer of pickableLayers(doc.timelines[0]!, frame)) {
-    const content = frameContentAt(doc, layer, frame);
+  for (const key of unlockKeys(doc, frame, keys)) {
+    const content = frameContentAt(out, key.layer, key.frame);
     const edit = content && unlockFrame(content);
     if (!edit) continue;
-    out = setFrameContent(out, layer, frame, edit.content);
-    parts.push({ layer, selection: edit.selection! });
+    out = setFrameContent(out, key.layer, key.frame, edit.content);
+    parts.push({ layer: key.layer, frame: key.frame, selection: edit.selection! });
   }
   if (parts.length === 0) return null;
   const current = Math.min(...parts.map((p) => p.layer));

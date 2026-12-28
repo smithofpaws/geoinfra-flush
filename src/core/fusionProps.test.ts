@@ -555,6 +555,39 @@ describe('tangência entre curva e reta', () => {
   });
 });
 
+describe('forma com pontos na meia grade e outra por cima', () => {
+  // Uma curva rasa e um retângulo na meia grade, com o retângulo (ou outra forma) por cima na grade de twips; `k` escala todos os pontos.
+  type Turn = (x: number, y: number) => TwipPoint;
+  const upright: Turn = (x, y) => [x, y];
+  const TURNS: readonly (readonly [string, Turn])[] = [['espelhada', (x, y) => [x, -y]], ['vertical', (x, y) => [y, x]], ['vertical espelhada', (x, y) => [-y, x]]];
+  type Top = (k: number, at: Turn) => FusionPiece;
+  const rectTop = (radius: number): Top => (k, at) => ({ kind: 'rect', box: [at(700 * k, 0), at(0, 20 * k)], radius, fill: RED, stroke: BLACK1 });
+  const scaled = (k: number, top: Top, at: Turn = upright, baseStroke: FusionStroke = BLACK1): FusionCase => ({
+    origin: [0, 0],
+    steps: [
+      step({ kind: 'layers', layers: [{ loops: [{ start: at(0, 0), segments: [{ to: at(700 * k, 0), control: at(0, 60 * k) }, { to: at(0, 0) }] }], rule: 'nonzero', fill: BLUE }] }, 'halfTwip'),
+      step({ kind: 'rect', box: [at(0, 0), at(700 * k, 20 * k)], radius: 0, fill: RED, stroke: baseStroke }, 'halfTwip'),
+      step(top(k, at)),
+    ],
+  });
+  const SCALES = [1, 2, 3, 4, 5, 8, 10, 16, 20];
+
+  it('a forma na meia grade e o retângulo por cima fecham em todos os tamanhos e raios', () => {
+    for (const k of SCALES) for (const radius of [0, 1, 2, 5]) expect(runFusionCase(scaled(k, rectTop(radius))), `${k}x, raio ${radius}`).toEqual([]);
+  });
+
+  it('espelhada, na vertical, com oval, com linha e com traço de outra cor: também fecham', () => {
+    const ovalTop: Top = (k, at) => ({ kind: 'oval', box: [at(0, 0), at(700 * k, 20 * k)], fill: RED, stroke: BLACK1 });
+    const lineTop: Top = (k, at) => line(at(0, 20 * k), at(700 * k, 20 * k));
+    for (const k of SCALES) {
+      for (const [name, at] of TURNS) expect(runFusionCase(scaled(k, rectTop(0), at)), `${k}x, ${name}`).toEqual([]);
+      expect(runFusionCase(scaled(k, ovalTop)), `${k}x, oval`).toEqual([]);
+      expect(runFusionCase(scaled(k, lineTop)), `${k}x, linha`).toEqual([]);
+      expect(runFusionCase(scaled(k, rectTop(0), upright, GREEN1)), `${k}x, traço verde`).toEqual([]);
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Os contraexemplos fixos
 // ---------------------------------------------------------------------------------------------------------------------
@@ -570,9 +603,9 @@ interface Counterexample {
 }
 
 /**
- * Achados e CORRIGIDOS: o `runFusionCase` dá [] (K1 a K25). As correções, todas dentro do `mergePieces` e do `snappedIntersect` e sem mudar nenhum cenário comparado com o original: o lado de
+ * Achados e CORRIGIDOS: o `runFusionCase` dá [] (K1 a K36, K38 e K40). As correções, todas dentro do `mergePieces` e do `snappedIntersect` e sem mudar nenhum cenário comparado com o original: o lado de
  * cada pedaço vem do próprio pedaço (K1, K9, K11, K17); o corte rente a uma ponta e o cruzamento exato num ângulo raso são um corte só (K14 a K16, K18 a K22); o encontro em T vale só onde a
- * reta passa pela célula da grade (K25); dois pedaços da forma nova no mesmo lugar somam os lados (K7, K23, K24).
+ * reta passa pela célula da grade (K25); dois pedaços da forma nova no mesmo lugar somam os lados (K7, K23, K24); o corte num vértice que já existe fica no vértice (K38).
  */
 const COUNTEREXAMPLES: readonly Counterexample[] = [
   {
@@ -827,9 +860,30 @@ const COUNTEREXAMPLES: readonly Counterexample[] = [
     what: 'K36 (rodada longa de 2026-12-02 depois do K34 e do K35; corrigido: o `closeSlivers` ganhou a passada da lente fina, aresta direta de até 1,5 px): duas camadas na grade de meio twip, uma curva com os controles sobre a ponta e uma curva que sai tangente à outra; o planar (estágio da peça) deixa o azul aberto em (-19,775, -4) e (-20, -4,95), a 1 px um do outro, então sem caminho de pedaços minúsculos para o `closeSlivers`',
     case: {"origin":[0,0],"steps":[{"piece":{"kind":"layers","layers":[{"loops":[{"start":[0,0],"segments":[{"to":[-400,-100],"control":[-400,0]},{"to":[-400,0]},{"to":[0,0]}]}],"rule":"nonzero","fill":"#ff0000"},{"loops":[{"start":[-400,-100],"segments":[{"to":[0,-100],"control":[-400,0]},{"to":[-1360,0]},{"to":[-400,-100],"control":[0,-100]}]}],"rule":"nonzero","fill":"#0000ff"}]},"grid":"halfTwip"},{"piece":{"kind":"rect","box":[[-400,0],[-380,20]],"radius":0,"fill":"#ff0000","stroke":{"color":"#000000","thickness":1}},"grid":"twip"}]},
   },
+  {
+    seed: 1183936070,
+    path: '37:0:1:2:0:1:0:2:1:1:3:2:2:2:2:2:2:2:2:2:2:2:2:2:2:3:4:0:3:0:0:0:2:5:3:7:7:8:7:7:3:3:3:5:5:7:3:3:6:6:7:7:3:3:3:3:3:3:3:3:3:3:3:3:3:3:3:3:3:4:5:5:5:5:7:7:7:7:7:7',
+    property: 'loops',
+    what: 'K38 (rodada longa de 2026-12-05, semente aleatória 1183936070, o 38º caso; corrigido: o corte num vértice que já existe fica no vértice): uma camada azul de uma curva rasa (0, 0)-(700, 0) com controle (0, 60) na meia grade, um retângulo de traço de 700 por 20 (meia grade) e outro igual com raio 1 e as pontas trocadas (grade de twips); a fusão do passo 2 deixava o vermelho aberto em (34,5, 1) e (0,5, 1) e o azul em (1,55, 1) e (21,75, 1). ',
+    case: {"origin":[0,0],"steps":[{"piece":{"kind":"layers","layers":[{"loops":[{"start":[0,0],"segments":[{"to":[700,0],"control":[0,60]},{"to":[0,0]}]}],"rule":"nonzero","fill":"#0000ff"}]},"grid":"halfTwip"},{"piece":{"kind":"rect","box":[[0,0],[700,20]],"radius":0,"fill":"#ff0000","stroke":{"color":"#000000","thickness":1}},"grid":"halfTwip"},{"piece":{"kind":"rect","box":[[700,0],[0,20]],"radius":1,"fill":"#ff0000","stroke":{"color":"#000000","thickness":1}},"grid":"twip"}]},
+  },
+  {
+    seed: 0,
+    path: null,
+    property: 'idempotent',
+    what: 'um vértice de meio twip a 0,025 px da reta y = 4,4 (contato por folga): o corte ficar nele dobrava a aresta nova, a aresta com traço de baixo saía duplicada e o azul não fechava',
+    case: {"origin":[0,0],"steps":[{"piece":{"kind":"rect","box":[[100,50],[13,88]],"radius":0,"fill":"#0000ff","stroke":{"color":"#000000","thickness":1}},"grid":"halfTwip"},{"piece":{"kind":"loops","loops":[{"start":[100,75],"segments":[{"to":[63,75],"control":[100,100]},{"to":[88,88]},{"to":[100,75]}]}],"rule":"nonzero","fill":"#ff0000"},"grid":"halfTwip"},{"piece":{"kind":"loops","loops":[{"start":[13,63],"segments":[{"to":[100,88],"control":[0,75]},{"to":[38,88]},{"to":[13,63]}]}],"rule":"nonzero","fill":"#0000ff"},"grid":"twip"}]},
+  },
+  {
+    seed: 0,
+    path: null,
+    property: 'loops',
+    what: 'varredura de 2026-12-24, tudo no twip (corrigido: o corte da curva que dobra fica no ramo do cruzamento): duas formas de uma curva e uma reta deixavam o azul aberto em (41,9, 38,85) e (43,75, 40,1), a 2,2 px um do outro',
+    case: {"origin":[0,0],"steps":[{"piece":{"kind":"loops","loops":[{"start":[1035,654],"segments":[{"to":[255,1142],"control":[1149,259]}]}],"rule":"nonzero","fill":"#0000ff"},"grid":"twip"},{"piece":{"kind":"loops","loops":[{"start":[1043,911],"segments":[{"to":[875,802],"control":[485,544]}]}],"rule":"nonzero","fill":"#ff0000"},"grid":"twip"}]},
+  },
 ];
 
-/** Achados ABERTOS: `it.fails` com a medida (continua falhando na propriedade dele). K31 e K33 fecharam no `closeSlivers`, o K34 na comparação da `idempotent` (2026-12-02), o K35 e o K36 na própria fusão (2026-12-05). Contraexemplo novo da rodada longa entra aqui como K37, K38... */
+/** Achados ABERTOS: `it.fails` com a medida (continua falhando na propriedade dele). K31 e K33 fecharam no `closeSlivers`, o K34 na comparação da `idempotent` (2026-12-02), o K35 e o K36 na própria fusão (2026-12-05) e o K38 no ponto de corte. Contraexemplo novo da rodada longa entra aqui no próximo K livre. */
 const OPEN_COUNTEREXAMPLES: readonly Counterexample[] = [
   {
     seed: 153,
@@ -838,12 +892,55 @@ const OPEN_COUNTEREXAMPLES: readonly Counterexample[] = [
     what: 'K37 (rodada longa de 2026-12-05, semente 153, o 14º caso, o mesmo do K36; já falha no HEAD das versões anteriores): três camadas na meia grade (vermelho, azul e verde; curvas com o controle sobre a ponta ou na outra ponta) e um retângulo de traço por cima; o planar (estágio da peça) deixa o vermelho aberto em (-20, 0) e (-20, -0,475), a 0,475 px um do outro; a passada da lente do closeSlivers não o fecha porque a aresta direta ficaria nua. ',
     case: {"origin":[0,0],"steps":[{"piece":{"kind":"layers","layers":[{"loops":[{"start":[0,0],"segments":[{"to":[-400,-100]},{"to":[-400,0],"control":[-400,0]}]}],"rule":"nonzero","fill":"#ff0000"},{"loops":[{"start":[0,0],"segments":[{"to":[-400,0],"control":[-400,-100]},{"to":[-400,0]},{"to":[0,0]}]}],"rule":"nonzero","fill":"#0000ff"},{"loops":[{"start":[-400,0],"segments":[{"to":[-440,0]},{"to":[-400,-100],"control":[0,-100]}]}],"rule":"nonzero","fill":"#00ff00"}]},"grid":"halfTwip"},{"piece":{"kind":"rect","box":[[-400,0],[-380,20]],"radius":0,"fill":"#ff0000","stroke":{"color":"#000000","thickness":1}},"grid":"twip"}]},
   },
+
   {
     seed: 1183936070,
-    path: '37:0:1:2:0:1:0:2:1:1:3:2:2:2:2:2:2:2:2:2:2:2:2:2:2:3:4:0:3:0:0:0:2:5:3:7:7:8:7:7:3:3:3:5:5:7:3:3:6:6:7:7:3:3:3:3:3:3:3:3:3:3:3:3:3:3:3:3:3:4:5:5:5:5:7:7:7:7:7:7',
+    path: '68:0:0:1:0:0:1:0:0:0:0:0:2:1:1:2:3:2:2:2:2:2:2:2:2:2:2:2:2:2:2:2:2:2:3:3:8:7:9:8:8:8:8:8:9:9:9:9:9:9:9:9:9:9:9:9:9:12:10:12:12:12:13:13:13:13:14:14:14:15:14:14:14:15:15:15:15:15:15:12:11:2:4:4:4:4:4:4:4:4:5:5:7:6:10:10:10:11:13:13:13:16:16:16:16:21:16:16:17:17:17:17:17:17:17:17:17:17:17:17:17:17',
+    property: 'idempotent',
+    what: 'K39 (rodada longa de 2026-12-24, semente 1183936070, o 69º caso; já falhava antes da correção do K38): uma curva fechada na meia grade e um caminho de traço por cima; fundir de novo troca de lado o azul de uma aresta entre (4,35, 17,45) e (5, 20)',
+    case: {"origin":[0,0],"steps":[{"piece":{"kind":"layers","layers":[{"loops":[{"start":[0,400],"segments":[{"to":[100,400],"control":[0,400]},{"to":[0,400],"control":[0,0]},{"to":[0,400]}]}],"rule":"nonzero","fill":"#0000ff"}]},"grid":"halfTwip"},{"piece":{"kind":"path","path":{"start":[0,400],"segments":[{"to":[0,0]},{"to":[100,400]},{"to":[100,0],"control":[0,400]},{"to":[0,2600]}]},"closed":false,"fill":null,"stroke":{"color":"#000000","thickness":1}},"grid":"twip"},{"piece":{"kind":"rect","box":[[0,400],[20,420]],"radius":0,"fill":"#ff0000","stroke":{"color":"#000000","thickness":1}},"grid":"halfTwip"}]},
+  },
+  {
+    seed: 713828568,
+    path: '135:0:2:4:3:2:2:3:2:2:2:2:3:1:2:1:1:1:1:7:8:7:7:7:7:10:7:8:6:8:8:10:10:9:10:10:10:10:10:10:10:17:18:17:18:18:18:18:18:18:18:18:18:18:18:18:18:18:8:8:10:10:10:10:10:14:8:9:9:9:9:9:9:9:9:9:9:9:9:9:9:9:9:9:9:9',
     property: 'loops',
-    what: 'K38 (rodada longa de 2026-12-05, semente aleatória 1183936070, o 38º caso; já falha no HEAD das versões anteriores): uma camada azul de uma curva rasa (0, 0)-(700, 0) com controle (0, 60) na meia grade, um retângulo de traço de 700 por 20 (meia grade) e outro igual com raio 1 e as pontas trocadas (grade de twips); a fusão do passo 2 deixa o vermelho aberto em (34,5, 1) e (0,5, 1) e o azul em (1,55, 1) e (21,75, 1). ',
-    case: {"origin":[0,0],"steps":[{"piece":{"kind":"layers","layers":[{"loops":[{"start":[0,0],"segments":[{"to":[700,0],"control":[0,60]},{"to":[0,0]}]}],"rule":"nonzero","fill":"#0000ff"}]},"grid":"halfTwip"},{"piece":{"kind":"rect","box":[[0,0],[700,20]],"radius":0,"fill":"#ff0000","stroke":{"color":"#000000","thickness":1}},"grid":"halfTwip"},{"piece":{"kind":"rect","box":[[700,0],[0,20]],"radius":1,"fill":"#ff0000","stroke":{"color":"#000000","thickness":1}},"grid":"twip"}]},
+    what: 'K41 (rodada longa de 2026-12-24, semente aleatória 713828568, o 136º caso): duas camadas no twip (vermelho e azul) com curvas de controle sobre a ponta; a peça (planar) deixa o vermelho aberto em (-5, 0) e (-4,8, 0), a 0,2 px um do outro',
+    case: {"origin":[0,0],"steps":[{"piece":{"kind":"layers","layers":[{"loops":[{"start":[760,100],"segments":[{"to":[760,100]},{"to":[-100,0],"control":[0,0]}]}],"rule":"nonzero","fill":"#ff0000"},{"loops":[{"start":[0,0],"segments":[{"to":[-100,100]},{"to":[0,-2220],"control":[-100,100]}]}],"rule":"nonzero","fill":"#0000ff"}]},"grid":"twip"},{"piece":{"kind":"path","path":{"start":[0,100],"segments":[{"to":[0,100]}]},"closed":false,"fill":null,"stroke":{"color":"#000000","thickness":1}},"grid":"twip"}]},
+  },
+  {
+    seed: 714516942,
+    path: '32:0:0:1:1:2:7:15:8:9:8:16:10:12:10:10:18:14:12:15:14:19:19:19:19:16:16:16:17:16:16:0:0:0:0:0:0:0:1:0:1:0:0:1:1:4:0:1:1:1:0:4:10:4:4:4:4:5:7:7:11:4:5:4:4:4:4:5:4:4:4:4:4:8:10:7:7:12:12:12:12:12:12:15:14:14:14:14:15:15:17:7:6:12:6:7:6:7:10:6:6:8:7:8:6:7:7:9:14:13:15:16:14:14:14:14:15:6:11:9:7:6:14:6:10:9:6:6:6:6:14:6:9:8:6:7:6:14:14:6:6:6:8:7:6:7:6:18:6:6:6:6:6:9:9:15:4:4:17:17:17:24:17:17:17:17:17:17:17:17:17:17:17:17:17:17:17:17',
+    property: 'loops',
+    what: 'K42 (rodada longa de 2026-12-24, semente aleatória 714516942, o 33º caso): dois laços vermelhos no twip com curvas de controle sobre a ponta; a peça (planar) deixa o vermelho aberto em (0, 65) e (0, 64,75), a 0,25 px um do outro',
+    case: {"origin":[0,0],"steps":[{"piece":{"kind":"loops","loops":[{"start":[0,1300],"segments":[{"to":[-100,0],"control":[0,1300]},{"to":[0,0]}]},{"start":[0,0],"segments":[{"to":[80,0],"control":[0,0]},{"to":[-100,2900],"control":[80,0]}]}],"rule":"nonzero","fill":"#ff0000"},"grid":"twip"},{"piece":{"kind":"path","path":{"start":[0,0],"segments":[{"to":[0,0],"control":[0,0]}]},"closed":false,"fill":null,"stroke":{"color":"#000000","thickness":1}},"grid":"twip"}]},
+  },
+  {
+    seed: 0,
+    path: null,
+    property: 'loops',
+    what: 'K44 (varredura de 2026-12-26, tudo no twip): um oval e um laço de uma reta e uma curva deixam o azul aberto em (34,25, 3,65) e (34,65, 6,3)',
+    case: {"origin":[0,0],"steps":[{"piece":{"kind":"oval","box":[[600,0],[700,500]],"fill":"#0000ff","stroke":null},"grid":"twip"},{"piece":{"kind":"loops","loops":[{"start":[436,278],"segments":[{"to":[692,352]},{"to":[775,78],"control":[340,329]}]}],"rule":"nonzero","fill":"#ff0000"},"grid":"twip"}]},
+  },
+  {
+    seed: 0,
+    path: null,
+    property: 'loops',
+    what: 'K45 (varredura de 2026-12-26, tudo no twip): um oval e um triângulo deixam o vermelho aberto em (4,35, 19,7) e (3,95, 16,5)',
+    case: {"origin":[0,0],"steps":[{"piece":{"kind":"oval","box":[[131,240],[79,420]],"fill":"#ff0000","stroke":null},"grid":"twip"},{"piece":{"kind":"loops","loops":[{"start":[76,280],"segments":[{"to":[103,720]},{"to":[500,400]}]}],"rule":"nonzero","fill":"#00cc00"},"grid":"twip"}]},
+  },
+  {
+    seed: 0,
+    path: null,
+    property: 'loops',
+    what: 'K46 (varredura de 2026-12-26, tudo no twip): uma curva chata que dobra sobre o lado de um retângulo deixa o azul aberto em (0, 5) e (0, 30)',
+    case: {"origin":[0,0],"steps":[{"piece":{"kind":"loops","loops":[{"start":[400,300],"segments":[{"to":[0,100]},{"to":[0,600],"control":[0,700]}]}],"rule":"nonzero","fill":"#0000ff"},"grid":"twip"},{"piece":{"kind":"rect","box":[[0,0],[600,800]],"radius":0,"fill":"#00cc00","stroke":null},"grid":"twip"}]},
+  },
+  {
+    seed: 0,
+    path: null,
+    property: 'loops',
+    what: 'K47 (varredura de 2026-12-26, tudo no twip): um retângulo e uma lente com os lados trocados deixam o azul aberto em (15, 11,55) e (5, 15)',
+    case: {"origin":[0,0],"steps":[{"piece":{"kind":"rect","box":[[300,200],[100,700]],"radius":0,"fill":"#0000ff","stroke":null},"grid":"twip"},{"piece":{"kind":"path","path":{"start":[800,0],"segments":[{"to":[100,300],"control":[700,100]},{"to":[400,200],"control":[800,700]},{"to":[100,300]}]},"closed":true,"fill":"#0000ff","stroke":null},"grid":"twip"}]},
   },
 ];
 

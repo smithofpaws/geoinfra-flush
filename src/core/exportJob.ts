@@ -5,14 +5,18 @@
 // (da interface e do MCP) e o que fazer com o resultado depois de um Yes (exportFinish) também são daqui.
 
 import type { Doc } from './document';
-import type { GifExportOptions } from './exportDialog';
-import type { ExportRequest, ExportSource } from './exportImage';
+import { documentHasVideo, videosLeftOut } from './embeddedVideo';
+import { movieFrameSource } from './scenePlay';
+import { exportFrameVideoWants, frameVideoIds, videoFrameBytes, videoItemOf, type VideoWant } from './videoFrames';
+import { FACTORY_SLIDE_SECONDS, minSlideSeconds, type GifExportOptions } from './exportDialog';
+import { exportFrameOf, type ExportRequest, type ExportSource } from './exportImage';
 import { IMAGE_PROGRESS_TITLE, imageStepsTotal } from './exportImageFile';
 import type { HatchConversionReport } from './hatchConvert';
 import { emptyAnimatedGif, GIF_PROGRESS_TITLE, gifMovieOf, gifStepsTotal } from './gifExport';
 import { HTML_PROGRESS_TITLE, htmlStepsTotal, type HtmlExportOptions, type HtmlExportReport } from './htmlCanvas/exportHtml';
 import type { RgbaImage } from './png';
 import type { PublishSettings } from './publish';
+import { slideMovieFrame, slideMovieOf, type SlideMovie } from './slideMovie';
 import type { SoundReplacement } from './swfSoundPlan';
 import { SWF_PROGRESS_TITLE, swfStepsTotal } from './swfExport';
 import type { FontMappingPrefs, FontStyleName } from './text/fonts';
@@ -22,14 +26,18 @@ import type { VideoSound, VideoSoundLoss } from './videoSound';
 
 /** O que o Worker exporta: o documento como o Save o grava (cópia do postMessage, só leitura) e as opções que a janela de opções confirmou. */
 export type ExportJob =
-  | { readonly kind: 'gif'; readonly doc: Doc; readonly options: GifExportOptions }
-  | { readonly kind: 'video'; readonly doc: Doc; readonly format: VideoFormat; readonly size: VideoSize; readonly quality: number; readonly sound: VideoSound }
+  /** `slideSeconds`: o tempo por slide de uma apresentação (slideMovieOfJob). */
+  | { readonly kind: 'gif'; readonly doc: Doc; readonly options: GifExportOptions; readonly slideSeconds?: number }
+  | { readonly kind: 'video'; readonly doc: Doc; readonly format: VideoFormat; readonly size: VideoSize; readonly quality: number; readonly sound: VideoSound; readonly slideSeconds?: number }
   /**
    * Export Movie, Publish, Test Movie, Test Scene, Publish Preview e o MCP. `built`: o arquivo que o Worker já montou deste documento (createSwfMemo); o Worker só
    * monta as faces de dispositivo (exportSwf, deps.built).
    */
   | { readonly kind: 'swf'; readonly doc: Doc; readonly settings: PublishSettings; readonly deviceFaces: boolean; readonly built?: Uint8Array }
-  /** Export Image e o MCP. `source` é tirado de `doc` (o clone do postMessage guarda a identidade dentro da mensagem: a Timeline não vai duas vezes). */
+  /**
+   * Export Image e o MCP. `source` é tirado de `doc` (o clone do postMessage guarda a identidade dentro da mensagem: a Timeline não vai duas vezes); num slide, as timelines
+   * e a Library das telas (`source.slide`) também são as do documento.
+   */
   | { readonly kind: 'image'; readonly doc: Doc; readonly source: ExportSource; readonly request: ExportRequest }
   /** Export HTML Canvas e o MCP. `player` = o código do player da página (o build do módulo virtual; o Worker não importa o Vite). */
   | { readonly kind: 'html'; readonly doc: Doc; readonly options: HtmlExportOptions; readonly player: string };
@@ -57,9 +65,20 @@ export type ToExportWorker =
       /** false = como numa máquina sem encoder de áudio (só a sonda do e2e). */
       readonly audio?: false;
     }
-  | { readonly type: 'gate'; readonly state: GateState };
+  | { readonly type: 'gate'; readonly state: GateState }
+  /** O quadro de vídeo que o Worker pediu (null = não se decodifica). `n` = o número desta entrega. */
+  | { readonly type: 'videoFrame'; readonly mediaId: string; readonly frame: number; readonly image: VideoImage | null; readonly n: number };
+
+/** O ImageBitmap de um quadro, com a borda de 1 px repetida; opaco para o core. */
+export interface VideoImage {
+  readonly width: number;
+  readonly height: number;
+}
 
 export type FromExportWorker =
+  /** Os quadros de vídeo que o próximo desenho e os seguintes pedem: a janela decodifica e transfere cada um. */
+  /** `seen` = o número da última entrega que o Worker processou (0 no começo). */
+  | { readonly type: 'video'; readonly wants: readonly VideoWant[]; readonly seen: number }
   | { readonly type: 'progress'; readonly done: number; readonly total: number }
   /** bytes null só no vídeo parado antes do 1º quadro; o GIF sempre traz bytes (inclusive o GIF sem imagem do Yes antes da 1ª imagem). */
   | {
@@ -135,13 +154,62 @@ export function exportProgressTitle(job: ExportJob): string {
   return VIDEO_TITLES[job.format].progress;
 }
 
+/** O filme de slides de um trabalho de GIF ou vídeo; null num documento comum. Sem `slideSeconds` numa apresentação: o tempo de fábrica. */
+export function slideMovieOfJob(job: Extract<ExportJob, { kind: 'gif' | 'video' }>): SlideMovie | null {
+  return slideMovieOf(job.doc, job.slideSeconds ?? Math.max(FACTORY_SLIDE_SECONDS, minSlideSeconds(job.doc.frameRate)));
+}
+
+/**
+ * Os quadros de vídeo que o quadro `frame` (a partir de 0) do filme pede e, depois deles, os dos `ahead` seguintes que cabem inteiros em `bytes`, sem
+ * repetir. `now` = quantos são os do próprio quadro (os primeiros da lista), os que o desenho espera: vão sempre todos. Sem vídeo no documento, vazio.
+ */
+export function movieVideoWants(doc: Doc, slides: SlideMovie | null, frame: number, frameCount: number, ahead: number, bytes = Infinity): { readonly wants: readonly VideoWant[]; readonly now: number } {
+  const media = doc.media;
+  if (!media || !documentHasVideo(doc)) return { wants: [], now: 0 };
+  const out = new Map<string, VideoWant>();
+  let now = 0;
+  let used = 0;
+  for (let k = frame; k <= frame + ahead && k < frameCount; k++) {
+    const frames = slides ? slideMovieFrame(doc, slides, k).screens.map((s) => s.frame) : [exportFrameOf(movieFrameSource(doc, k))];
+    const added = new Map<string, VideoWant>();
+    for (const f of frames) for (const want of exportFrameVideoWants(f, media)) if (!out.has(`${want.mediaId}:${want.frame}`)) added.set(`${want.mediaId}:${want.frame}`, want);
+    const cost = [...added.values()].reduce((sum, want) => sum + videoFrameBytes(videoItemOf(media, want.mediaId)!.stream), 0);
+    if (k !== frame && used + cost > bytes) break;
+    used += cost;
+    for (const [key, want] of added) out.set(key, want);
+    if (k === frame) now = out.size;
+  }
+  return { wants: [...out.values()], now };
+}
+
+/**
+ * Quantos vídeos o arquivo deste pedido não leva: SWF e HTML Canvas, os do documento em uso; SVG, os que o quadro (ou cada tela do slide) mostra;
+ * os outros, 0.
+ */
+export function jobVideosLeftOut(job: ExportJob): number {
+  if (job.kind === 'swf' || job.kind === 'html') return videosLeftOut(job.doc, job.kind);
+  if (job.kind !== 'image' || job.request.format !== 'svg') return 0;
+  const sources = job.source.slide ? job.source.slide.map((part) => part.source) : [job.source];
+  return new Set(sources.flatMap((source) => [...frameVideoIds(exportFrameOf(source))])).size;
+}
+
+/** Os quadros de vídeo de uma imagem (o quadro da fonte ou as telas do slide). */
+export function sourceVideoWants(source: ExportSource): readonly VideoWant[] {
+  const frames = source.slide ? source.slide.map((part) => exportFrameOf(part.source)) : [exportFrameOf(source)];
+  const media = source.media ?? source.slide?.[0]?.source.media;
+  if (!media) return [];
+  const out = new Map<string, VideoWant>();
+  for (const f of frames) for (const want of exportFrameVideoWants(f, media)) out.set(`${want.mediaId}:${want.frame}`, want);
+  return [...out.values()];
+}
+
 /** Os passos do pedido, o total da barra: gifStepsTotal, os quadros do vídeo, swfStepsTotal (com as faces do Test Movie) e imageStepsTotal. */
 export function exportStepsTotal(job: ExportJob): number {
-  if (job.kind === 'gif') return gifStepsTotal(gifMovieOf(job.doc, job.options));
+  if (job.kind === 'gif') return gifStepsTotal(gifMovieOf(job.doc, job.options, slideMovieOfJob(job)));
   if (job.kind === 'swf') return swfStepsTotal(job.doc, job.deviceFaces);
   if (job.kind === 'image') return imageStepsTotal(job.request);
   if (job.kind === 'html') return htmlStepsTotal(job.doc, job.options.includeSound);
-  return videoMovieOf(job.doc, job.format, job.size, job.quality).frameCount;
+  return videoMovieOf(job.doc, job.format, job.size, job.quality, slideMovieOfJob(job)).frameCount;
 }
 
 /**
@@ -160,7 +228,7 @@ export function exportFinish(state: ExportProgressState, kind: ExportJob['kind']
  * O SWF, a imagem e o vídeo não têm bytes (nenhum arquivo); o GIF sempre grava, então vai o GIF sem imagem (como o original deixa o começo do arquivo).
  */
 export function stoppedBeforeStart(job: ExportJob): { readonly bytes: Uint8Array | null; readonly frames: number; readonly complete: false } {
-  const bytes = job.kind === 'gif' ? emptyAnimatedGif(gifMovieOf(job.doc, job.options)) : null;
+  const bytes = job.kind === 'gif' ? emptyAnimatedGif(gifMovieOf(job.doc, job.options, slideMovieOfJob(job))) : null;
   return { bytes, frames: 0, complete: false };
 }
 

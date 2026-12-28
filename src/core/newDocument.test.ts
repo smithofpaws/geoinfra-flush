@@ -317,3 +317,12 @@ describe('New Document: o documento e o que a janela lembra', () => {
     expect(JSON.stringify(base)).toBe(before);
   });
 });
+
+describe('a apresentação pedida pelo MCP', () => {
+  it('a apresentação pedida pelo MCP é presentation > slide1, com o slide1 atual e as medidas dadas', () => {
+    const doc = newDocumentFrom({ kind: 'presentation' }, 'Untitled-1', { ...FACTORY_DOCUMENT_DEFAULTS, width: 800, height: 600, frameRate: 30, backgroundColor: '#112233' });
+    expect(doc.screens!.screens.map((s) => s.name)).toEqual(['presentation', 'slide1']);
+    expect(doc.screens!.screens.find((s) => !s.timeline)!.name).toBe('slide1');
+    expect(doc).toMatchObject({ width: 800, height: 600, frameRate: 30, backgroundColor: '#112233' });
+  });
+});

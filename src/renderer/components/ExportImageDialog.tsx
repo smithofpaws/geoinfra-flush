@@ -3,6 +3,7 @@ import {
   checkAnimation,
   checkQuality,
   checkResolution,
+  checkSlideSeconds,
   chooseInclude,
   COLORS_LABELS,
   FILTER_LABELS,
@@ -10,6 +11,7 @@ import {
   INCLUDE_LABELS,
   matchScreen,
   openExportFields,
+  SLIDE_SECONDS_LABEL,
   typeHeight,
   typeResolution,
   typeWidth,
@@ -44,10 +46,11 @@ export function ExportImageDialog({ request }: { request: ExportOptionsRequest }
   const [gifSmooth, setGifSmooth] = useState(request.gif.smooth);
   const [gifDither, setGifDither] = useState(request.gif.dither);
   const [animation, setAnimation] = useState(String(request.gif.animation));
+  const [seconds, setSeconds] = useState(String(request.slides?.seconds ?? ''));
   const alertOpen = useRef(false);
   const closed = useRef(false);
 
-  const state = { fields, colors, filter, interlaced, smooth, dither, quality, progressive, gifColors, gifInterlace, gifTransparent, gifSmooth, gifDither, animation };
+  const state = { fields, colors, filter, interlaced, smooth, dither, quality, progressive, gifColors, gifInterlace, gifTransparent, gifSmooth, gifDither, animation, seconds };
   const latest = useRef(state);
   latest.current = state;
 
@@ -70,8 +73,13 @@ export function ExportImageDialog({ request }: { request: ExportOptionsRequest }
       // A Resolution confere primeiro, depois o Animation (decisão 11).
       const loops = checkAnimation(s.animation);
       if (!loops.ok) return void (await warn(loops.alert));
+      const perSlide = request.slides ? checkSlideSeconds(s.seconds, request.slides.fps) : null;
+      if (perSlide && !perSlide.ok) return void (await warn(perSlide.alert));
       closed.current = true;
-      request.answer({ gif: { resolution: res.resolution, colors: s.gifColors, interlace: s.gifInterlace, transparent: s.gifTransparent, smooth: s.gifSmooth, dither: s.gifDither, animation: loops.animation } });
+      request.answer({
+        gif: { resolution: res.resolution, colors: s.gifColors, interlace: s.gifInterlace, transparent: s.gifTransparent, smooth: s.gifSmooth, dither: s.gifDither, animation: loops.animation },
+        ...(perSlide ? { slideSeconds: perSlide.seconds } : {}),
+      });
       return;
     }
     if (isPng) {
@@ -164,6 +172,12 @@ export function ExportImageDialog({ request }: { request: ExportOptionsRequest }
                   <option key={String(i.value)} value={String(i.value)}>{i.label}</option>
                 ))}
               </select>
+              {request.slides && (
+                <>
+                  <span className="exp-label">{SLIDE_SECONDS_LABEL}</span>
+                  <div className="exp-row">{text('secondsPerSlide', seconds, setSeconds)}</div>
+                </>
+              )}
               <span />
               <div className="exp-checks exp-checks-gif">
                 {check('interlace', 'Interlace', gifInterlace, setGifInterlace)}

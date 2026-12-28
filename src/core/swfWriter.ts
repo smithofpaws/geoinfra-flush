@@ -1264,7 +1264,7 @@ export function swfBitmapDataOf(
   const out = new Map<string, SwfBitmapData>();
   for (const id of swfMovieBitmaps(movie)) {
     const item = doc.media?.find((m): m is BitmapItem => m.kind === 'bitmap' && m.id === id);
-    if (item) out.set(id, planData(swfBitmapPlan(item, s.jpegQuality, () => pixels(item)), deflate));
+    if (item) out.set(id, planData(swfBitmapPlan(item, s, () => pixels(item)), deflate));
   }
   return out;
 }

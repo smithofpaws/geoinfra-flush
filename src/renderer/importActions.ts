@@ -73,7 +73,8 @@ export interface Loaded {
   readonly name: string;
   readonly path: string;
   readonly bytes: Uint8Array;
-  readonly modified: number;
+  /** Ausente nos bytes que não vêm de um arquivo. */
+  readonly modified?: number;
   readonly cls: ImportClass;
   /** O main recusou o arquivo sem lê-lo (passa do teto de bytes do formato): vira arquivo pulado, com o aviso do Import. */
   readonly tooLarge?: true;
@@ -98,7 +99,7 @@ export async function load(path: string): Promise<Loaded> {
 /** Decodifica um arquivo já classificado como imagem ou som; um WAV recusado (24 bits, 6 canais) é 'skipped'. */
 export async function decode(f: Loaded, inScope: boolean, target: 'stage' | 'library'): Promise<ImportedFile | 'skipped'> {
   const cls = f.cls;
-  const common = { name: f.name, path: f.path, modified: f.modified };
+  const common = { name: f.name, path: f.path, ...(f.modified !== undefined ? { modified: f.modified } : {}) };
   if (cls.kind === 'image') {
     const delays = cls.format === 'gif' ? gifFrameDelays(f.bytes) : [];
     // No grupo editado só entra o primeiro quadro, como um GIF comum; o decodificador compõe os outros quadros.

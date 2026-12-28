@@ -7,7 +7,7 @@ import { IDENTITY, compose, translation, type Matrix } from './affine';
 import { MISSING_BITMAP_FILL_COLOR } from './bitmapFill';
 import { applyColorEffects } from './colorEffect';
 import type { Doc, FrameContent, FrameElement, Keyframe, Layer, Screen, SymbolItem, Timeline } from './document';
-import type { ExportSource } from './exportImage';
+import type { ExportSource, SlideScreenSource } from './exportImage';
 import { curveSeg, lineSeg, segmentBounds, quantize, type Box } from './geometry';
 import { transformGradient } from './gradient';
 import { bakeElement } from './group';
@@ -664,12 +664,34 @@ interface SourceDone {
   readonly report: HatchConversionReport;
 }
 const sourceMemo = new WeakMap<Timeline, WeakMap<readonly SymbolItem[], SourceDone>>();
+const slideMemo = new WeakMap<readonly SlideScreenSource[], { readonly source: ExportSource; readonly report: HatchConversionReport }>();
+
+/** O slide num passeio só: a hachura da Library e a de cada tela contam uma vez no aviso. Memo pela lista de telas (o arquivo e o SVG pedem a conversão um depois do outro). */
+function convertHatchSlide(source: ExportSource, slide: readonly SlideScreenSource[]): { readonly source: ExportSource; readonly report: HatchConversionReport } {
+  const hit = slideMemo.get(slide);
+  if (hit) return hit;
+  const library = source.library.length === 0 ? NO_LIBRARY : source.library;
+  const walk: Walk = { lookup: hatchLookupOf(library), scope: 'all', report: NO_HATCH_CONVERSION, shapes: new Map() };
+  const timelines = slide.map((part) => convertTimeline(walk, part.source.timeline));
+  const converted = convertLibrary(walk, library);
+  const symbols = converted === library ? source.library : converted;
+  const changed = converted !== library || timelines.some((t, i) => t !== slide[i]!.source.timeline);
+  const parts = slide.map((part, i) => ({ ...part, source: { ...part.source, timeline: timelines[i]!, library: symbols } }));
+  const own = slide.findIndex((part) => part.source.timeline === source.timeline);
+  const done = {
+    source: changed ? { ...source, timeline: own < 0 ? source.timeline : timelines[own]!, library: symbols, slide: parts } : source,
+    report: walk.report,
+  };
+  slideMemo.set(slide, done);
+  return done;
+}
 
 /**
  * A fonte do Export Image e da impressão: a timeline e a Library convertidas pelo mesmo passeio. Sem hachura: a MESMA fonte. Memo pela timeline e Library; a Library vazia é uma só
  * (quem monta a fonte de um documento sem Library põe um `[]` novo a cada chamada, e o memo da conversão errava sempre, uma vez por folha impressa).
  */
 export function convertHatchSource(source: ExportSource): { readonly source: ExportSource; readonly report: HatchConversionReport } {
+  if (source.slide) return convertHatchSlide(source, source.slide);
   const library = source.library.length === 0 ? NO_LIBRARY : source.library;
   let done = sourceMemo.get(source.timeline)?.get(library);
   if (!done) {

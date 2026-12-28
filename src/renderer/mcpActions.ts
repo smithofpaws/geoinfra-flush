@@ -9,6 +9,8 @@ import { planCapture } from '../core/mcp/capture';
 import { editResult, type McpEdit, type McpDxfRead, type McpEditEnv, type McpImportFile, type McpSvgFile, type McpSvgRead } from '../core/mcp/edit';
 import { dxfPathProblem } from '../core/mcp/importDxf';
 import { svgPathProblem } from '../core/mcp/importSvg';
+import { readMcpImage, type McpImageIo } from '../core/mcp/importImage';
+import { classifyImportFile } from '../core/importMedia';
 import { DXF_MAX_BYTES, readDxf, readDxfBytes } from '../core/dxf/dxfImport';
 import { dxfTextFaces } from '../core/dxf/dxfPlacement';
 import { MCP_EDIT_TOOLS, isEditTool } from '../core/mcp/editTools';
@@ -29,14 +31,29 @@ import { mcpListenConfig, type McpServerStatus } from '../core/mcp/settings';
 import { MCP_READ_TOOLS, checkToolArguments } from '../core/mcp/tools';
 import { savedDoc, type McpOutcome, type McpOpenDocument, type McpWorld } from '../core/mcp/world';
 import type { TextToolAttributes } from '../core/text/textTool';
-import { exportPngOfPlan } from './exportImage';
+import { exportPngOfPlan, exportPngOfSlide } from './exportImage';
+import { ensureBitmaps } from './bitmapCache';
+import { decode } from './importActions';
+import { slideResult, type McpSlideEdit } from '../core/mcp/slides';
+import { MCP_SLIDE_TOOLS, isSlideTool } from '../core/mcp/slideTools';
+import type { NewDocumentRequest } from '../core/newDocument';
 import { readSvg, readSvgBytes } from '../core/svg/svgImport';
 import { svgTextFaces } from '../core/svg/svgTextPlacement';
 import { ensureFontFaces, ensureFonts, ensureRunFont, fontEnvironment, loadedFontCatalog, refreshFontCatalog } from './fontCache';
 import { APP_NAME } from '../core/packaging';
 
 /** O que o renderer lê antes da chamada de edição (arquivos e leituras de SVG e DXF), para o env da ferramenta. */
-export type McpPreRead = Pick<McpEditEnv, 'svgFile' | 'svgRead' | 'dxfFile' | 'dxfRead'>;
+export type McpPreRead = Pick<McpEditEnv, 'svgFile' | 'svgRead' | 'dxfFile' | 'dxfRead' | 'imageRead'>;
+
+/** A E/S do import_image: o arquivo pelo main e os pixels pelo mesmo decodificador do Import, com todos os quadros. */
+const imageIo: McpImageIo = {
+  read: (path, maxBytes) => window.host.readImportFile(path, maxBytes),
+  decode: async (file) => {
+    const made = await decode({ ...file, cls: classifyImportFile(file.name, file.bytes) }, false, 'library');
+    if (made === 'skipped' || made.kind !== 'image') throw new Error('não é imagem');
+    return made;
+  },
+};
 
 export interface McpActionsDeps {
   /** O McpWorld de agora: documentTabs + parked(id).editor + a foto estável do da frente. */
@@ -47,6 +64,8 @@ export interface McpActionsDeps {
   textAttrs(args: Readonly<Record<string, unknown>>): McpOutcome<TextToolAttributes>;
   /** O App roda runTimelineTool com o estado de agora e, se ok, aplica ('state' e 'document', applyMcpTimeline). null = não é da Timeline. */
   timeline(name: string, args: Readonly<Record<string, unknown>>): McpOutcome<McpTimelineEdit> | null;
+  /** O App roda runSlideTool com o estado de agora e, se ok, aplica como o gesto do Screen Outline. null = não é de slides. */
+  slides(name: string, args: Readonly<Record<string, unknown>>): McpOutcome<McpSlideEdit> | null;
   /** O goToScene do App (Edit Scene: sem passo, sem parar a reprodução). */
   goToScene(index: number): void;
   /** Control > Play (parado, o toggle) e Stop (o halt); isPlaying lê a reprodução na hora (o ref). */
@@ -56,7 +75,7 @@ export interface McpActionsDeps {
   /** Os arquivos: o estado do programa de agora (janela, arraste, texto, ação de arquivo), New, Open e Save sem janela (fileActions.mcp). */
   files: {
     env(): Pick<McpFileEnv, 'busy' | 'fileBusy' | 'platform' | 'exporting' | 'slideNumber'>;
-    newDocument(change: DocumentPropertiesChange): number;
+    newDocument(change: DocumentPropertiesChange, request: NewDocumentRequest): number;
     open(path: string, alreadyOpen: number | null): Promise<McpOutcome<McpFileDone>>;
     save(id: number, path: string, overwrite: boolean): Promise<McpOutcome<McpFileDone>>;
     close(id: number, discard: boolean): McpOutcome<McpFileDone>;
@@ -130,6 +149,7 @@ async function callTool(deps: { readonly current: McpActionsDeps }, name: string
   if (isTimelineTool(name)) return callTimelineTool(deps, name, args);
   if (isFileTool(name)) return callFileTool(deps, name, args);
   if (isFontTool(name)) return callFontTool(deps, name, args);
+  if (isSlideTool(name)) return callSlideTool(deps, name, args);
   const world = deps.current.world();
   if (name === 'capture_stage') {
     const def = MCP_READ_TOOLS.find((t) => t.name === name)!;
@@ -137,8 +157,11 @@ async function callTool(deps: { readonly current: McpActionsDeps }, name: string
     if (bad !== null) return errorResult(bad);
     const plan = planCapture(world, args);
     if (!plan.ok) return errorResult(plan.message);
-    const { source, plan: image, frame, timeline } = plan.value;
-    const png = await exportPngOfPlan(source, image);
+    const { source, plan: image, frame, timeline, slide } = plan.value;
+    // Um bitmap recém-importado ainda pode estar decodificando: sem a espera a captura sai sem ele. Só o documento da frente: os bitmaps à mão são os dele.
+    const front = world.documents.find((d) => d.id === world.front);
+    if (front && (args.document === undefined || args.document === world.front)) await ensureBitmaps(savedDoc(front.editor));
+    const png = slide ? await exportPngOfSlide(slide, image, source.background) : await exportPngOfPlan(source, image);
     return {
       content: [{ type: 'image', data: bytesToBase64(png), mimeType: 'image/png' }],
       structuredContent: { width: image.width, height: image.height, frame, timeline },
@@ -201,7 +224,9 @@ async function callEditTool(deps: { readonly current: McpActionsDeps }, name: st
       dxfRead = { source, read };
     }
   }
-  const pre: McpPreRead = { ...(svgFile ? { svgFile } : {}), ...(svgRead ? { svgRead } : {}), ...(dxfFile ? { dxfFile } : {}), ...(dxfRead ? { dxfRead } : {}) };
+  // A imagem do import_image é conferida, lida e decodificada antes da chamada; nenhum outro arquivo é olhado.
+  const imageRead = name === 'import_image' ? await readMcpImage(args, window.host.platform, imageIo) : undefined;
+  const pre: McpPreRead = { ...(svgFile ? { svgFile } : {}), ...(svgRead ? { svgRead } : {}), ...(dxfFile ? { dxfFile } : {}), ...(dxfRead ? { dxfRead } : {}), ...(imageRead ? { imageRead } : {}) };
   let out: McpOutcome<McpEdit> | null = null;
   flushSync(() => {
     out = deps.current.edit(name, args, pre);
@@ -245,6 +270,26 @@ async function callTimelineTool(deps: { readonly current: McpActionsDeps }, name
   return out === null ? errorResult(`Unknown tool: ${name}`) : timelineResult(out, deps.current.world(), deps.current.isPlaying());
 }
 
+/** Uma ferramenta dos slides: o App aplica dentro do flushSync; com a Timeline tocando o core pede `stopFirst` (para e chama de novo). */
+async function callSlideTool(deps: { readonly current: McpActionsDeps }, name: string, args: Readonly<Record<string, unknown>>): Promise<McpToolResult> {
+  const def = MCP_SLIDE_TOOLS.find((t) => t.name === name)!;
+  const bad = checkToolArguments(def, args);
+  if (bad !== null) return errorResult(bad);
+  const run = (): McpOutcome<McpSlideEdit> | null => {
+    let out: McpOutcome<McpSlideEdit> | null = null;
+    flushSync(() => {
+      out = deps.current.slides(name, args);
+    });
+    return out;
+  };
+  let out = run();
+  if (out?.ok && out.value.kind === 'stopFirst') {
+    deps.current.stop();
+    out = run();
+  }
+  return out === null ? errorResult(`Unknown tool: ${name}`) : slideResult(out, deps.current.world());
+}
+
 /**
  * Uma ferramenta de arquivo. As opções lembradas (as que a janela de exportação abriria agora) e os formatos de vídeo são assíncronos: são lidos antes e a
  * regra do core os recebe prontos. O plano volta do core e daqui só se executa (nenhuma janela, nenhum passo de Desfazer).
@@ -267,7 +312,7 @@ async function callFileTool(deps: { readonly current: McpActionsDeps }, name: st
     case 'new': {
       let id = 0;
       flushSync(() => {
-        id = deps.current.files.newDocument(plan.change);
+        id = deps.current.files.newDocument(plan.change, plan.request);
       });
       done = { ok: true, value: { document: id } };
       break;

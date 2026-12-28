@@ -2,7 +2,9 @@
 // pacotes e por que um vídeo saiu sem som. O original não tem estes formatos: o modelo é a janela do Windows AVI dele. Puro.
 
 import type { Doc } from './document';
+import { slideSoundTracks } from './htmlCanvas/sounds';
 import type { MixChannels } from './movieSound';
+import { slideShowPlan } from './slideshow';
 import type { VideoFormat, VideoMovie } from './videoExport';
 
 export type VideoSound = 'disable' | 'mono' | 'stereo';
@@ -17,11 +19,20 @@ export const VIDEO_SOUND_LIST: readonly { readonly value: VideoSound; readonly l
 /**
  * A proposta da janela, como no original: o formato mais alto entre os sons postos em quadros (camada escondida e Stop contam; a Library e o interior dos
  * símbolos, não). `scene` = índice da cena aberta; null = todas (quem exporta sem janela).
+ * Numa apresentação `scene` não conta: valem as telas que aparecem, sem as camadas escondidas, porque só esses sons podem sair.
  */
 export function proposedVideoSound(doc: Doc, scene: number | null): VideoSound {
+  const plan = slideShowPlan(doc);
+  let found: VideoSound = 'disable';
+  if (plan) {
+    for (const k of slideSoundTracks(doc, plan).tracks.flatMap((t) => t.keys)) {
+      if (k.item.stereo) return 'stereo';
+      found = 'mono';
+    }
+    return found;
+  }
   const items = new Map((doc.media ?? []).flatMap((m) => (m.kind === 'sound' ? [[m.id, m] as const] : [])));
   const timelines = scene === null ? doc.timelines : doc.timelines.slice(scene, scene + 1);
-  let found: VideoSound = 'disable';
   for (const t of timelines) {
     for (const layer of t.layers) {
       for (const k of layer.keyframes) {

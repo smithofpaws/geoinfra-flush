@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { IDENTITY } from './affine';
 import { createDocument } from './document';
 import { FACTORY_GIF_OPTIONS } from './exportDialog';
@@ -8,6 +9,8 @@ import { changedBox, chooseGifColors, emptyAnimatedGif, encodeAnimatedGif, encod
 import { gifSceneOf } from './gifScenario';
 import type { RgbaImage } from './png';
 import { quantizeWebPalette, WEB_PALETTE, webIndexOf } from './png';
+import { screensDocument } from './screensScenario';
+import { slideMovieOf, slideMovieStopAt } from './slideMovie';
 
 const W = 6;
 const H = 4;
@@ -576,5 +579,67 @@ describe('exportGif e o stop do encodeAnimatedGifSteps', () => {
     await exportGif(movie, deps({ render: (k) => images[k]! }));
     expect(movie).toEqual(before);
     images.forEach((im, i) => eq(im.data, copies[i]!.data));
+  });
+});
+
+describe('um documento comum dá os bytes de antes', () => {
+  it('GIF: Standard, 16 colors, Transparent, 7 e 120 fps', () => {
+    const doc = createDocument('x');
+    const frameOf = (w: number, h: number) => (k: number): RgbaImage => image((x, y) => (x >= k && x < k + 40 && y < 40 ? (k % 3 === 0 ? RED : BLUE) : k > 5 && y > 300 ? GREEN : WHITE), w, h);
+    const shaOf = (fps: number, over: Partial<typeof FACTORY_GIF_OPTIONS>) => {
+      const base = gifMovieOf({ ...doc, frameRate: fps, width: 100, height: 340 }, { ...FACTORY_GIF_OPTIONS, ...over });
+      const movie = { ...base, frameCount: 12 };
+      return createHash('sha256').update(encodeAnimatedGif(movie, frameOf(movie.width, movie.height)).bytes).digest('hex').slice(0, 16);
+    };
+    expect([shaOf(24, {}), shaOf(24, { colors: 16 }), shaOf(24, { transparent: true }), shaOf(7, {}), shaOf(120, {})]).toEqual(['7c0f3426ca29db71', '5e2764a375b5223a', 'b3ae1752c80ed118', '66ff22d3fe59fa37', '555d1b7fc9451a48']);
+  });
+});
+
+describe('o GIF de uma apresentação', () => {
+  const colors = [RED, BLUE, GREEN, BLACK] as const;
+  const gifOf = (fps: number, seconds: number, choice: 'standard' | 16, frameOf?: (stop: number) => RgbaImage) => {
+    const doc = { ...screensDocument(), frameRate: fps };
+    const slides = slideMovieOf(doc, seconds)!;
+    const movie = { ...gifMovieOf(doc, { ...FACTORY_GIF_OPTIONS, colors: choice }, slides), width: W, height: H };
+    const images = colors.map((c) => image(() => c));
+    const result = encodeAnimatedGif(movie, (k) => (frameOf ?? ((s) => images[s]!))(slideMovieStopAt(slides, k)));
+    return { movie, result, gif: readGif(result.bytes) };
+  };
+
+  it('os atrasos somam paradas × tempo, com a troca no instante certo', () => {
+    for (const fps of [24, 12.5, 120]) {
+      for (const seconds of [5, 2.3]) {
+        for (const choice of ['standard', 16] as const) {
+          const { movie, result, gif } = gifOf(fps, seconds, choice);
+          expect(movie.frameCount).toBe(Math.round(4 * seconds * fps));
+          expect(gif.frames.map((f) => f.delay)).toEqual(Array(4).fill(Math.round(100 * seconds)));
+          expect(result.runs.reduce((n, r) => n + r.count, 0)).toBe(movie.frameCount);
+        }
+      }
+    }
+  });
+
+  it('um grupo acima de 65535 centésimos vem em mais de uma imagem, sem perder quadro', () => {
+    const red = image(() => RED);
+    const { movie, result, gif } = gifOf(24, 600, 'standard', () => red);
+    expect(gif.frames.map((f) => f.delay)).toEqual([65535, 65535, 65535, 43395]);
+    expect(result.runs.reduce((n, r) => n + r.count, 0)).toBe(movie.frameCount);
+    expect(result.runs.map((r) => r.first)).toEqual([0, 15728, 31456, 47184]);
+  });
+
+  it('acima de 100 fps um quadro sem um centésimo entra no anterior', () => {
+    const doc = { ...screensDocument(), frameRate: 240 };
+    const slides = slideMovieOf(doc, 0.1)!;
+    const movie = { ...gifMovieOf(doc, FACTORY_GIF_OPTIONS, slides), width: W, height: H };
+    const result = encodeAnimatedGif(movie, (k) => image(() => colors[k % 4]!));
+    expect(readGif(result.bytes).frames.reduce((n, f) => n + f.delay!, 0)).toBe(40);
+    expect(result.runs.reduce((n, r) => n + r.count, 0)).toBe(movie.frameCount);
+  });
+
+  it('a imagem repetida dá os mesmos bytes que imagens iguais', () => {
+    const images = colors.map((c) => image(() => c));
+    const same = gifOf(24, 1, 16, (s) => images[s]!).result.bytes;
+    const fresh = gifOf(24, 1, 16, (s) => image(() => colors[s]!)).result.bytes;
+    expect(same).toEqual(fresh);
   });
 });

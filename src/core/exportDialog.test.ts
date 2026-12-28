@@ -1,37 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  checkAnimation,
-  checkVideoFields,
-  FACTORY_VIDEO_OPTIONS,
-  openVideoFields,
-  rememberVideo,
-  setMaintainAspect,
-  typeVideoHeight,
-  typeVideoQuality,
-  typeVideoWidth,
-  EXPORT_ALERTS,
-  FACTORY_GIF_OPTIONS,
-  GIF_COLORS_LIST,
-  rememberGif,
-  rememberMovieTarget,
-  dimensionText,
-  EXPORT_IMAGE_TYPES,
-  exportDialogFilters,
-  FACTORY_EXPORT_PREFS,
-  FACTORY_HTML_OPTIONS,
-  folderOf,
-  formatResolution,
-  HTML_EXPORT_FILTERS,
-  htmlTitleOf,
-  proposedHtmlPath,
-  rememberHtml,
-  resolveHtmlPath,
-  parseExportPrefs,
-  proposedExportPath,
-  rememberTarget,
-  resolveExportPath,
-  serializeExportPrefs,
-} from './exportDialog';
+import { checkAnimation, checkVideoFields, FACTORY_VIDEO_OPTIONS, openVideoFields, rememberVideo, setMaintainAspect, typeVideoHeight, typeVideoQuality, typeVideoWidth, EXPORT_ALERTS, FACTORY_GIF_OPTIONS, GIF_COLORS_LIST, rememberGif, rememberMovieTarget, dimensionText, EXPORT_IMAGE_TYPES, exportDialogFilters, FACTORY_EXPORT_PREFS, FACTORY_HTML_OPTIONS, folderOf, formatResolution, HTML_EXPORT_FILTERS, htmlTitleOf, proposedHtmlPath, rememberHtml, resolveHtmlPath, parseExportPrefs, proposedExportPath, rememberTarget, resolveExportPath, serializeExportPrefs, rememberSlideSeconds, checkSlideSeconds, minSlideSeconds, proposedSlideSeconds, imageFormatsFor, proposedImageFormat, slideDxfAlert } from './exportDialog';
 
 describe('proposedExportPath e exportDialogFilters', () => {
   it('proposto primeiro, último formato salvo, PNG de fábrica', () => {
@@ -250,3 +218,43 @@ it('a Include sound é lembrada e nasce ligada', () => {
   expect(parseExportPrefs(serializeExportPrefs(off)).html.includeSound).toBe(false);
 });
 
+
+describe('o tempo por slide', () => {
+  const remembered = (seconds: number) => rememberSlideSeconds(FACTORY_EXPORT_PREFS, seconds);
+
+  it('5 de fábrica, lembrado, e arquivo sem o campo ou com valor inválido volta a 5', () => {
+    expect(FACTORY_EXPORT_PREFS.slides.secondsPerSlide).toBe(5);
+    expect(parseExportPrefs(serializeExportPrefs(remembered(2.5))).slides.secondsPerSlide).toBe(2.5);
+    for (const raw of ['{}', '{"slides":{"secondsPerSlide":"3"}}', '{"slides":{"secondsPerSlide":0}}', '{"slides":{"secondsPerSlide":601}}']) {
+      expect(parseExportPrefs(raw).slides.secondsPerSlide).toBe(5);
+    }
+  });
+
+  it('0, negativo, vazio, texto, abaixo de um quadro e acima de 600 dão o aviso', () => {
+    for (const text of ['0', '-1', '', 'abc', '1,5', '0.09', '600.5']) expect(checkSlideSeconds(text, 24).ok).toBe(false);
+    expect(checkSlideSeconds(' 1.3 ', 24)).toEqual({ ok: true, seconds: 1.3 });
+    expect(checkSlideSeconds('600', 24)).toEqual({ ok: true, seconds: 600 });
+    expect(checkSlideSeconds('0.1', 24).ok).toBe(true);
+    expect([24, 7, 1, 0.01].map(minSlideSeconds)).toEqual([0.1, 0.15, 1, 100]);
+    expect(checkSlideSeconds('50', 0.01).ok).toBe(false);
+  });
+
+  it('a proposta sobe ao mínimo do fps', () => {
+    expect(proposedSlideSeconds(remembered(0.1), 1)).toBe(1);
+    expect(proposedSlideSeconds(remembered(5), 24)).toBe(5);
+  });
+});
+
+describe('os tipos do Export Image num slide', () => {
+  it('um slide não lista DXF: o lembrado cai para PNG e o .dxf digitado dá o aviso', () => {
+    expect(imageFormatsFor(false)).toEqual(['png', 'jpeg', 'svg', 'dxf']);
+    expect(imageFormatsFor(true)).toEqual(['png', 'jpeg', 'svg']);
+    expect(proposedImageFormat('dxf', imageFormatsFor(true))).toBe('png');
+    expect(proposedImageFormat('jpeg', imageFormatsFor(true))).toBe('jpeg');
+    expect(proposedImageFormat('dxf', imageFormatsFor(false))).toBe('dxf');
+    expect(exportDialogFilters('svg', imageFormatsFor(true)).map((f) => f.extensions[0])).toEqual(['svg', 'jpg', 'png']);
+    expect(exportDialogFilters('png').map((f) => f.extensions[0])).toEqual(['png', 'dxf', 'jpg', 'svg']);
+    expect(slideDxfAlert('C:\\a\\b.DXF')).toBe("A slide can't be exported as an AutoCAD DXF drawing. Choose PNG, JPEG or SVG.");
+    expect(slideDxfAlert('C:\\a.dxf\\b.png')).toBeNull();
+  });
+});

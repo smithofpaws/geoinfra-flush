@@ -4,7 +4,7 @@
 import { compose } from '../core/affine';
 import type { ExportFrame, ExportPlan } from '../core/exportImage';
 import type { SlideExportFrame } from '../core/htmlCanvas/slides';
-import { drawShown, withExactText, withScreenSampling } from './contentDraw';
+import { drawShown, withExactText, withScreenSampling, withVideoMedia } from './contentDraw';
 import { withHatchLibrary } from './hatchStore';
 import { paintLayerStack } from './maskPaint';
 
@@ -18,7 +18,7 @@ export function paintExportFrame(ctx: CanvasRenderingContext2D, frame: ExportFra
   ctx.setTransform(m.a, m.b, m.c, m.d, m.tx, m.ty);
   // Documento de telas: os bitmaps seguem a conta das telas com a cadeia que a fonte traz (vazia na exportação, que também liga a mistura do buffer dos filtros; a da tela atual na captura do palco).
   // A Library da fonte: a hachura de símbolo sai como no palco.
-  withHatchLibrary(frame.library, () =>
+  withVideoMedia(frame.media, () => withHatchLibrary(frame.library, () =>
     withScreenSampling(frame.screens ?? null, () =>
       withExactText(() =>
         paintLayerStack(
@@ -32,7 +32,7 @@ export function paintExportFrame(ctx: CanvasRenderingContext2D, frame: ExportFra
         ),
       ),
     ),
-  );
+  ));
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
 

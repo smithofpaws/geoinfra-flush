@@ -537,13 +537,15 @@ interface TweenMemo {
   readonly next: Keyframe;
   readonly pairing: TweenPairing;
   readonly frames: Map<number, TweenFrame>;
+  /** As formas de tweenedShapeAt: o mesmo objeto por quadro, que os caches de desenho conhecem pela identidade. */
+  readonly drawn: Map<number, Shape>;
 }
 const memos = new WeakMap<Keyframe, TweenMemo>();
 
 function memoOf(k: Keyframe, next: Keyframe): TweenMemo {
   let m = memos.get(k);
   if (!m || m.next !== next) {
-    m = { next, pairing: pairTween(tweenSources(k), tweenSources(next), k.hints), frames: new Map() };
+    m = { next, pairing: pairTween(tweenSources(k), tweenSources(next), k.hints), frames: new Map(), drawn: new Map() };
     memos.set(k, m);
   }
   return m;
@@ -574,6 +576,45 @@ export function shownFrameAt(layer: Layer, frame: number, guide?: Layer): FrameC
 
 // ---- A forma planar do F6 ----
 
+/**
+ * O quadro do meio de um Shape Tween como forma só para desenhar, para o símbolo que o tem dentro: os laços interpolados crus, na grade de twips,
+ * sem a fusão de tweenFrameShape (que custa centenas de ms numa forma grande, e aqui roda em todo quadro de todo símbolo). Cada laço tem o
+ * preenchimento à direita e cada cor leva a marca par-ímpar. NÃO é forma do documento: não passou por mergeShapes. null fora do meio de um tween
+ * que funciona.
+ */
+export function tweenedShapeAt(layer: Layer, frame: number): Shape | null {
+  const k = keyframeAt(layer, frame);
+  if (!k || k.tween !== 'shape' || frame === k.start) return null;
+  const index = layer.keyframes.indexOf(k);
+  if (tweenState(layer, index) !== 'shape') return null;
+  const m = memoOf(k, layer.keyframes[index + 1]!);
+  let shape = m.drawn.get(frame);
+  if (!shape) m.drawn.set(frame, (shape = drawnShapeOf(m.pairing, tweenFraction(k, frame))));
+  return shape;
+}
+
+function drawnShapeOf(pairing: TweenPairing, f: number): Shape {
+  const fills = new Map<string, Fill>();
+  const edges: Edge[] = [];
+  for (const pair of pairing.fills) {
+    let loop = pair.from.map((s, k) => quantSeg(lerpSegment(s, pair.to[k]!, f))).filter((s) => !collapsed(s));
+    if (loop.length === 0) continue;
+    // O de fora com área positiva e o buraco com negativa, o preenchimento à direita que fillLoops lê.
+    if (loopArea(loop) < 0 !== pair.hole) loop = reverseLoop(loop);
+    const paint = lerpFill(pair.fromFill, pair.toFill, f);
+    const key = paintKey(paint);
+    let fill = fills.get(key);
+    if (!fill) fills.set(key, (fill = { ...gridPaint(paint), evenOdd: true }));
+    for (const seg of loop) edges.push({ seg, left: null, right: fill, stroke: null });
+  }
+  const strokes: Edge[] = [];
+  for (const pair of pairing.strokes) {
+    const stroke = lerpStroke(pair.fromStroke, pair.toStroke, f);
+    pair.from.forEach((s, k) => strokes.push({ seg: lerpSegment(s, pair.to[k]!, f), left: null, right: null, stroke }));
+  }
+  return { edges: [...edges, ...gridStrokes(strokes)] };
+}
+
 const quantSeg = (s: Segment): Segment => (s.line ? lineSeg(quantize(s.a), quantize(s.b)) : curveSeg(quantize(s.a), quantize(s.c), quantize(s.b)));
 /** Um trecho que a grade de twips reduziu a um ponto: sai do laço (as pontas vizinhas já coincidem). */
 const collapsed = (s: Segment): boolean => s.a[0] === s.b[0] && s.a[1] === s.b[1] && (s.line || (s.c[0] === s.a[0] && s.c[1] === s.a[1]));
@@ -582,6 +623,17 @@ function gridPaint(p: Fill): Fill {
   if (p.hatch) return { ...p, hatch: { ...p.hatch, matrix: gridMatrix(p.hatch.matrix) } };
   return p.gradient ? { ...p, gradient: { ...p.gradient, matrix: gridMatrix(p.gradient.matrix) } } : p;
 }
+
+/** As arestas de traço na grade de twips, com a espessura em twips; as que a grade reduz a um ponto saem. */
+const gridStrokes = (edges: readonly Edge[]): Edge[] =>
+  edges
+    .map((e) => ({
+      seg: quantSeg(e.seg),
+      left: null,
+      right: null,
+      stroke: { ...withStrokePaint(e.stroke!, gridPaint(strokePaintOf(e.stroke!))), thickness: Math.round(e.stroke!.thickness * 20) / 20 },
+    }))
+    .filter((e) => !collapsed(e.seg));
 
 const shapes = new WeakMap<TweenFrame, Shape>();
 
@@ -600,16 +652,7 @@ export function tweenFrameShape(frame: TweenFrame): Shape {
     );
     shape = mergeShapes(shape, union);
   }
-  const strokes: Shape = {
-    edges: frame.strokes.edges
-      .map((e) => ({
-        seg: quantSeg(e.seg),
-        left: null,
-        right: null,
-        stroke: { ...withStrokePaint(e.stroke!, gridPaint(strokePaintOf(e.stroke!))), thickness: Math.round(e.stroke!.thickness * 20) / 20 },
-      }))
-      .filter((e) => !collapsed(e.seg)),
-  };
+  const strokes: Shape = { edges: gridStrokes(frame.strokes.edges) };
   if (strokes.edges.length > 0) shape = mergeShapes(shape, strokes);
   shapes.set(frame, shape);
   return shape;

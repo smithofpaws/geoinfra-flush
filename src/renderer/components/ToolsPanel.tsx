@@ -70,6 +70,8 @@ interface Props {
   optionValues: ToolOptionValues;
   /** Forma solta ou Drawing Object selecionado (selectionHasShape): habilita Smooth, Straighten, Distort e Envelope. */
   shapeSelected: boolean;
+  /** O Distort e o Envelope das Options têm habilitação própria (distortEnvelopeEnabled). */
+  distortEnabled: boolean;
   /** Há alguma seleção no palco: sem ela os quatro modos da Free Transform ficam desabilitados. */
   anySelected: boolean;
   /** Rotate and Skew, Scale e Distort: liga o modo, ou solta se já é o ligado (nextFreeTransformMode); guardado no App. */
@@ -380,7 +382,7 @@ export function ToolsPanel(props: Props) {
               data-option={info.id}
               data-layout={`tools.${info.id === 'snapToObjects' ? 'snap' : info.id}`}
               title={info.tooltip}
-              disabled={!optionEnabled(info.id, props.shapeSelected, props.anySelected)}
+              disabled={!optionEnabled(info.id, props.shapeSelected, props.anySelected, props.distortEnabled)}
               onClick={click[info.id]}
             >
               {BUTTON_ICONS[info.id as Exclude<ToolOptionId, OptionMenuId>]}

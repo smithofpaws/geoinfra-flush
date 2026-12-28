@@ -1,3 +1,6 @@
+import { multiFrameScene } from './multiFrameScenario';
+import { stagePartFrame, type PlacedSelection } from './selection';
+import { shapeBounds } from './shape';
 import { setFrameContent } from './document';
 import { duplicateStageSelection, stageCopyPreview } from './duplicate';
 import { buildFrameScene } from './frameScenario';
@@ -474,5 +477,15 @@ describe('Alt+arrastar com a seleção em várias camadas', () => {
     const sel = selectAllOnLayers(doc, 0).selection!;
     expect(stageCopyPreview(doc, sel, 0, 0, 10, 0)!.elements).toHaveLength(1);
     expect(stageCopyPreview(doc, sel, 1, 0, 10, 0)).toBeNull();
+  });
+});
+
+describe('Alt+arrastar com a seleção em vários quadros', () => {
+  it('a cópia do arraste nasce no keyframe de cada parte', () => {
+    const { doc, sel } = multiFrameScene([['rect', [40, 40, 100, 100], '#ff0000', null], ['keyframe', 2], ['rect', [40, 40, 100, 100], '#ff0000', null], ['frame', 1]], 0);
+    const edit = duplicateStageSelection(doc, sel, 60, 0)!;
+    const frames = (s: PlacedSelection) => stageParts(s).map((p) => `${p.layer}:${stagePartFrame(s, p)}`);
+    expect(frames(edit.selection!)).toEqual(frames(sel));
+    for (const k of edit.doc.timelines[0]!.layers[0]!.keyframes) expect(shapeBounds(k.shape)!.maxX).toBe(160);
   });
 });

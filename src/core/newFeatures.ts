@@ -21,6 +21,44 @@ export const NEW_FEATURES_TITLE = 'New Features';
 /** Da mais nova para a mais velha; a do package.json é obrigatória (teste): subir a versão sem escrever a entrada quebra o npm test. */
 export const RELEASE_NOTES: readonly ReleaseNotes[] = [
   {
+    version: '0.18.0',
+    notes: [
+      {
+        text: 'Embedded video of FLA files has its picture: on the stage, when the Timeline plays, in the Library preview and in exported images, GIF and video. SWF, HTML Canvas and SVG files are still written without it, with a line in the Output panel.',
+      },
+      {
+        text: 'With Edit Multiple Frames on, a selection in several keyframes works with Group, Ungroup, Break Apart, Arrange, Align, the Free Transform tool, the Transform, Combine Objects and Shape commands, Cut, Copy, Paste, Duplicate, Alt+drag, Convert to Symbol and Distribute to Layers, and the Info, Transform and Properties panels, each as one Undo step. Edit > Paste Special works too. A locked layer shows only the current frame, with Onion Skin too, and with both on the frames inside a tween show dimmed.',
+      },
+      {
+        text: 'Symbols with a tween inside show its in-between frames on the stage, with Onion Skin and in exported images, GIF, video, SVG and HTML Canvas, and W and H in Properties count them.',
+      },
+      {
+        text: 'Slide presentations export to MP4, WebM and GIF, showing each slide in turn for the time set in Seconds per slide, and export_image and export_movie in MCP take them too.',
+      },
+      {
+        text: 'Screens of a presentation can be cut, copied and pasted from the Screen Outline, with their nested screens and also into another document, and Hide Screen chooses whether a slide shows dimmed on the stage while another one is edited. Shift and Ctrl choose several screens, to delete, drag, copy, paste or hide them in one step.',
+      },
+      {
+        text: 'File > Export > Export Image saves the current slide of a presentation as PNG, JPEG or SVG, with the root and parent screens below it.',
+      },
+      {
+        text: 'Bitmaps with Enable deblocking are filtered on the stage and in exports, and so are the others when Publish Settings > Enable JPEG deblocking is on, which also marks them in the SWF.',
+      },
+      {
+        text: 'MCP: new_document creates a slide presentation, and list_slides, insert_slide, select_slide, rename_slide, move_slide and delete_slide edit it, each change as one Undo step. import_image puts a PNG, JPEG, GIF or BMP on the stage or in the Library.',
+      },
+      {
+        text: 'Drawing or dropping a shape over another one keeps the fills closed in more cases: points between two grid positions, as in FLA files, and curves that almost fold back on themselves.',
+      },
+      {
+        text: 'Sounds start whole on slow audio outputs, the Library preview plays to the end of the sound, and the exported HTML Canvas page starts its sound together with the picture.',
+      },
+      {
+        text: 'Images with a side longer than 65,535 pixels are refused with a message, instead of making an NFL file that does not open again.',
+      },
+    ],
+  },
+  {
     version: '0.17.0',
     notes: [
       {

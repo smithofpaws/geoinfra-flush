@@ -6,6 +6,7 @@
 import type { ButtonPassage } from '../button';
 import { buttonStateFrame, type ButtonState } from '../looping';
 import { clipBatch, enterSoundFrame, joinSounding, passageSounds, settle, type SoundCue, type SoundKey, type Sounding, type SoundTrack } from '../soundPlay';
+import { SOUND_LEAD } from '../soundClock';
 import { htmlInstanceKey, htmlPathAt, type HtmlBirths, type HtmlMovie } from './movie';
 import { buttonStateIn, type PlayerState } from './player';
 import { arrivalKeys, viewChange } from './slideSounds';
@@ -19,6 +20,8 @@ export type HeldButton = Pick<PlayerState, 'over' | 'down'>;
 export interface ClipInput {
   readonly held: HeldButton;
   readonly from: number;
+  /** Só numa apresentação: a antecedência (s) da saída. Só acima de SOUND_LEAD os quadros depois de uma chegada esperam por ela; ausente = não esperam. */
+  readonly lead?: number;
   readonly passages?: readonly { readonly track: SoundTrack; readonly passage: ButtonPassage; readonly screen?: number }[];
   /** Só numa apresentação: a parada, desde quando, e o primeiro tique de cada tela. */
   readonly state?: PlayerState;
@@ -83,6 +86,12 @@ interface Node {
   readonly own?: true;
 }
 
+/** A chegada de uma tela: o instante da imagem e o primeiro em que a saída aceitou um som dela. */
+interface Wait {
+  readonly image: number;
+  readonly from: number;
+}
+
 /** O que vale depois de um tique: a raiz, as linhas vivas (na ordem em que nasceram) e os sons. */
 interface Stored {
   readonly tick: number;
@@ -92,6 +101,8 @@ interface Stored {
   readonly sounding: Sounding;
   /** A parada à vista; null antes da primeira e fora de uma apresentação. */
   readonly stop: number | null;
+  /** Só numa apresentação: por tela à vista, a espera da chegada dela. */
+  readonly ready: ReadonlyMap<number, Wait>;
 }
 
 /** As linhas do tempo vivas e, dos tiques já entregues que ainda não foram ouvidos, o estado depois de cada um. */
@@ -204,10 +215,11 @@ interface Run {
   /** Numa apresentação: as telas à vista e, das que acabaram de chegar, quais (não recebem o quadro 1 de novo neste tique). */
   view: ReadonlySet<number>;
   arrived: ReadonlySet<number>;
+  readonly ready: Map<number, Wait>;
 }
 
 function runFrom(c: ClipSounds, from: Stored | null, sounding: Sounding, at: number, held: HeldButton): Run {
-  const run: Run = { c, nodes: new Map(), kids: new Map(), nextLine: from?.nextLine ?? 1, sounding, batch: null, at, held, redone: 0, mute: false, view: new Set(), arrived: new Set() };
+  const run: Run = { c, nodes: new Map(), kids: new Map(), nextLine: from?.nextLine ?? 1, sounding, batch: null, at, held, redone: 0, mute: false, view: new Set(), arrived: new Set(), ready: new Map(from?.ready) };
   for (const node of from?.nodes.values() ?? []) attach(run, { ...node });
   return run;
 }
@@ -235,6 +247,15 @@ function flush(run: Run): void {
   if (!run.batch) return;
   run.sounding = run.batch.done();
   run.batch = null;
+}
+
+/** Os sons de um quadro de `line`. Numa tela que chegou e a saída lenta ainda não aceita, eles esperam por ela e guardam a distância da chegada. */
+function give(run: Run, track: SoundTrack, keys: readonly SoundKey[], line: number | null, screen: number | undefined): void {
+  const wait = screen === undefined ? undefined : run.ready.get(screen);
+  if (!wait || wait.from <= run.at) return batchOf(run).enter(track, keys, run.at, line, screen);
+  batchOf(run).arrive(track, keys.map((key) => ({ key, skipFrames: 0 })), run.at, wait.from, line, screen!, Math.max(0, run.at - wait.image));
+  // O que vem depois neste tique está em outro instante: em outro lote.
+  flush(run);
 }
 
 function endStreams(run: Run, ended: ReadonlySet<number>): void {
@@ -278,7 +299,7 @@ function enterClip(run: Run, node: Node, again: boolean): void {
   const symbol = run.c.symbols[node.t]!;
   sync(run, node.line, 0, `${node.key}/`, symbolPlaces(run.c, node.t, node.frame), again);
   const keys = symbol.keys.get(node.frame);
-  if (keys && !run.mute) batchOf(run).enter(symbol.track, keys, run.at, node.line, node.screen);
+  if (keys && !run.mute) give(run, symbol.track, keys, node.line, node.screen);
 }
 
 /** O quadro 1 dado de novo: os de dentro primeiro, depois os sons, sem linha do tempo nova (o Stream não recomeça). */
@@ -290,7 +311,7 @@ function redo(run: Run, t: number, clip: boolean, state: ButtonState | null, scr
   const places = clip ? symbolPlaces(run.c, t, 0) : states.flatMap((s) => symbolPlaces(run.c, t, buttonStateFrame(s, n)));
   for (const p of places) redo(run, p.t, p.clip, p.clip ? null : 'up', screen);
   const keys = clip ? symbol.keys.get(0) : undefined;
-  if (keys && !run.mute) batchOf(run).enter(symbol.track, keys, run.at, null, screen);
+  if (keys && !run.mute) give(run, symbol.track, keys, null, screen);
 }
 
 /** A volta da mãe (ou da raiz): as filhas à vista dão o quadro 1 de novo, em profundidade: os clipes, as telas filhas e os próprios. */
@@ -302,7 +323,7 @@ function redoDaughters(run: Run, mother: number): void {
     for (const p of rootPlaces(run.c, screen.scene, 0)) redo(run, p.t, p.clip, p.clip ? null : 'up', i);
     redoDaughters(run, i);
     const keys = screen.keys.get(0);
-    if (keys) batchOf(run).enter(screen.track, keys, run.at, null, i);
+    if (keys) give(run, screen.track, keys, null, i);
   }
 }
 
@@ -317,7 +338,7 @@ function enterScreen(run: Run, node: Node, tick: number, first: number): void {
   sync(run, node.line, 0, `${node.key}/`, rootPlaces(run.c, screen.scene, node.frame), again);
   if (again) redoDaughters(run, node.t);
   const keys = screen.keys.get(node.frame);
-  if (keys) batchOf(run).enter(screen.track, keys, run.at, node.line, node.t);
+  if (keys) give(run, screen.track, keys, node.line, node.t);
 }
 
 /** Os clipes andam um quadro, do mais novo para o mais velho; o que nasce neste tique já entrou no quadro 1. */
@@ -365,10 +386,11 @@ const stopShown = (c: ClipSounds, stop: number): readonly number[] => viewChange
  * A parada `stop` entra na tela no tique `tick`: primeiro as telas que saem são cortadas, depois as que chegam nascem no quadro que o player diz e dão os sons, da linha mais nova para a mais
  * velha (o clipe antes do dono, a filha antes da mãe). `from` = o primeiro instante em que um som novo pode começar. Sem som quando `mute` (os clipes assentados pela API de teste).
  */
-function switchView(run: Run, previous: number | null, stop: number, tick: number, from: number, state: PlayerState, mute: boolean): void {
+function switchView(run: Run, previous: number | null, stop: number, tick: number, from: number, state: PlayerState, mute: boolean, holds = false): void {
   const c = run.c;
   const { leaving, arriving } = viewChange(c.movie, previous, stop);
   const gone = new Set(leaving);
+  for (const i of gone) run.ready.delete(i);
   if (gone.size > 0) {
     const ended = new Set<number>();
     for (const node of screenNodes(run)) if (gone.has(node.t)) remove(run, node, ended);
@@ -393,25 +415,26 @@ function switchView(run: Run, previous: number | null, stop: number, tick: numbe
   run.mute = false;
   delete run.seat;
   if (mute) return;
+  if (holds) for (const i of arriving) run.ready.set(i, { image: run.at, from });
   const fresh = [...run.nodes.values()].filter((n) => n.line >= born0).sort((a, b) => b.line - a.line);
   for (const node of fresh) {
     if (node.state !== null) continue;
     const track = node.own ? c.screens![node.t]!.track : c.symbols[node.t]!.track;
     // O clipe segue a regra de quem chega de novo, também na primeira vez: um clipe de um quadro nunca soaria sem isso.
     const keys = arrivalKeys(track, node.frame, !!node.own && state.show!.first[node.t] === tick);
-    if (keys.length > 0) batchOf(run).arrive(track, keys, run.at, from, node.line, node.screen!);
+    if (keys.length > 0) batchOf(run).arrive(track, keys, run.at, from, node.line, node.screen!, 0, holds);
   }
   // O que vem depois neste tique está em `run.at`, antes de `from`: em outro lote.
   flush(run);
 }
 
 /** O tique `tick` de uma apresentação sobre o de antes: as telas à vista andam; a troca de parada é de switchView. */
-function slideStep(c: ClipSounds, previous: Stored | null, sounding: Sounding, tick: number, at: number, held: HeldButton, from: number, state: PlayerState): Stored {
+function slideStep(c: ClipSounds, previous: Stored | null, sounding: Sounding, tick: number, at: number, held: HeldButton, from: number, holds: boolean, state: PlayerState): Stored {
   const run = runFrom(c, previous, sounding, at, held);
   let stop = previous?.stop ?? null;
   if (stop === null) {
     stop = state.show!.since === 0 ? state.show!.stop : (c.movie.slides!.start ?? 0);
-    switchView(run, null, stop, tick, from, state, false);
+    switchView(run, null, stop, tick, from, state, false, holds);
   } else {
     run.view = new Set(stopShown(c, stop));
     walkClips(run, [...run.nodes.values()]);
@@ -420,7 +443,7 @@ function slideStep(c: ClipSounds, previous: Stored | null, sounding: Sounding, t
   }
   walkButtons(run);
   flush(run);
-  return { tick, scene: 0, nodes: run.nodes, nextLine: run.nextLine, sounding: run.sounding, stop };
+  return { tick, scene: 0, nodes: run.nodes, nextLine: run.nextLine, sounding: run.sounding, stop, ready: run.ready };
 }
 
 /** A cena e o quadro dela do quadro `frame` do filme. */
@@ -454,7 +477,7 @@ function step(c: ClipSounds, previous: Stored | null, sounding: Sounding, tick: 
   }
   walkButtons(run);
   flush(run);
-  return { tick, scene, nodes: run.nodes, nextLine: run.nextLine, sounding: run.sounding, stop: null };
+  return { tick, scene, nodes: run.nodes, nextLine: run.nextLine, sounding: run.sounding, stop: null, ready: run.ready };
 }
 
 /** O mesmo som marcado de novo (mesma mídia, tipo, instante, ponto, fim e tela). */
@@ -482,6 +505,13 @@ function keepIds(states: readonly Stored[], before: Sounding, since: number): St
   });
 }
 
+/** `now` sem os sons à espera da saída que `stored` não tem: os que um tique posterior deu. */
+function withoutLaterWaits(now: Sounding, stored: Sounding): Sounding {
+  const had = new Set(stored.cues.map((x) => x.id));
+  const cues = now.cues.filter((x) => x.waited !== 'tick' || had.has(x.id));
+  return cues.length === now.cues.length ? now : { cues, nextId: now.nextId };
+}
+
 const sameHeld = (a: HeldButton, b: HeldButton): boolean => a.over === b.over && a.down === b.down;
 
 /** Como advanceSounds, com os Movie Clips (e, numa apresentação, as telas). Um tique já ouvido nunca é entregue de novo. O mesmo objeto se nada muda. */
@@ -491,13 +521,14 @@ export function advanceClipSounds(c: ClipSounds, head: SoundHead, clock: PageClo
   const movieFrameOf = (tick: number): number => (((clock.frame + tick - clock.tick) % frames) + frames) % frames;
   const { held, from, passages = [], state } = input;
   const slides = !!c.screens && !!state?.show;
+  const holds = (input.lead ?? 0) > SOUND_LEAD;
   const make = (previous: Stored | null, sounding: Sounding, tick: number): Stored =>
-    slides ? slideStep(c, previous, sounding, tick, timeOf(tick), held, from, state!) : step(c, previous, sounding, tick, movieFrameOf(tick), timeOf(tick), held);
+    slides ? slideStep(c, previous, sounding, tick, timeOf(tick), held, from, holds, state!) : step(c, previous, sounding, tick, movieFrameOf(tick), timeOf(tick), held);
   const trail = head.trail;
   const t0 = timeOf(0);
   let states = trail?.states ?? [];
-  // O relógio recomeçou (a imagem atrasou) ou trocou de diferença: os tiques guardados já não valem. Numa apresentação as linhas de cada tique ficam, com a agenda de agora, para uma troca poder partir dele.
-  if (trail && trail.t0 !== null && Math.abs(t0 - trail.t0) > 0.5 / fps && states.length > 1) states = slides ? states.map((s) => ({ ...s, sounding: head.sounding })) : states.slice(-1);
+  // O relógio recomeçou (a imagem atrasou) ou trocou de diferença: os tiques guardados já não valem. Numa apresentação as linhas de cada tique ficam, com a agenda de agora, para uma troca poder partir dele. O som que esperava a saída e o tique não tinha fica fora: refeito a partir dele, sairia duas vezes.
+  if (trail && trail.t0 !== null && Math.abs(t0 - trail.t0) > 0.5 / fps && states.length > 1) states = slides ? states.map((s) => ({ ...s, sounding: withoutLaterWaits(head.sounding, s.sounding) })) : states.slice(-1);
   let sounding = head.sounding;
   let next = head.next;
   let since = trail?.since ?? 0;
@@ -537,12 +568,12 @@ export function advanceClipSounds(c: ClipSounds, head: SoundHead, clock: PageClo
     const waiting = base.sounding.cues.filter((x) => x.waited && x.at > tn + 1e-6);
     // A passagem entra a partir do primeiro tique ainda audível, que pode ser depois deste: essa só a agenda de agora a tem.
     const stored = new Set(base.sounding.cues.map((x) => x.id));
-    const passed = sounding.cues.filter((x) => x.waited && x.at >= tn - 1e-6 && !stored.has(x.id)).map(({ cut, ...x }): SoundCue => x);
+    const passed = sounding.cues.filter((x) => x.waited === 'gesture' && x.at >= tn - 1e-6 && !stored.has(x.id)).map(({ cut, ...x }): SoundCue => x);
     const before = sounding;
     const run = runFrom(c, base, { cues: [...past, ...atTick, ...waiting, ...passed], nextId: sounding.nextId }, tn, held);
-    switchView(run, base.stop, state!.show!.stop, base.tick, from, state!, false);
+    switchView(run, base.stop, state!.show!.stop, base.tick, from, state!, false, holds);
     flush(run);
-    base = { ...base, nodes: run.nodes, nextLine: run.nextLine, sounding: withPassages(run.sounding), stop: state!.show!.stop };
+    base = { ...base, nodes: run.nodes, nextLine: run.nextLine, sounding: withPassages(run.sounding), stop: state!.show!.stop, ready: run.ready };
     redo(at, base);
     states = keepIds(states, before, before.nextId);
     sounding = states.at(-1)!.sounding;
@@ -573,12 +604,12 @@ export function advanceClipSounds(c: ClipSounds, head: SoundHead, clock: PageClo
   return { sounding, next, trail: { t0, held, states, since } };
 }
 
-/** joinSounding em `sounding` e em cada estado guardado. */
-export function joinClipHead(head: SoundHead, by: number, at: number, fresh = Infinity): SoundHead {
+/** joinSounding em `sounding` e em cada estado guardado. `lead` = a antecedência da saída que abriu: numa rápida as esperas das chegadas acabam. */
+export function joinClipHead(head: SoundHead, by: number, at: number, fresh = Infinity, lead = Infinity): SoundHead {
   const sounding = joinSounding(head.sounding, by, at, fresh);
   const { trail } = head;
   if (!trail) return { sounding, next: head.next };
-  const states = trail.states.map((s) => ({ ...s, sounding: joinSounding(s.sounding, by, at, fresh) }));
+  const states = trail.states.map((s) => ({ ...s, sounding: joinSounding(s.sounding, by, at, fresh), ready: new Map((lead > SOUND_LEAD ? [...s.ready] : []).map(([screen, w]) => [screen, { image: w.image + by, from: Math.max(at, w.from + by) }])) }));
   return { sounding, next: head.next, trail: { ...trail, t0: trail.t0 === null ? null : trail.t0 + by, states } };
 }
 
@@ -595,7 +626,7 @@ export function seatClipHead(c: ClipSounds, head: SoundHead, state: PlayerState)
     run.seat = (key) => state.clips.get(key) ?? 0;
     sync(run, 0, 0, '', rootPlaces(c, state.scene, state.frame), false);
   }
-  const stored: Stored = { tick: state.tick, scene: state.scene, nodes: run.nodes, nextLine: run.nextLine, sounding: head.sounding, stop };
+  const stored: Stored = { tick: state.tick, scene: state.scene, nodes: run.nodes, nextLine: run.nextLine, sounding: head.sounding, stop, ready: run.ready };
   return { sounding: head.sounding, next: state.tick + 1, trail: { t0: null, held, states: [stored], since: state.show?.since ?? 0 } };
 }
 

@@ -2,12 +2,12 @@
 import { describe, expect, it } from 'vitest';
 import { deepFreeze } from './deepFreeze';
 import { createDocument, FACTORY_DOCUMENT_DEFAULTS, type Doc, type Screen } from './document';
-import { exportFrameOf } from './exportImage';
+import { exportFrameOf, exportSource } from './exportImage';
 import { key, layer, rect, textElement, timeline } from './htmlCanvas/htmlScenario';
 import { newPresentation } from './screenEdit';
 import { screenChain, screenMatrix } from './screenTree';
 import { screensDocument } from './screensScenario';
-import { htmlCanvasExportable, slideExportFrame, slideShowNotes, slideShowPlan, slideStopFrom, slideTextBoxes, testMovieKind } from './slideshow';
+import { htmlCanvasExportable, exportImageSource, slideExportFrame, slideFrameOf, slideShowNotes, slideSource, slideShowPlan, slideStopFrom, slideTextBoxes, slideViewFrame, testMovieKind } from './slideshow';
 import { sampleField } from './text/fixtures';
 
 const retype = (doc: Doc, f: (s: Screen) => Screen): Doc => ({ ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map(f) } });
@@ -229,5 +229,94 @@ describe('as caixas de texto e o que a página não faz', () => {
     // Script só com espaço não faz nada.
     doc = retype(doc, (s) => (s.name === 'tela_ação' ? { ...s, script: '  \n' } : s));
     expect(slideShowNotes(doc)).toEqual({ scripts: 1, params: 2 });
+  });
+});
+
+describe('o quadro de um slide qualquer', () => {
+  it('numa parada o quadro é o da página; numa mãe e na raiz são elas, as mães e as telas sem tipo', () => {
+    const doc = screensDocument();
+    const plan = slideShowPlan(doc)!;
+    const id = (name: string) => plan.screens.find((s) => s.name === name)!.id;
+    expect(slideViewFrame(doc, plan, id('slide2a1'), 0)).toEqual(slideExportFrame(doc, plan, 1, 0));
+    expect(slideViewFrame(doc, plan, id('slide2a'), 0)!.screens).toHaveLength(3);
+    expect(slideViewFrame(doc, plan, id('presentation'), 0)!.screens).toHaveLength(1);
+    expect(slideViewFrame(doc, plan, 'nope', 0)).toBeNull();
+  });
+});
+
+describe('o slide como fonte do Export Image', () => {
+  const idOf = (doc: Doc, name: string): string => doc.screens!.screens.find((x) => x.name === name)!.id;
+  const partNames = (doc: Doc, name: string): string[] => {
+    const source = slideSource(doc, idOf(doc, name), 0)!;
+    return source.slide!.map((p) => doc.screens!.screens.find((x) => screenMatrix(doc, x.id).tx === p.matrix.tx && screenMatrix(doc, x.id).ty === p.matrix.ty)!.name);
+  };
+
+  it('a fonte de um slide leva a raiz, as mães e ele, de baixo para cima, no lugar e no quadro da página', () => {
+    const doc = screensDocument();
+    deepFreeze(doc);
+    const plan = slideShowPlan(doc)!;
+    for (const screen of plan.screens) {
+      for (let tick = 0; tick <= 3; tick++) {
+        const source = slideSource(doc, screen.id, tick)!;
+        expect(slideFrameOf(source.slide!)).toEqual(slideViewFrame(doc, plan, screen.id, tick));
+        expect(source).toMatchObject({ width: 550, height: 400, background: doc.backgroundColor });
+        for (const part of source.slide!) {
+          // Uma Library só para todas as partes, e as timelines são as do documento (o clone do Worker não as leva duas vezes).
+          expect(part.source.library).toBe(source.library);
+          expect(part.source.slide).toBeUndefined();
+          expect([...doc.timelines, ...doc.screens!.screens.map((s) => s.timeline)]).toContain(part.source.timeline);
+        }
+      }
+    }
+    expect(partNames(doc, 'slide2a1')).toEqual(['presentation', 'slide2', 'slide2a', 'slide2a1']);
+    expect(slideSource(doc, 'nao-existe', 0)).toBeNull();
+    expect(slideSource(createDocument('comum'), 'screen-1', 0)).toBeNull();
+  });
+
+  it('o Export Image pega o slide atual, o símbolo em edição ou a cena', () => {
+    const doc = screensDocument(2);
+    expect(exportImageSource(doc, null, 0)).toEqual(slideSource(doc, idOf(doc, 'slide1'), 0));
+    const sym = { id: 'sym-1', name: 'sym', symbolType: 'graphic' as const, timeline: timeline('sym', layer(1, [key(0, 1, rect(0, 0, 10, 10))])) };
+    const withSymbol: Doc = { ...doc, library: [sym] };
+    expect(exportImageSource(withSymbol, 'sym-1', 0)).toEqual(exportSource(withSymbol, 'sym-1', 0));
+    expect(exportImageSource(withSymbol, 'sym-1', 0).slide).toBeUndefined();
+    // Um símbolo que não existe conta como nenhum.
+    expect(exportImageSource(doc, 'sumiu', 0).slide).toHaveLength(2);
+    const plain = createDocument('comum');
+    expect(exportImageSource(plain, null, 3)).toEqual(exportSource(plain, null, 3));
+    const form = retype(doc, (x) => (x.parent === null ? { ...x, screenType: 'Form' } : x));
+    expect(exportImageSource(form, null, 0)).toEqual(exportSource(form, null, 0));
+  });
+
+  it('a fonte de um slide só com a raiz, vazio, na raiz, numa tela sem tipo e com visible falso', () => {
+    const root: Screen = { id: 'screen-1', name: 'presentation', parent: null, screenType: 'Slide', className: 'mx.screens.Slide', matrix: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 }, params: [] };
+    const only: Doc = { ...createDocument('so-raiz'), screens: { sceneName: 'Scene 1', screens: [root] } };
+    expect(slideSource(only, 'screen-1', 0)!.slide).toHaveLength(1);
+    const doc = screensDocument();
+    // Vazio: as mães continuam.
+    expect(partNames(doc, 'slide2b')).toEqual(['presentation', 'slide2', 'slide2b']);
+    // A raiz atual não leva nenhuma filha Slide.
+    expect(partNames(doc, 'presentation')).toEqual(['presentation']);
+    const free = retype(doc, untyped('tela_ação'));
+    expect(partNames(free, 'presentation')).toEqual(['presentation', 'tela_ação']);
+    expect(partNames(free, 'slide1')).toEqual(['presentation', 'slide1', 'tela_ação']);
+    // Escondida: ela e as de dentro saem, também quando é a atual.
+    const hidden = retype(doc, (x) => (x.name === 'slide2' ? { ...x, params: [{ name: 'visible', valueType: 'Boolean', value: 'false' }] } : x));
+    expect(partNames(hidden, 'slide2a1')).toEqual(['presentation']);
+  });
+});
+
+describe('Hide Screen', () => {
+  it('a marca Hide Screen não muda paradas, página, som nem imagem do slide', () => {
+    const doc = screensDocument();
+    const off = retype(doc, (s) => ({ ...s, hidden: false }));
+    const plan = slideShowPlan(doc)!;
+    const unmarked = slideShowPlan(off)!;
+    expect([unmarked.stops, unmarked.shown]).toEqual([plan.stops, plan.shown]);
+    plan.stops.forEach((_, stop) => {
+      expect(slideExportFrame(off, slideShowPlan(off)!, stop, 0)).toEqual(slideExportFrame(doc, plan, stop, 0));
+      expect(slideTextBoxes(off, plan, stop)).toEqual(slideTextBoxes(doc, plan, stop));
+    });
+    expect(exportImageSource(off, null, 0)).toEqual(exportImageSource(doc, null, 0));
   });
 });

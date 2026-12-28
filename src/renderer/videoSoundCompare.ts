@@ -3,6 +3,7 @@
 // ganho antes da saída é 0 (o volume do sistema não é tocado).
 
 import type { Doc } from '../core/document';
+import type { SlideMovie } from '../core/slideMovie';
 import { movieMixer, movieSampleAt, movieSoundOf, MIX_HZ, type MixChannels } from '../core/movieSound';
 
 export interface SoundCompareInput {
@@ -28,10 +29,10 @@ const MAX_LAG = 300;
 /** Quanto da mistura entra na procura do atraso (4 s). */
 const LAG_WINDOW = 4 * MIX_HZ;
 
-export async function compareSound(bytes: Uint8Array, format: 'mp4' | 'webm', doc: Doc, frames: number, input: SoundCompareInput): Promise<SoundCompareResult> {
+export async function compareSound(bytes: Uint8Array, format: 'mp4' | 'webm', doc: Doc, frames: number, input: SoundCompareInput, slides: SlideMovie | null = null): Promise<SoundCompareResult> {
   const decoded = await new OfflineAudioContext(input.channels, 1, MIX_HZ).decodeAudioData(bytes.slice().buffer as ArrayBuffer);
   const expected = movieSampleAt(frames, doc.frameRate);
-  const mix = movieMixer(movieSoundOf(doc, input.channels)).next(expected);
+  const mix = movieMixer(movieSoundOf(doc, input.channels, slides)).next(expected);
   const got = Array.from({ length: decoded.numberOfChannels }, (_, c) => decoded.getChannelData(c));
   /** A soma dos quadrados da diferença nas primeiras `count` amostras, com o decodificado `lag` amostras atrasado. */
   const squares = (lag: number, count: number): number => {

@@ -5,6 +5,7 @@ import { folderOf, parseExportPrefs, rememberMovieTarget, rememberTarget, serial
 import type { ExportJob } from '../core/exportJob';
 import { hatchOutputLines } from '../core/hatchConvert';
 import { swfOutputLines } from '../core/swfExport';
+import { videoLeftOutLines } from '../core/embeddedVideo';
 import { htmlOutputLines } from '../core/htmlCanvas/exportHtml';
 import { writeFailureText, type McpFileDone, type McpFilePlan } from '../core/mcp/files';
 import { failOutcome, okOutcome, type McpOutcome } from '../core/mcp/world';
@@ -58,8 +59,8 @@ export async function mcpExportMovie(plan: Extract<McpFilePlan, { kind: 'movie' 
       request.format === 'swf'
         ? { kind: 'swf', doc, settings: publishSettingsOf(doc), deviceFaces: false }
         : request.format === 'gif'
-          ? { kind: 'gif', doc, options: request.options }
-          : { kind: 'video', doc, format: request.format, size: request.size, quality: request.quality, sound: request.sound };
+          ? { kind: 'gif', doc, options: request.options, slideSeconds: request.slideSeconds }
+          : { kind: 'video', doc, format: request.format, size: request.size, quality: request.quality, sound: request.sound, slideSeconds: request.slideSeconds };
     const made = await runForMcp(job);
     if (made.bytes === null) {
       // O vídeo parado antes do 1º quadro: o filme sem quadros. Do SWF e do GIF isso não acontece sem um Yes.
@@ -82,7 +83,7 @@ export async function mcpExportHtml(plan: Extract<McpFilePlan, { kind: 'html' }>
     const made = await runForMcp({ kind: 'html', doc: plan.doc, options: plan.options, player: await loadPlayerSource() });
     if (!made.bytes || !made.html) throw new Error('A exportação da página não devolveu bytes');
     const written = await writeAndRemember(plan.path, made.bytes, plan.overwrite, (prefs, dir) => ({ ...prefs, dir }));
-    return written.ok ? okOutcome({ ...written.value, output: [...htmlOutputLines(fileNameOf(plan.path), made.html), ...(made.hatch ? hatchOutputLines(fileNameOf(plan.path), made.hatch) : [])], storedFrames: made.html.storedFrames }) : written;
+    return written.ok ? okOutcome({ ...written.value, output: [...htmlOutputLines(fileNameOf(plan.path), made.html), ...(made.hatch ? hatchOutputLines(fileNameOf(plan.path), made.hatch) : []), ...videoLeftOutLines(fileNameOf(plan.path), made.videoLeftOut ?? 0)], storedFrames: made.html.storedFrames }) : written;
   } catch (err) {
     return failed(plan.path, err);
   }

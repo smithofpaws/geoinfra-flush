@@ -44,7 +44,7 @@ interface Args {
   view: Doc;
   selection: StageSelection | null;
   gate: (gesture: PlaybackGesture) => boolean;
-  checkpoint: (action: StepAction) => void;
+  checkpoint: (action: StepAction, edit: { doc: Doc; selection: StageSelection | null; current: number | null }) => void;
   setView: (doc: Doc) => void;
   setSelection: (selection: StageSelection | null) => void;
   endNudge: () => void;
@@ -87,7 +87,7 @@ export function useExpandSoftenActions(args: Args): ExpandSoftenActions {
     const a = latest.current;
     if (!edit) return;
     a.endNudge();
-    a.checkpoint(action);
+    a.checkpoint(action, edit);
     if (edit.doc !== a.view) a.setView(edit.doc);
     a.setSelection(edit.selection);
     a.followCurrent(edit.current);

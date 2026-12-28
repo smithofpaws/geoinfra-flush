@@ -6,18 +6,21 @@
 // gate da pergunta do Cancel. O SWF não desenha em tela (só decodifica os bitmaps que o plano pede); a imagem desenha com o renderExportImage de sempre.
 
 import { exportImageFile } from '../core/exportImageFile';
-import { frameHash, type FromExportWorker, type GateState, type ToExportWorker } from '../core/exportJob';
+import { frameHash, slideMovieOfJob, type FromExportWorker, type GateState, type ToExportWorker } from '../core/exportJob';
 import { exportGif, gifMovieOf } from '../core/gifExport';
+import type { MediaItem } from '../core/document';
+import { documentHasVideo } from '../core/embeddedVideo';
+import { VIDEO_WORKER_BYTES, videoItemOf } from '../core/videoFrames';
 import type { HatchConversionReport } from '../core/hatchConvert';
 import type { SoundReplacement } from '../core/swfSoundPlan';
 import { exportHtml, type HtmlExportReport } from '../core/htmlCanvas/exportHtml';
 import type { RgbaImage } from '../core/png';
-import { movieFrameSource } from '../core/scenePlay';
 import { exportSwf } from '../core/swfExport';
 import { videoEncoderSettings, videoMovieOf } from '../core/videoExport';
 import { bitmapSourcePixels, ensureBitmaps } from './bitmapCache';
 import { deflateZlib } from './deflate';
-import { renderExportImage } from './exportImage';
+import { movieFrames, renderExportImage, withSourceVideo } from './exportImage';
+import { deliverVideoFrame, installVideoSource, setVideoBudget } from './videoStore';
 import { fontEnvironment, installFontPayload } from './fontCache';
 import { htmlBitmapData } from './htmlCanvas/bitmapData';
 import { encodeVideo } from './videoEncode';
@@ -34,6 +37,10 @@ const post = (message: FromExportWorker, transfer: Transferable[] = []): void =>
 let gateState: GateState = 'go';
 let wake: (() => void) | null = null;
 let started = false;
+/** A mídia do pedido, para os quadros de vídeo que chegam. */
+let jobMedia: readonly MediaItem[] = [];
+/** O número da última entrega de vídeo processada: vai no pedido. */
+let seenVideo = 0;
 
 /** Cede ao laço de eventos sem o piso de 4 ms do setTimeout encadeado: as mensagens da janela (gate) chegam antes do passo seguinte. */
 const nextTurn = (): Promise<void> =>
@@ -87,6 +94,14 @@ async function run(message: Extract<ToExportWorker, { type: 'start' }>, received
   const doc = job.doc;
   const marks: Record<string, number> = { received };
   installFontPayload(fonts, doc.embeddedFonts);
+  // Os vídeos: o Worker não tem a página do Ruffle; pede os quadros à janela, com um teto menor de memória.
+  const media = doc.media ?? [];
+  if (documentHasVideo(doc)) {
+    jobMedia = media;
+    setVideoBudget(VIDEO_WORKER_BYTES);
+    // Só o id e o quadro: a stream seria clonada na mensagem.
+    installVideoSource({ want: (wants) => post({ type: 'video', wants: wants.map(({ mediaId, frame }) => ({ mediaId, frame })), seen: seenVideo }) });
+  }
   // O SWF decodifica só os bitmaps que o plano pede (swfBitmapEntry) e o SVG e o DXF não desenham em tela; quem desenha precisa de todos prontos.
   if (job.kind !== 'swf' && !(job.kind === 'image' && (job.request.format === 'svg' || job.request.format === 'dxf'))) await ensureBitmaps(doc);
   marks.ready = epochNow();
@@ -117,14 +132,16 @@ async function run(message: Extract<ToExportWorker, { type: 'start' }>, received
     });
     result = { bytes: made.bytes, frames: made.frames, complete: made.bytes !== null, ...(made.deviceFaces ? { deviceFaces: made.deviceFaces } : {}) };
   } else if (job.kind === 'image') {
-    const bytes = await exportImageFile(job.source, job.request, {
-      render: (plan, background) => renderExportImage(job.source, plan, background),
-      deflate: deflateZlib,
-      fonts: fontEnvironment(),
-      gate: gateEvery,
-      progress,
-      onHatch,
-    });
+    const write = () =>
+      exportImageFile(job.source, job.request, {
+        render: (plan, background) => renderExportImage(job.source, plan, background),
+        deflate: deflateZlib,
+        fonts: fontEnvironment(),
+        gate: gateEvery,
+        progress,
+        onHatch,
+      });
+    const bytes = await (job.request.format === 'png' || job.request.format === 'jpeg' ? withSourceVideo(job.source, write) : write());
     result = { bytes, frames: bytes ? 1 : 0, complete: bytes !== null };
   } else if (job.kind === 'html') {
     // O filme pré-calculado, os bitmaps (já decodificados acima) e as fontes que o texto usa, numa página só; o mesmo gate do SWF e da imagem.
@@ -132,25 +149,33 @@ async function run(message: Extract<ToExportWorker, { type: 'start' }>, received
     htmlReport = made.report;
     result = { bytes: made.bytes, frames: made.report.movieFrames, complete: made.bytes !== null };
   } else if (job.kind === 'gif') {
-    const movie = gifMovieOf(doc, job.options);
-    result = await exportGif(movie, {
-      render: (k) => {
-        if (marks.first === undefined) marks.first = epochNow();
-        const image = renderExportImage(movieFrameSource(doc, k), movie.plan, doc.backgroundColor);
-        onFrame?.(image);
-        return image;
-      },
-      gate,
-      progress,
-    });
+    const slides = slideMovieOfJob(job);
+    const movie = gifMovieOf(doc, job.options, slides);
+    const frames = movieFrames(doc, slides, movie.plan, movie.frameCount);
+    try {
+      result = await exportGif(movie, {
+        render: (k) => {
+          if (marks.first === undefined) marks.first = epochNow();
+          const image = frames.render(k);
+          onFrame?.(image);
+          return image;
+        },
+        gate,
+        progress,
+        ...(frames.prepare ? { prepare: frames.prepare } : {}),
+      });
+    } finally {
+      frames.close();
+    }
   } else {
-    const movie = videoMovieOf(doc, job.format, job.size, job.quality);
+    const slides = slideMovieOfJob(job);
+    const movie = videoMovieOf(doc, job.format, job.size, job.quality, slides);
     // Sem VideoEncoder (ou sem a configuração) aqui dentro: a janela exporta o vídeo pelo caminho de antes.
     if (typeof VideoEncoder === 'undefined' || !(await VideoEncoder.isConfigSupported(videoEncoderSettings(movie) as VideoEncoderConfig)).supported) {
       post({ type: 'unsupported' });
       return;
     }
-    result = await encodeVideo(doc, movie, { gate, progress, sound: job.sound, ...(message.audio === false ? { audio: false } : {}), ...(onFrame ? { onFrame } : {}) });
+    result = await encodeVideo(doc, movie, { gate, progress, sound: job.sound, slides, ...(message.audio === false ? { audio: false } : {}), ...(onFrame ? { onFrame } : {}) });
   }
   const { bytes, transfer } = transferable(result.bytes);
   marks.end = epochNow();
@@ -163,6 +188,12 @@ scope.onmessage = (event) => {
     if (gateState !== 'stop') gateState = message.state;
     wake?.();
     wake = null;
+    return;
+  }
+  if (message.type === 'videoFrame') {
+    const item = videoItemOf(jobMedia, message.mediaId);
+    seenVideo = message.n;
+    if (item) deliverVideoFrame(message, message.image as ImageBitmap | null, item.stream);
     return;
   }
   if (started) return;

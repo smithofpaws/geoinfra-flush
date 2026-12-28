@@ -38,6 +38,7 @@ import { marqueeOnLayers, selectAllOnLayers, stageElementCount, stageSelectionBo
 import { partOn, stageParts } from './selection';
 import { DEFAULT_ERASER_OPTIONS as ERASER_DEFAULTS } from './eraser';
 import { stagePropertiesTarget, eraseOnLayers as eraseMulti } from './drawingObject';
+import { multiFrameScene } from './multiFrameScenario';
 
 const RED = { color: '#ff0000' };
 const BLUE = { color: '#0000ff' };
@@ -994,5 +995,38 @@ describe('Combine Objects com a seleção em várias camadas', () => {
     const edit = combineStageObjects(doc, picked(doc), 'intersect')!;
     expect(edit.selection).toBeNull();
     for (const i of [0, 1]) expect(at(edit.doc, i)).toEqual({ shape: at(edit.doc, i).shape, elements: [] });
+  });
+});
+
+describe('Combine Objects com vários keyframes', () => {
+  // Três Drawing Objects que se cruzam, um por keyframe de uma camada.
+  const THREE: unknown[][] = [
+    ['on'], ['rect', [100, 100, 200, 200], '#ff0000', null], ['off'],
+    ['keyframe', 2], ['selectall'], ['delete'], ['on'], ['rect', [150, 120, 260, 220], '#00ff00', null], ['off'],
+    ['keyframe', 3], ['selectall'], ['delete'], ['on'], ['rect', [180, 80, 240, 240], '#0000ff', null], ['off'],
+    ['frame', 1],
+  ];
+  const at = (doc: Doc, frame: number) => frameContentAt(doc, 0, frame)!.elements;
+  const boxes = (doc: Doc) => [0, 1, 2].map((f) => at(doc, f).map((e) => { const b = groupBounds(e)!; return [b.minX, b.minY, b.maxX, b.maxY]; }));
+
+  it('na mesma camada o keyframe mais tarde fica por cima e o quadro atual não conta', () => {
+    for (const cursor of [0, 2]) {
+      const { doc, sel } = multiFrameScene(THREE, cursor);
+      const edit = combineStageObjects(doc, sel, 'intersect')!;
+      expect(boxes(edit.doc).flat()).toEqual([[180, 120, 200, 200]]);
+      expect(at(edit.doc, 2)).toHaveLength(1);
+    }
+  });
+  it('Union nasce no keyframe do objeto de cima e os outros ficam vazios', () => {
+    const { doc, sel } = multiFrameScene(THREE);
+    const edit = combineStageObjects(doc, sel, 'union')!;
+    expect(boxes(edit.doc)).toEqual([[], [], [[100, 80, 260, 240]]]);
+  });
+  it('Punch e Crop tiram só o objeto de cima e cada um fica no próprio keyframe', () => {
+    const { doc, sel } = multiFrameScene(THREE);
+    for (const cmd of ['punch', 'crop'] as const) {
+      const edit = combineStageObjects(doc, sel, cmd)!;
+      expect(boxes(edit.doc).map((b) => b.length), cmd).toEqual([1, 1, 0]);
+    }
   });
 });

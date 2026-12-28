@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { newPresentation } from '../screenEdit';
+import { FACTORY_DOCUMENT_DEFAULTS } from '../document';
 import { createDocument, FACTORY_FRAME_SOUND } from '../document';
 import { FACTORY_EXPORT_PREFS, EXPORT_ALERTS, type ExportPrefs } from '../exportDialog';
 import { exportAreaSizes, exportPlan, exportSource } from '../exportImage';
@@ -6,6 +8,8 @@ import { gifMovieOf } from '../gifExport';
 import { importedFile, openedFile, untitledFile } from '../session';
 import { screensDocument } from '../screensScenario';
 import { buildSymbolScene } from '../symbolScenario';
+import { deepFreeze } from '../deepFreeze';
+import { numberRangeAlert } from '../fieldAlerts';
 import { videoMovieOf } from '../videoExport';
 import { MCP_BUSY_TEXT, type McpBusy } from './edit';
 import {
@@ -81,7 +85,7 @@ describe('new_document e open_document', () => {
     const doc = { ...createDocument('Untitled-2'), width: 320, height: 240, frameRate: 12, backgroundColor: '#ffcc00' };
     const fresh = openDoc(2, doc, {}, untitledFile(2));
     const after = worldOf([openDoc(1, createDocument('a')), fresh], 2);
-    const created = fileDoneResult({ kind: 'new', change: {} }, { ok: true, value: { document: 2 } }, after);
+    const created = fileDoneResult({ kind: 'new', change: {}, request: { kind: 'general', script: 3 } }, { ok: true, value: { document: 2 } }, after);
     expect(created.isError).toBeUndefined();
     expect(created.structuredContent).toEqual({ document: 2, name: 'Untitled-2', width: 320, height: 240, frameRate: 12, backgroundColor: '#ffcc00', front: true });
     expect(JSON.parse((created.content[0] as { text: string }).text)).toEqual(created.structuredContent);
@@ -641,11 +645,71 @@ describe('save_document em .fla', () => {
 describe('documento de telas', () => {
   const text = 'Document 1 has screens: exporting it is not available yet.';
 
-  it('export_image e export_movie recusam documento de telas', () => {
-    const w = worldOf([openDoc(1, screensDocument())]);
+  it('o formulário continua recusado no export_image e no export_movie', () => {
+    const doc = screensDocument();
+    const form = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((s) => (s.parent === null ? { ...s, screenType: 'Form' as const, className: 'mx.screens.Form' } : s)) } };
+    const w = worldOf([openDoc(1, form)]);
     expect(message(runFileTool(w, env(), 'export_image', { path: 'C:\\out\\a.png' }))).toBe(text);
-    expect(message(runFileTool(w, env(), 'export_image', { path: 'C:\\out\\a.svg' }))).toBe(text);
-    expect(message(runFileTool(w, env(), 'export_movie', { path: 'C:\\out\\a.swf' }))).toBe(text);
+    expect(message(runFileTool(w, env(), 'export_image', { path: 'C:\\out\\a.png', slide: 'slide1' }))).toBe(text);
+    expect(message(runFileTool(w, env(), 'export_movie', { path: 'C:\\out\\a.gif' }))).toBe(text);
+  });
+
+  describe('a apresentação', () => {
+    const world = () => worldOf([openDoc(1, screensDocument())]);
+    const image = (args: Record<string, unknown> = {}, w = world()) => plan(runFileTool(w, env(), 'export_image', { path: 'C:\\out\\a.png', ...args }), 'image');
+    const movie = (args: Record<string, unknown> = {}, e = env()) => plan(runFileTool(world(), e, 'export_movie', { path: 'C:\\out\\a.gif', ...args }), 'movie');
+    const refuse = (name: string, args: Record<string, unknown>, e = env()) => message(runFileTool(world(), e, name, args));
+    const png = (args: Record<string, unknown>) => refuse('export_image', { path: 'C:\\out\\a.png', ...args });
+
+    it('export_image: slide pelo nome, o atual sem ele, palco inteiro em 24 bit e não o que a janela lembra', () => {
+      expect(image()).toMatchObject({ slide: { name: 'presentation', frame: 0 }, width: 550, height: 400, options: { include: 'full', resolution: 72, colors: '24bit' } });
+      expect(image({ slide: 'SLIDE2B' }).slide).toEqual({ id: 'screen-6', name: 'slide2b', frame: 0 });
+      expect(image({ slide: 'slide1', colors: '24bitAlpha', resolution: 144 })).toMatchObject({ width: 1100, options: { colors: '24bitAlpha' } });
+      expect(plan(runFileTool(world(), env(), 'export_image', { path: 'C:\\out\\a.jpg', slide: 'slide1' }), 'image')).toMatchObject({ request: { format: 'jpeg' }, options: { include: 'full', resolution: 72 } });
+    });
+
+    it('export_image de um slide recusa scene, symbol, a área mínima, svg, dxf, quadro fora e nome que não existe', () => {
+      expect(png({ scene: 'Scene 1' })).toBe('Invalid arguments: scene and symbol do not apply to a presentation. Use slide.');
+      expect(png({ slide: 'slide1', symbol: 'x' })).toBe('Invalid arguments: slide cannot be combined with scene or symbol.');
+      expect(png({ include: 'minimum' })).toBe('Invalid arguments: a slide is always exported at full document size.');
+      for (const ext of ['svg', 'dxf']) expect(refuse('export_image', { path: `C:\\out\\a.${ext}`, slide: 'slide1' })).toBe('A slide of a presentation can be exported as PNG or JPEG only.');
+      expect(png({ slide: 'slide1', frame: 2 })).toBe('Frame 2 is outside the timeline (1 to 1).');
+      expect(png({ slide: 'nada' })).toContain('Slide "nada" does not exist');
+    });
+
+    it('slide num documento comum é recusado', () => {
+      expect(message(runFileTool(world1(), env(), 'export_image', { path: 'C:\\out\\a.png', slide: 'slide1' }))).toContain('has no slides');
+    });
+
+    it('exportar um slide não troca o atual nem muda o mundo', () => {
+      const w = world();
+      const before = JSON.stringify(w);
+      deepFreeze(w);
+      image({ slide: 'slide2b' }, w);
+      expect(JSON.stringify(w)).toBe(before);
+    });
+
+    it('export_movie: secondsPerSlide, slides e duração no resultado; sem ele vale o lembrado', () => {
+      const given = movie({ secondsPerSlide: 2 });
+      expect(given).toMatchObject({ slides: 4, duration: 8, frames: 192, options: { secondsPerSlide: 2 }, request: { format: 'gif', slideSeconds: 2 } });
+      const result = fileDoneResult(given, { ok: true, value: { bytes: 1 } }, world());
+      expect(result.structuredContent).toMatchObject({ slides: 4, duration: 8, frames: 192 });
+      const remembered = env({ exportPrefs: { ...FACTORY_EXPORT_PREFS, slides: { secondsPerSlide: 1.5 } } });
+      expect(movie({ path: 'C:\\out\\a.mp4' }, remembered)).toMatchObject({ frames: 144, request: { slideSeconds: 1.5 } });
+      expect(refuse('export_movie', { path: 'C:\\out\\a.gif', secondsPerSlide: 0 })).toBe(numberRangeAlert('0.1', '600'));
+      expect(refuse('export_movie', { path: 'C:\\out\\a.gif', secondsPerSlide: 601 })).toBe(numberRangeAlert('0.1', '600'));
+    });
+
+    it('secondsPerSlide num documento comum é recusado em todos os formatos', () => {
+      for (const ext of ['swf', 'gif', 'mp4', 'webm']) {
+        expect(message(runFileTool(world1(), env(), 'export_movie', { path: `C:\\out\\a.${ext}`, secondsPerSlide: 2, quality: 999 }))).toBe('Invalid arguments: secondsPerSlide is only for a presentation.');
+      }
+    });
+
+    it('swf de uma apresentação aponta o export_html, e o vídeo que a máquina não codifica não oferece SWF', () => {
+      for (const args of [{}, { width: 10 }]) expect(refuse('export_movie', { path: 'C:\\out\\a.swf', ...args })).toContain('Use export_html');
+      expect(refuse('export_movie', { path: 'C:\\out\\a.mp4' }, env({ videoFormats: ['webm'] }))).toBe('This computer cannot encode MP4 video. Use WebM or GIF.');
+    });
   });
 
   it('export_html exporta a apresentação com o número do slide e recusa o formulário', () => {
@@ -669,5 +733,25 @@ describe('documento de telas', () => {
     expect(result.structuredContent).toMatchObject({ document: 1, format: 'html', frames: 7, storedFrames: 3, slides: 4 });
     const plain = fileDoneResult(plan(runFileTool(world1(), env(), 'export_html', { path: 'C:\\out\\a.html' }), 'html'), { ok: true, value: { bytes: 10, storedFrames: 1, output: [] } }, world1());
     expect(plain.structuredContent).not.toHaveProperty('slides');
+  });
+});
+
+describe('new_document de apresentação', () => {
+  const env = { busy: null, fileBusy: false, platform: 'linux', exporting: false, exportPrefs: FACTORY_EXPORT_PREFS, videoFormats: [], slideNumber: false };
+  const world = worldOf([openDoc(1, createDocument('a'))]);
+
+  it('new_document com type presentation planeja a apresentação com o tamanho, os quadros por segundo e o fundo dados; sem type o plano é o do documento comum', () => {
+    const given = { width: 800, height: 600, frameRate: 30, backgroundColor: '#112233' };
+    const plan = runFileTool(world, env, 'new_document', { type: 'presentation', ...given });
+    expect(plan).toMatchObject({ ok: true, value: { kind: 'new', request: { kind: 'presentation' }, change: { width: 800, height: 600, frameRate: 30 } } });
+    const plain = runFileTool(world, env, 'new_document', given);
+    expect(plain).toEqual(runFileTool(world, env, 'new_document', { type: 'document', ...given }));
+    expect(plain).toMatchObject({ value: { request: { kind: 'general', script: 3 }, change: (plan as { value: { change: unknown } }).value.change } });
+  });
+
+  it('o resultado do new_document de uma apresentação diz os dois slides e o atual', () => {
+    const after = worldOf([openDoc(2, newPresentation('Untitled-2', FACTORY_DOCUMENT_DEFAULTS), {}, untitledFile(2))]);
+    const out = fileDoneResult({ kind: 'new', change: {}, request: { kind: 'presentation' } }, { ok: true, value: { document: 2 } }, after);
+    expect(out.structuredContent).toMatchObject({ document: 2, type: 'presentation', slides: ['presentation', 'slide1'], currentSlide: 'slide1' });
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SNAP, closestPoint, curveSeg, distanceToSegment, intersect, lineSeg, nearSameGeometry, pointAt, reverse, sameGeometry, samePoint, segmentLength, snappedIntersect, splitAt, subSegment, tAtLength, type Point, type Segment } from './geometry';
+import { SNAP, closestPoint, curveSeg, distanceToSegment, foldedMinima, intersect, isSpike, lineSeg, nearSameGeometry, pointAt, reverse, sameGeometry, samePoint, segmentLength, snappedIntersect, splitAt, splitMany, subSegment, tAtLength, type Point, type Segment } from './geometry';
 
 const curve = (a: [number, number], c: [number, number], b: [number, number]): Segment => ({ a, c, b, line: false });
 
@@ -282,5 +282,45 @@ describe('snappedIntersect: o que o arredondamento esconde', () => {
     expect(nearSameGeometry(original, curveSeg([0, 0], [10, 20], [20, 0.05]), SNAP)).toBe(false);
     // O que já é igual continua igual.
     expect(nearSameGeometry(original, curveSeg([20, 0], [10, 20], [0, 0]), SNAP)).toBe(true);
+  });
+});
+
+describe('a curva que dobra sobre si mesma, os dois ramos a centésimos de px', () => {
+  // Vai de (52,15, 45,55) até perto de x = 32 e volta quase por cima de si mesma; `k` escala.
+  const folded = (k: number): Segment => curve([52.15 * k, 45.55 * k], [24.25 * k, 27.2 * k], [43.75 * k, 40.1 * k]);
+  const crossing: Point = [36.4, 35.2];
+
+  it('foldedMinima: os dois ramos da curva que dobra, e nada quando ela passa uma vez só', () => {
+    const fold = foldedMinima(folded(1), crossing)!;
+    expect(fold.first).toBeCloseTo(0.4698, 4);
+    expect(fold.turn).toBeCloseTo(0.5882, 4);
+    expect(fold.second).toBeCloseTo(0.7065, 4);
+    expect(foldedMinima(lineSeg([0, 0], [10, 0]), [5, 1])).toBeNull();
+    expect(foldedMinima(curve([0, 0], [10, 20], [20, 0]), [10, 9])).toBeNull();
+  });
+
+  it('closestPoint: na curva que dobra, vale o ramo que passa mais perto', () => {
+    const near = closestPoint(folded(5), [181.95, 176.1]);
+    expect(near.t).toBeCloseTo(0.7067, 4);
+    expect(near.distance).toBeCloseTo(0.0078, 4);
+  });
+
+  it('splitMany: dois cortes no mesmo ponto de uma curva que dobra dão três pedaços com spikes, dois sem', () => {
+    const cuts = [{ t: 0.46985, point: crossing }, { t: 0.7065, point: crossing }];
+    expect(splitMany(folded(1), cuts)).toHaveLength(2);
+    const pieces = splitMany(folded(1), cuts, true);
+    expect(pieces.map((p) => isSpike(p.seg))).toEqual([false, true, false]);
+    expect(pieces.map((p) => [p.t0, p.t1])).toEqual([[0, 0.46985], [0.46985, 0.7065], [0.7065, 1]]);
+    // Sem a dobra entre as duas passagens, o segundo corte no mesmo ponto não faz pedaço.
+    const arc = curve([0, 0], [10, 20], [20, 0]);
+    expect(splitMany(arc, [{ t: 0.5, point: [10, 10] }, { t: 0.501, point: [10, 10] }], true)).toHaveLength(2);
+  });
+
+  it('snappedIntersect: o cruzamento com o outro ramo da curva não é o mesmo corte do vértice', () => {
+    const hits = snappedIntersect(curve([36.4, 35.2], [27.2207, 42.8073], [12.75, 57.1]), folded(1));
+    expect(hits).toHaveLength(2);
+    const found = hits.map((h) => h.t2).sort((a, b) => a - b);
+    expect(found[0]).toBeCloseTo(0.46998, 4);
+    expect(found[1]).toBeCloseTo(0.70598, 4);
   });
 });

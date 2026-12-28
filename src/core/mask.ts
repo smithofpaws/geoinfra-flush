@@ -52,11 +52,29 @@ export function showMasking(t: Timeline, index: number): Timeline | null {
 
 // ---- O palco ----
 
+const currentOnlyMemo = new WeakMap<Timeline, readonly boolean[]>();
+
+/**
+ * Por linha: true = com vários quadros à vista a camada mostra só o quadro atual, como com um só. São a travada e toda camada acima de uma máscara
+ * travada cujas mascaradas estão todas travadas (ou que não tem nenhuma). O olho não conta.
+ */
+export function currentFrameOnlyRows(t: Timeline): readonly boolean[] {
+  let out = currentOnlyMemo.get(t);
+  if (out) return out;
+  let lowest = -1;
+  t.layers.forEach((l, m) => {
+    if (isMask(l) && l.locked && descendants(t, m).every((i) => t.layers[i]!.locked)) lowest = m;
+  });
+  out = t.layers.map((l, i) => l.locked || i < lowest);
+  currentOnlyMemo.set(t, out);
+  return out;
+}
+
 /** Como o palco trata a linha, só pelo tipo, olho e cadeados (o quadro não conta). */
 export type MaskRole =
   | { readonly kind: 'plain' } // como sempre
   | { readonly kind: 'hidden' } // máscara travada com todas as mascaradas (pelo menos uma) travadas: nem o quadro nem o onion dela
-  | { readonly kind: 'clipped'; readonly mask: number }; // mascarada travada sob máscara visível e travada: quadro e onion só dentro da silhueta
+  | { readonly kind: 'clipped'; readonly mask: number }; // mascarada travada sob máscara visível e travada: o quadro só dentro da silhueta
 
 const PLAIN: MaskRole = { kind: 'plain' };
 const HIDDEN: MaskRole = { kind: 'hidden' };

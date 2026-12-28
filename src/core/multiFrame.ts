@@ -4,10 +4,12 @@
 // Dois conjuntos de keyframes, como no original: o DESENHO usa os que começam no intervalo mais o do quadro atual; a SELEÇÃO usa os que cobrem algum
 // quadro do intervalo (inclusive o que começa antes e não aparece). O estado do botão vive em `OnionSkin.editMultiple` (onion.ts).
 
-import { isInterpolatedFrame, frameContentAt, setLayerShape, timelineFrameCount, type Doc, type FrameContent, type Keyframe, type Layer, type Timeline } from './document';
+import { isInterpolatedFrame, keyframeAt, frameContentAt, setLayerShape, timelineFrameCount, type Doc, type FrameContent, type Keyframe, type Layer, type Timeline } from './document';
 import { hasShapeParts, type FrameSelection } from './group';
-import { maskRoles } from './mask';
-import { onionRange, type OnionRange, type OnionSkin } from './onion';
+import { currentFrameOnlyRows, maskRoles } from './mask';
+import { firstRangeFrame, type ShownOptions } from './looping';
+import type { ToolId } from './tools';
+import { onionRange, type OnionDraw, type OnionLayer, type OnionRange, type OnionSkin } from './onion';
 import { commitSelection, placeStageSelection, selectionHoldsEdits, stagePartFrame, stageParts, isMultiFrame, type PlacedSelection, type StagePart } from './selection';
 
 /** Um keyframe que o palco pode pegar: a camada e o quadro que o identifica (keyFrameId). */
@@ -34,18 +36,24 @@ const layerPicksAt = (l: Layer, frame: number): boolean => l.keyframes.some((k) 
 
 /** O que o modo mostra e deixa pegar no quadro `frame`. */
 export interface MultiFrameView {
+  /** O quadro do cursor. */
+  readonly frame: number;
+  /** Por linha com keyframe em `frame`, menos as que mostram só o quadro atual: o quadro cujo símbolo ela mostra, max(começo, começo do intervalo). */
+  readonly at: ReadonlyMap<number, number>;
   /** onionRange do onion no quadro (cortado). */
   readonly range: OnionRange;
   /**
-   * Por linha da Timeline (mesmo índice): os keyFrameId dos keyframes desenhados, na ordem de desenho (do primeiro quadro ao último, o atual no
-   * lugar). Pasta, escondida e máscara escondida pelo cadeado (maskRoles 'hidden'): []. Entra o keyframe que começa em [range.start, range.end] e
-   * o que cobre `frame`; na travada sai o que cobre range.start, salvo se cobre `frame`. O keyframe do atual num quadro interpolado entra pelo
-   * k.start (o palco desenha a partida).
+   * Por linha da Timeline (mesmo índice): os keyFrameId dos keyframes desenhados opacos, na ordem de desenho (do primeiro quadro ao último, o atual
+   * no lugar). Pasta, escondida e máscara escondida pelo cadeado (maskRoles 'hidden'): []. Entra o keyframe que começa em [range.start, range.end]
+   * e o que cobre `frame` sem tween: o de um tween que começa antes do intervalo não aparece, nem com o cursor dentro dele. Travada e camada acima
+   * de máscara escondida (currentFrameOnlyRows): [frame], ou [] se nenhum keyframe cobre `frame`; é o quadro atual como com o modo desligado,
+   * também no meio de um tween (o palco desenha o interpolado).
    */
   readonly drawn: readonly (readonly number[])[];
   /**
-   * Os keyframes que a seleção alcança, na ordem do teste de clique: camada de cima primeiro (índice crescente); na camada, do último começo
-   * para o primeiro. Só camadas visíveis, destravadas, não pasta, com keyframe que cobre algum quadro de `range`.
+   * Os keyframes que a seleção alcança, na ordem do teste de clique: primeiro os que estão em `drawn` (o que se vê ganha do que não se vê, mesmo
+   * de outra camada), depois os demais; em cada grupo, camada de cima primeiro (índice crescente) e, na camada, do último começo para o primeiro.
+   * Só camadas visíveis, destravadas, não pasta, com keyframe que cobre algum quadro de `range`.
    */
   readonly keys: readonly StageKey[];
 }
@@ -56,26 +64,62 @@ export function multiFrameView(timeline: Timeline, frame: number, onion: OnionSk
   const range = onionRange(onion, frame, timelineFrameCount(timeline));
   if (!range || frame < range.start || frame > range.end) return null;
   const roles = maskRoles(timeline);
+  const only = currentFrameOnlyRows(timeline);
+  const at = new Map<number, number>();
   const drawn = timeline.layers.map((layer, row): number[] => {
     if (layer.layerType === 'folder' || !layer.visible || roles[row]!.kind === 'hidden') return [];
+    const current = keyframeAt(layer, frame);
+    if (only[row]) return current ? [frame] : [];
+    // Antes do filtro: o keyframe do cursor que não aparece ainda precisa de um quadro coerente para a seleção.
+    if (current) at.set(row, firstRangeFrame(current, range));
     const ids: number[] = [];
     for (const k of layer.keyframes) {
       const last = k.start + k.duration - 1;
       const covers = frame >= k.start && frame <= last;
       const starts = k.start >= range.start && k.start <= range.end;
-      if (!starts && !covers) continue;
-      if (layer.locked && !covers && range.start >= k.start && range.start <= last) continue;
+      if (!starts && !(covers && k.tween === 'none')) continue;
       ids.push(keyFrameId(layer, k, frame));
     }
     return ids;
   });
-  const keys: StageKey[] = [];
+  const shown: StageKey[] = [];
+  const unshown: StageKey[] = [];
   timeline.layers.forEach((layer, i) => {
     if (layer.layerType === 'folder' || !layer.visible || layer.locked) return;
     const covering = layer.keyframes.filter((k) => k.start <= range.end && k.start + k.duration - 1 >= range.start);
-    for (const k of covering.reverse()) keys.push({ layer: i, frame: keyFrameId(layer, k, frame) });
+    for (const k of covering.reverse()) {
+      const id = keyFrameId(layer, k, frame);
+      (drawn[i]!.includes(id) ? shown : unshown).push({ layer: i, frame: id });
+    }
   });
-  return { range, drawn, keys };
+  return { frame, at, range, drawn, keys: [...shown, ...unshown] };
+}
+
+/** Um passo do desenho de uma linha do palco. */
+export type StageStep = { readonly kind: 'layer'; readonly at: number } | { readonly kind: 'onion'; readonly draw: OnionDraw };
+
+/**
+ * O que o palco pinta da linha, de baixo para cima. Sem vista: o onion de antes, o quadro atual (salvo `replacesCurrent`) e o onion de depois.
+ * Com vista: keyframes opacos e quadros do onion juntos, na ordem dos quadros.
+ */
+export function stageSteps(row: number, frame: number, plan: readonly OnionLayer[] | null, view: MultiFrameView | null): readonly StageStep[] {
+  const onion = plan?.[row];
+  const ghosts = (list: readonly OnionDraw[] = []): StageStep[] => list.map((draw) => ({ kind: 'onion', draw }));
+  if (!view) {
+    const current: StageStep[] = onion?.replacesCurrent ? [] : [{ kind: 'layer', at: frame }];
+    return [...ghosts(onion?.below), ...current, ...ghosts(onion?.above)];
+  }
+  const keys: StageStep[] = view.drawn[row]!.map((at) => ({ kind: 'layer', at }));
+  const order = (s: StageStep) => (s.kind === 'layer' ? s.at : s.draw.frame);
+  return [...keys, ...ghosts(onion?.below), ...ghosts(onion?.above)].sort((a, b) => order(a) - order(b));
+}
+
+/** As opções do stageShownDoc: com vista, o `at` e o intervalo dela; sem, o `currentAt` do plano. */
+export function stageShownOptions(plan: readonly OnionLayer[] | null, view: MultiFrameView | null): Pick<ShownOptions, 'at' | 'range'> {
+  if (view) return { at: view.at, range: view.range };
+  const at = new Map<number, number>();
+  plan?.forEach((l, i) => l.currentAt !== undefined && at.set(i, l.currentAt));
+  return at.size ? { at } : {};
 }
 
 /** A seleção de uma parte só, no keyframe `key`, feita com o cursor em `cursor` (keyFrame quando key.frame !== cursor). */
@@ -126,6 +170,14 @@ export function leaveMultiFrame(doc: Doc, sel: PlacedSelection | null): { doc: D
 }
 
 /**
+ * A seleção que o Desfazer e o Refazer devolvem, assentada no modo de agora. `view` = multiFrameView do quadro da seleção (null = modo desligado
+ * ou cursor fora da âncora). Sem vários quadros, ou com o modo: os mesmos objetos. Senão como ao desligar o botão. Não muta.
+ */
+export function settleMultiFrame(doc: Doc, sel: PlacedSelection | null, view: MultiFrameView | null): { doc: Doc; selection: PlacedSelection | null; stash: MultiFrameStash | null } {
+  return view ? { doc, selection: sel, stash: null } : leaveMultiFrame(doc, sel);
+}
+
+/**
  * Ligar de novo: soma à seleção (ou cria) as partes do stash, só se stash.frame === frame e cada keyframe tem o mesmo `shape` e `elements` (===)
  * de quando foi guardado; as que mudaram ficam de fora. Camada atual não muda. Sem stash válido: `sel`.
  */
@@ -142,17 +194,12 @@ export function enterMultiFrame(doc: Doc, sel: PlacedSelection | null, stash: Mu
   return placeStageSelection(frame, [...have, ...valid], sel?.layer ?? valid[0]!.layer);
 }
 
-/**
- * Os itens de menu desabilitados com a seleção de vários quadros (isMultiFrame), até o. No original ficam habilitados; o manda
- * desabilitar. Só as folhas: Window > Align e Window > Transform têm o mesmo rótulo dos submenus de Modify. Clear (= Delete), Select All e
- * Deselect All continuam.
- */
-export const MULTI_FRAME_DISABLED_LABELS: readonly string[] = [
-  'Cut', 'Copy', 'Paste in Center', 'Paste in Place', 'Paste Special...', 'Duplicate',
-  'Convert to Symbol...', 'Distribute to Layers', 'Group', 'Ungroup', 'Break Apart',
-  'Advanced Smooth...', 'Advanced Straighten...',
-  'Union', 'Intersect', 'Punch', 'Crop',
-  'Bring to Front', 'Bring Forward', 'Send Backward', 'Send to Back', 'Lock',
-  'Free Transform', 'Distort', 'Envelope', 'Scale', 'Rotate and Skew', 'Scale and Rotate...', 'Rotate 90° CW', 'Rotate 90° CCW', 'Flip Vertical', 'Flip Horizontal', 'Remove Transform',
-  'Left', 'Horizontal Center', 'Right', 'Top', 'Vertical Center', 'Bottom', 'Distribute Widths', 'Distribute Heights', 'Make Same Width', 'Make Same Height', 'To Stage',
-];
+/** O quadro em que o Paste grava: com o modo ligado, o do keyframe que cobre o cursor (o meio de um tween vira o de partida); desligado, `frame`. */
+export function pasteKeyFrame(timeline: Timeline, layer: number, frame: number, view: MultiFrameView | null): number {
+  const l = view ? timeline.layers[layer] : undefined;
+  const k = l?.keyframes.find((x) => frame >= x.start && frame < x.start + x.duration);
+  return l && k ? keyFrameId(l, k, frame) : frame;
+}
+
+/** As ferramentas que mantêm a seleção de vários quadros ao serem escolhidas; as outras a soltam. */
+export const MULTI_FRAME_KEEPS_TOOLS: ReadonlySet<ToolId> = new Set<ToolId>(['selection', 'lasso', 'freeTransform']);

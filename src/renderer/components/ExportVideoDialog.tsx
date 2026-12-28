@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { checkVideoFields, openVideoFields, setMaintainAspect, typeVideoHeight, typeVideoQuality, typeVideoWidth, type VideoFields } from '../../core/exportDialog';
+import { checkSlideSeconds, checkVideoFields, openVideoFields, SLIDE_SECONDS_LABEL, setMaintainAspect, typeVideoHeight, typeVideoQuality, typeVideoWidth, type VideoFields } from '../../core/exportDialog';
 import { exportProgressKey } from '../../core/exportJob';
 import { VIDEO_CANCEL_QUESTION, VIDEO_TITLES } from '../../core/videoExport';
 import { VIDEO_SOUND_LABEL, VIDEO_SOUND_LIST, type VideoSound } from '../../core/videoSound';
@@ -14,6 +14,9 @@ import type { ExportVideoRequest } from '../publishActions';
 export function ExportVideoDialog({ request }: { request: ExportVideoRequest }) {
   const [fields, setFields] = useState<VideoFields>(() => openVideoFields(request.options, request.doc));
   const [sound, setSound] = useState<VideoSound>(request.sound);
+  const [seconds, setSeconds] = useState(String(request.slides?.seconds ?? ''));
+  const secondsNow = useRef(seconds);
+  secondsNow.current = seconds;
   const soundNow = useRef(sound);
   soundNow.current = sound;
   const alertOpen = useRef(false);
@@ -35,8 +38,15 @@ export function ExportVideoDialog({ request }: { request: ExportVideoRequest }) 
       alertOpen.current = false;
       return;
     }
+    const perSlide = request.slides ? checkSlideSeconds(secondsNow.current, request.slides.fps) : null;
+    if (perSlide && !perSlide.ok) {
+      alertOpen.current = true;
+      await request.tell(perSlide.alert);
+      alertOpen.current = false;
+      return;
+    }
     closed.current = true;
-    request.answer({ size: checked.size, quality: checked.quality, sound: soundNow.current });
+    request.answer({ size: checked.size, quality: checked.quality, sound: soundNow.current, ...(perSlide ? { slideSeconds: perSlide.seconds } : {}) });
   };
 
   useEffect(() => {
@@ -89,6 +99,12 @@ export function ExportVideoDialog({ request }: { request: ExportVideoRequest }) 
               <span className="exp-label">Quality:</span>
               {text('quality', fields.qualityText, (v) => setFields((f) => typeVideoQuality(f, v)))}
             </div>
+            {request.slides && (
+              <label className="exp-video-quality">
+                <span className="exp-label">{SLIDE_SECONDS_LABEL}</span>
+                {text('secondsPerSlide', seconds, setSeconds)}
+              </label>
+            )}
             <label className="exp-video-sound">
               <span className="exp-label">{VIDEO_SOUND_LABEL}</span>
               <select className="exp-select" data-field="sound" value={sound} onChange={(e) => setSound(e.target.value as VideoSound)}>

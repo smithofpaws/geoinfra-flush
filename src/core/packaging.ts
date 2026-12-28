@@ -96,7 +96,7 @@ const RESOURCES_WINDOW_ICON = 'resources/icone/linux/hicolor/256x256/apps/flush.
 const FORBIDDEN_FOLDERS = ['src', 'tests', 'reference', 'tools', 'scripts', 'Cards', 'docs', 'build', 'screenshots', '.github', '.claude', 'node_modules'];
 const FORBIDDEN_FILES = /(^|\/)(tsconfig\.json|vite\.config\.[^/]+|package-lock\.json|CLAUDE\.md)$|\.map$|\.ts$/;
 /** O que o programa precisa dentro do app.asar para abrir, tocar o Test Movie e comparar. */
-const REQUIRED_IN_ASAR = ['package.json', 'out/main/main.js', 'out/main/preload.cjs', 'out/renderer/index.html', 'out/renderer/testmovie.html', 'out/renderer/compare.html', 'out/renderer/ruffle/ruffle.js', 'out/renderer/ruffle/LICENSE_APACHE', 'out/renderer/ruffle/LICENSE_MIT'];
+const REQUIRED_IN_ASAR = ['package.json', 'out/main/main.js', 'out/main/preload.cjs', 'out/renderer/index.html', 'out/renderer/testmovie.html', 'out/renderer/videodecoder.html', 'out/renderer/compare.html', 'out/renderer/ruffle/ruffle.js', 'out/renderer/ruffle/LICENSE_APACHE', 'out/renderer/ruffle/LICENSE_MIT'];
 
 /** O que a pasta do Ruffle leva (nome do arquivo, sem pasta): ruffle.js, os *.wasm, LICENSE_APACHE e LICENSE_MIT. README.md, package.json e o .map ficam fora. */
 export function isRuffleCopyFile(name: string): boolean {

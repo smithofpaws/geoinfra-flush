@@ -2594,3 +2594,17 @@ describe('Mute Sounds no arquivo', () => {
     expect(back.ok && back.doc.soundsMuted).toBe(true);
   });
 });
+
+describe('Hide Screen no .nfl', () => {
+  it('tela sem o campo hidden abre com a marca do tipo', () => {
+    const json = JSON.parse(serializeDocument(screensDocument(1)));
+    expect(json.screens.screens.some((s: object) => 'hidden' in s)).toBe(false);
+    // O valor igual ao de nascença não fica no documento.
+    json.screens.screens[1].hidden = true;
+    json.screens.screens[2].hidden = false;
+    const r = parseDocument(JSON.stringify(json), 'x.nfl');
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.doc.screens!.screens.slice(0, 3).map((s) => s.hidden)).toEqual([undefined, undefined, false]);
+    expect('hidden' in r.doc.screens!.screens[1]!).toBe(false);
+  });
+});

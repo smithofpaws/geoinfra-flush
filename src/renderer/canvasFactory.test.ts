@@ -36,7 +36,7 @@ describe('varredura do desenho do Worker', () => {
     const modules = closure(['./exportImage', './exportWorker']);
     // O desenho do palco inteiro está no fecho: se um deles sair da lista, a varredura deixou de cobrir o que o Worker importa.
     // O desenho do conteúdo saiu do drawShape (que ficou com os auxílios de autoria, fora do Worker) para o contentDraw, e os estados de fontes e bitmaps para o fontStore e o bitmapStore.
-    for (const name of ['contentDraw', 'framePaint', 'maskPaint', 'filterPaint', 'gradientPaint', 'bitmapStore', 'fontStore', 'bitmapCache', 'fontCache', 'exportImage']) {
+    for (const name of ['contentDraw', 'framePaint', 'maskPaint', 'filterPaint', 'gradientPaint', 'bitmapStore', 'videoStore', 'fontStore', 'bitmapCache', 'fontCache', 'exportImage']) {
       expect(modules.some((m) => /[\\/]/.test(m) && m.replace(/\\/g, '/').endsWith(`/${name}.ts`)), name).toBe(true);
     }
     const achados: string[] = [];

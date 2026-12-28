@@ -240,10 +240,11 @@ export function optionPressed(id: ToolOptionId, v: ToolOptionValues): boolean {
  * outOfScope → false; needsSelection sem nenhuma seleção → false (`anySelected`, padrão true: o foi gravado com seleção);
  * needsShape → shapeSelected; o resto → true.
  */
-export function optionEnabled(id: ToolOptionId, shapeSelected: boolean, anySelected = true): boolean {
+export function optionEnabled(id: ToolOptionId, shapeSelected: boolean, anySelected = true, distortEnabled = shapeSelected): boolean {
   const info = TOOL_OPTION_INFO[id];
   if (info.outOfScope) return false;
   if (info.needsSelection && !anySelected) return false;
+  if (id === 'distort' || id === 'envelope') return distortEnabled;
   return info.needsShape ? shapeSelected : true;
 }
 

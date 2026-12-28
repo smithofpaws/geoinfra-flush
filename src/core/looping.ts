@@ -23,9 +23,13 @@ import {
 import type { Box } from './geometry';
 import { groupBounds, markLoopBlank } from './group';
 import { isFolder } from './layers';
-import { shownFrameAt, type TweenFrame } from './shapeTween';
+import { guideLayerOf } from './guidePath';
+import { shownFrameAt, tweenedShapeAt, type TweenFrame } from './shapeTween';
 import { instanceContentOf, symbolContent } from './symbol';
 import { emptyShape } from './shape';
+
+/** A mesma lista para um documento sem Library: os memos são pela identidade dela. */
+export const NO_SYMBOLS: readonly SymbolItem[] = [];
 
 /** A lista Options, na ordem do original. */
 export const LOOP_OPTIONS: readonly { readonly mode: LoopMode; readonly label: 'Loop' | 'Play Once' | 'Single Frame' }[] = [
@@ -80,9 +84,32 @@ function symbolDrawsSomewhere(item: SymbolItem): boolean {
 }
 
 /**
+ * O que a camada do símbolo mostra no quadro `index`, como uma camada da cena mostraria: o keyframe nele (com cada instância de dentro no quadro dela,
+ * time = index − começo do keyframe), o quadro interpolado de um Classic Tween (com Ease e guia) ou de um Shape Tween; o tween quebrado fica na partida.
+ * null = pasta ou sem keyframe. Não usa shownLayerAt: o memo dele guarda uma cópia da camada por quadro, quadros vezes keyframes de memória.
+ */
+function symbolLayerContent(item: SymbolItem, i: number, index: number, library: readonly SymbolItem[]): FrameContent | null {
+  const layer = item.timeline.layers[i]!;
+  const k = isFolder(layer) ? undefined : keyframeAt(layer, index);
+  if (!k) return null;
+  if (index > k.start && k.tween === 'shape') {
+    const shape = tweenedShapeAt(layer, index);
+    if (shape) return { shape, elements: [] };
+  }
+  const elements = loopElements(k.elements, index - k.start, library);
+  const own = elements === k.elements ? k : { shape: k.shape, elements };
+  if (index === k.start || k.tween !== 'classic') return own;
+  // Só os dois keyframes que contam, o de chegada com os de dentro no quadro 0 dele.
+  const next = layer.keyframes[layer.keyframes.indexOf(k) + 1];
+  const view: Layer = { ...layer, keyframes: next ? [loopKeyframe(k, index - k.start, library), loopKeyframe(next, 0, library)] : [loopKeyframe(k, index - k.start, library)] };
+  return classicFrameAt(view, index, guideLayerOf(item.timeline, i))!.shown;
+}
+
+/**
  * O conteúdo do quadro `index` do símbolo, na regra do symbolContent (uma camada com conteúdo → o do keyframe dela, os mesmos objetos; duas ou mais → um
- * grupo comum por camada, de baixo para cima, a Mask e as mascaradas dela num grupo `masking` só (instanceContentOf); camada sem keyframe em `index` ou pasta não entra), com cada instância de dentro já no quadro dela
- * (time = index − começo do keyframe que a tem). Quadro 0 sem nada mudando → symbolContent(item), o mesmo objeto.
+ * grupo comum por camada, de baixo para cima, a Mask e as mascaradas dela num grupo `masking` só (instanceContentOf); camada sem conteúdo em `index` ou pasta não entra), cada
+ * camada como symbolLayerContent. Só para desenhar e medir, nunca para gravar (a forma do Shape Tween não é fundida). Quadro 0 sem nada mudando →
+ * symbolContent(item), o mesmo objeto.
  */
 export function symbolFrameContent(item: SymbolItem, index: number, library: readonly SymbolItem[]): FrameContent {
   const memo = frameMemo(library, item.timeline);
@@ -90,12 +117,12 @@ export function symbolFrameContent(item: SymbolItem, index: number, library: rea
   const cached = memo.get(key);
   if (cached) return cached;
   let changed = false;
-  const contents = item.timeline.layers.map((layer): FrameContent | null => {
-    const k = isFolder(layer) ? undefined : keyframeAt(layer, index);
-    if (!k || !hasContent(k)) return null;
-    const elements = loopElements(k.elements, index - k.start, library);
-    if (elements !== k.elements) changed = true;
-    return { shape: k.shape, elements };
+  const contents = item.timeline.layers.map((layer, i): FrameContent | null => {
+    const shown = symbolLayerContent(item, i, index, library);
+    if (!shown || !hasContent(shown)) return null;
+    const k = keyframeAt(layer, index)!;
+    if (shown.shape !== k.shape || shown.elements !== k.elements) changed = true;
+    return { shape: shown.shape, elements: shown.elements };
   });
   // A Mask e as mascaradas do quadro entram num grupo `masking` só, como no symbolContent.
   const content = index === 0 && !changed ? symbolContent(item) : instanceContentOf(item.timeline, contents);
@@ -119,31 +146,35 @@ const elementMemo = perLibrary<FrameElement, FrameElement>();
 
 /**
  * O elemento como aparece `time` quadros depois do começo do keyframe. Instância: o quadro de symbolFrameContent; igual ao guardado → o próprio `e`;
- * nada a mostrar → elemento sem conteúdo marcado com markLoopBlank. Grupo comum ou Drawing Object: os de dentro com o mesmo `time`; nada mudou → `e`.
- * Símbolo que não existe → `e`. Não muta.
+ * nada a mostrar → elemento sem conteúdo marcado com markLoopBlank. Vídeo: a posição `videoTime` no keyframe (um quadro do vídeo por quadro do
+ * documento; 0 devolve `e`). Grupo comum ou Drawing Object: os de dentro com os mesmos tempos; nada mudou → `e`. Símbolo que não existe → `e`. Não muta.
  */
-export function loopElement(e: FrameElement, time: number, library: readonly SymbolItem[]): FrameElement {
+export function loopElement(e: FrameElement, time: number, library: readonly SymbolItem[], videoTime: number = time): FrameElement {
   const memo = elementMemo(library, e);
-  const key = String(time);
+  const key = timeKey(time, videoTime);
   const cached = memo.get(key);
   if (cached) return cached;
   let out: FrameElement = e;
-  if (e.instance) {
+  if (e.video) {
+    if (videoTime > 0) out = { ...e, video: { ...e.video, at: videoTime } };
+  } else if (e.instance) {
     const item = findItem(library, e.instance.symbolId);
     if (item) out = showFrame(e, item, shownSymbolFrame(e.instance, symbolFrameCount(item), time), library);
   } else if (e.elements.length > 0) {
-    const children = loopElements(e.elements, time, library);
+    const children = loopElements(e.elements, time, library, videoTime);
     if (children !== e.elements) out = { ...e, elements: [...children] };
   }
   memo.set(key, out);
   return out;
 }
 
+const timeKey = (time: number, videoTime: number): string => (time === videoTime ? String(time) : `${time}:${videoTime}`);
+
 /** loopElement em cada um; o mesmo array quando nenhum muda. */
-export function loopElements(list: readonly FrameElement[], time: number, library: readonly SymbolItem[]): readonly FrameElement[] {
+export function loopElements(list: readonly FrameElement[], time: number, library: readonly SymbolItem[], videoTime: number = time): readonly FrameElement[] {
   let changed = false;
   const out = list.map((e) => {
-    const r = loopElement(e, time, library);
+    const r = loopElement(e, time, library, videoTime);
     if (r !== e) changed = true;
     return r;
   });
@@ -152,13 +183,13 @@ export function loopElements(list: readonly FrameElement[], time: number, librar
 
 const keyframeMemo = perLibrary<Keyframe, Keyframe>();
 
-/** O keyframe com loopElements(k.elements, time); `shape` é o mesmo objeto; nada mudou → `k`. */
-export function loopKeyframe(k: Keyframe, time: number, library: readonly SymbolItem[]): Keyframe {
+/** O keyframe com loopElements(k.elements, time, videoTime); `shape` é o mesmo objeto; nada mudou → `k`. */
+export function loopKeyframe(k: Keyframe, time: number, library: readonly SymbolItem[], videoTime: number = time): Keyframe {
   const memo = keyframeMemo(library, k);
-  const key = String(time);
+  const key = timeKey(time, videoTime);
   const cached = memo.get(key);
   if (cached) return cached;
-  const elements = loopElements(k.elements, time, library);
+  const elements = loopElements(k.elements, time, library, videoTime);
   const out = elements === k.elements ? k : { ...k, elements: [...elements] };
   memo.set(key, out);
   return out;
@@ -193,7 +224,8 @@ const layerMemo = perLibrary<Layer, Layer>();
 function viewLayer(layer: Layer, frame: number, library: LibKey, at: number, button?: { index: number; state: 'over' | 'down' }): Layer {
   const k = keyframeAt(layer, frame);
   if (!k) return layer;
-  let nk = loopKeyframe(k, at - k.start, library);
+  // O vídeo do keyframe do cursor mostra o quadro do cursor, também quando o onion pede outro `at`.
+  let nk = loopKeyframe(k, at - k.start, library, frame - k.start);
   if (button) {
     const target = nk.elements[button.index];
     if (target) {
@@ -238,6 +270,30 @@ export interface ShownOptions {
   readonly at?: ReadonlyMap<number, number>;
   /** Enable Simple Buttons: o elemento [layer][index] do keyframe de `frame` mostra o estado (buttonStateElement). */
   readonly button?: ButtonPress | null;
+  /**
+   * Edit Multiple Frames: cada keyframe que toca o intervalo, menos o de `frame` (que segue `at`), mostra o Graphic no quadro do símbolo do
+   * primeiro quadro dele no intervalo e o vídeo no quadro mais perto de `frame`.
+   */
+  readonly range?: { readonly start: number; readonly end: number };
+}
+
+/** O primeiro quadro de `k` dentro do intervalo (o começo dele, se começa nele). */
+export function firstRangeFrame(k: Keyframe, range: { readonly start: number; readonly end: number }): number {
+  return Math.max(k.start, Math.min(range.start, k.start + k.duration - 1));
+}
+
+/** A camada com cada keyframe do intervalo (menos o do cursor, que o viewLayer já trata) como ShownOptions.range pede. */
+function rangeLayer(layer: Layer, frame: number, range: { readonly start: number; readonly end: number }, library: readonly SymbolItem[]): Layer {
+  let changed = false;
+  const keyframes = layer.keyframes.map((k) => {
+    const last = k.start + k.duration - 1;
+    if (last < range.start || k.start > range.end || (frame >= k.start && frame <= last)) return k;
+    const near = Math.max(Math.max(k.start, range.start), Math.min(frame, Math.min(last, range.end)));
+    const next = loopKeyframe(k, firstRangeFrame(k, range) - k.start, library, near - k.start);
+    if (next !== k) changed = true;
+    return next;
+  });
+  return changed ? { ...layer, keyframes } : layer;
 }
 
 const docMemo = new WeakMap<Doc, Map<string, Doc>>();
@@ -248,11 +304,11 @@ const docMemo = new WeakMap<Doc, Map<string, Doc>>();
  * Nada a trocar → o próprio `doc`. Nada que devolve documento ou conteúdo para gravar recebe esta vista.
  */
 export function stageShownDoc(doc: Doc, frame: number, opts: ShownOptions = {}): Doc {
-  const library = doc.library ?? [];
+  const library = doc.library ?? NO_SYMBOLS;
   const t = doc.timelines[0];
   if (!t) return doc;
   const press = opts.button ?? null;
-  const key = `${frame}|${opts.at ? [...opts.at].map(([l, a]) => `${l}=${a}`).join(',') : ''}|${press ? `${press.layer}.${press.index}.${press.state}` : ''}`;
+  const key = `${frame}|${opts.at ? [...opts.at].map(([l, a]) => `${l}=${a}`).join(',') : ''}|${press ? `${press.layer}.${press.index}.${press.state}` : ''}|${opts.range ? `${opts.range.start}-${opts.range.end}` : ''}`;
   let memo = docMemo.get(doc);
   if (!memo) docMemo.set(doc, (memo = new Map()));
   const hit = memo.get(key);
@@ -261,7 +317,8 @@ export function stageShownDoc(doc: Doc, frame: number, opts: ShownOptions = {}):
   const layers = t.layers.map((layer, i) => {
     if (isFolder(layer)) return layer;
     const button = press && press.layer === i ? { index: press.index, state: press.state } : undefined;
-    const next = viewLayer(layer, frame, library, opts.at?.get(i) ?? frame, button);
+    const viewed = viewLayer(layer, frame, library, opts.at?.get(i) ?? frame, button);
+    const next = opts.range ? rangeLayer(viewed, frame, opts.range, library) : viewed;
     if (next !== layer) changed = true;
     return next;
   });

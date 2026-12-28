@@ -64,6 +64,7 @@ interface Paint {
 const rgbaStop = /^rgba\((\d+),(\d+),(\d+),([\d.eE+-]+)\)$/;
 
 class Writer {
+  video?: SvgVideoPicture | undefined;
   readonly defs: string[] = [];
   private nextGradient = 1;
   private nextClip = 1;
@@ -163,7 +164,7 @@ function fillsMarkup(w: Writer, shape: Shape, rule: 'nonzero' | 'evenodd'): stri
   let out = '';
   for (const { fill, loops } of fillLoops(shape)) {
     const d = loops.map((l) => loopPath(l, true)).join('');
-    if (d) out += `<path d="${d}" ${fillAttrs(w.paint(fill, fill.gradient ? boxOf(loops.flat()) : null))} fill-rule="${rule}"/>`;
+    if (d) out += `<path d="${d}" ${fillAttrs(w.paint(fill, fill.gradient ? boxOf(loops.flat()) : null))} fill-rule="${fill.evenOdd ? 'evenodd' : rule}"/>`;
   }
   return out;
 }
@@ -225,6 +226,9 @@ function strokesMarkup(w: Writer, shape: Shape, at: Place): string {
 
 const matrixAttr = (m: Matrix): string => `matrix(${[m.a, m.b, m.c, m.d].map((v) => svgNumber(v, 6)).join(' ')} ${num(m.tx)} ${num(m.ty)})`;
 
+/** A imagem (data URL) do quadro que um elemento de vídeo mostra, sem a matriz dele; null = não sai. */
+export type SvgVideoPicture = (element: FrameElement) => string | null;
+
 function shapeMarkup(w: Writer, shape: Shape, at: Place): string {
   return fillsMarkup(w, shape, 'nonzero') + strokesMarkup(w, shape, at);
 }
@@ -255,8 +259,15 @@ function elementsMarkup(w: Writer, elements: readonly FrameElement[], at: Place,
   let out = '';
   for (const e of effects ? applyColorEffects(visible) : visible) {
     // Símbolo vazio (o circulinho do palco) e instância que só existe como raster de Alpha/Erase fora de um Layer não saem.
-    // O vídeo embutido não sai.
-    if (e.video || isEmptyInstance(e) || rasterOf(e, insideLayer) === 'skip') continue;
+    // O vídeo embutido só sai onde quem pede dá a imagem dele (a impressão); o SVG exportado não o leva.
+    if (e.video) {
+      const picture = w.video?.(e);
+      if (!picture) continue;
+      const image = `<image width="${num(e.video.width)}" height="${num(e.video.height)}" preserveAspectRatio="none" href="${picture}"/>`;
+      out += e.matrix && !isIdentity(e.matrix) ? `<g transform="${matrixAttr(e.matrix)}">${image}</g>` : `<g>${image}</g>`;
+      continue;
+    }
+    if (isEmptyInstance(e) || rasterOf(e, insideLayer) === 'skip') continue;
     const inner: Place = { matrix: e.matrix ? compose(at.matrix, e.matrix) : at.matrix, inInstance: at.inInstance || e.instance !== undefined };
     const body = (e.text && w.fonts ? textMarkup(w, e, inner) : '') + shapeMarkup(w, e.shape, inner) + elementsMarkup(w, e.elements, inner, childInsideLayer(e, insideLayer), false);
     if (!body) continue;
@@ -275,8 +286,11 @@ function contentMarkup(w: Writer, shown: FrameContent | TweenFrame): string {
 function clipPathMarkup(id: string, parts: readonly (Shape | TweenFrame)[]): string {
   const paths = parts.flatMap((part) => {
     if (isTweenPart(part)) return part.fills.map((f) => `<path clip-rule="evenodd" d="${f.loops.map((l) => loopPath(l as readonly Segment[], true)).join('')}"/>`);
-    const d = fillLoops(part as Shape).flatMap((f) => f.loops).map((l) => loopPath(l, true)).join('');
-    return [`<path clip-rule="nonzero" d="${d}"/>`];
+    const loops = fillLoops(part as Shape);
+    const d = loops.filter((f) => !f.fill.evenOdd).flatMap((f) => f.loops).map((l) => loopPath(l, true)).join('');
+    // Cada cor marcada vai no próprio caminho par-ímpar.
+    const own = loops.filter((f) => f.fill.evenOdd).map((f) => `<path clip-rule="evenodd" d="${f.loops.map((l) => loopPath(l, true)).join('')}"/>`);
+    return [...(d || own.length === 0 ? [`<path clip-rule="nonzero" d="${d}"/>`] : []), ...own];
   });
   return `<clipPath id="${id}" clipPathUnits="userSpaceOnUse">${paths.join('')}</clipPath>`;
 }
@@ -285,10 +299,11 @@ function clipPathMarkup(id: string, parts: readonly (Shape | TweenFrame)[]): str
  * O miolo do SVG de um quadro: os <defs> (gradientes e clipPaths, ids com o prefixo) e o corpo (uma <g> por camada), sem o <svg> em volta.
  * `exportSvg` embrulha isto; a impressão põe vários quadros num documento só, cada um com o seu prefixo.
  */
-export function frameSvgParts(original: ExportSource, idPrefix: string, fonts?: FontEnvironment): { readonly defs: string; readonly body: string } {
+export function frameSvgParts(original: ExportSource, idPrefix: string, fonts?: FontEnvironment, video?: SvgVideoPicture): { readonly defs: string; readonly body: string } {
   // A hachura entra como o vetor recortado (o SVG e a impressão não têm hachura); sem hachura a fonte é a mesma.
   const source = convertHatchSource(original).source;
   const w = new Writer(idPrefix, fonts);
+  w.video = video;
   const t = exportTimeline(source.timeline);
   const roles = exportMaskRoles(t);
   const clips = new Map<number, string | null>();
@@ -320,7 +335,20 @@ export function frameSvgParts(original: ExportSource, idPrefix: string, fonts?: 
 
 /** O SVG do quadro de `source` na área Full Document Size, sem fundo (escolha do Flush). Puro: o mesmo documento dá o mesmo texto. */
 export function exportSvg(source: ExportSource, fonts?: FontEnvironment): string {
-  const { defs, body } = frameSvgParts(source, '', fonts);
+  let content: string;
+  if (source.slide) {
+    // O slide: cada tela no lugar dela, de baixo para cima, com um prefixo nos ids (duas telas podem repetir gradiente e máscara). A hachura é convertida uma vez para o slide todo.
+    content = convertHatchSource(source)
+      .source.slide!.map((part, n) => {
+        const { defs, body } = frameSvgParts(part.source, `s${n + 1}-`, fonts);
+        if (!body) return '';
+        return defs + (isIdentity(part.matrix) ? `<g>${body}</g>` : `<g transform="${matrixAttr(part.matrix)}">${body}</g>`);
+      })
+      .join('');
+  } else {
+    const { defs, body } = frameSvgParts(source, '', fonts);
+    content = defs + body;
+  }
   const [W, H] = [num(source.width), num(source.height)];
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${defs}${body}</svg>\n`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${content}</svg>\n`;
 }

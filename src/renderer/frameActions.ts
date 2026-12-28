@@ -69,6 +69,8 @@ interface Args {
   spanBased?: () => boolean;
   /** O documento da frente (o id de sessão): o clipboard de quadros guarda o documento de onde saiu e só cola nele. */
   documentId: number;
+  /** Um Copy Frames ou Cut Frames valeu: a área de transferência mais nova é a de quadros. */
+  onCopied?: () => void;
   /** O som do arraste da régua: o quadro em que o cursor entrou e o quadro segurado (o Shift o repete). */
   sounds?: Pick<SoundActions, 'scrubEnter' | 'scrubHold'>;
 }
@@ -272,6 +274,7 @@ export function useFrameActions(args: Args): FrameActions {
     }
     a.checkpoint(plan.action);
     saveClipboard(plan.clipboard);
+    if (command === 'copyFrames' || command === 'cutFrames') a.onCopied?.();
     put(applyFrames(plan.released, plan.result, plan.layers));
   };
 

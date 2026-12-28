@@ -4,9 +4,10 @@
 import {
   bitmapCompressionResult,
   bitmapCompressionText,
-  bitmapLook,
+  bitmapPreviewLook,
   planNeedsPixels,
   swfBitmapPlan,
+  type DocumentJpeg,
   type SwfBitmapData,
 } from '../core/bitmapCompression';
 import {
@@ -31,10 +32,8 @@ export interface MediaSourceDeps {
   readonly tell: (text: string) => Promise<void>;
 }
 
-/** O que o Test e o preview mostram: a linha de baixo, os pixels guardados e, nos Photo, o JPEG comprimido. */
-export type BitmapInspect =
-  | { readonly warning: string }
-  | { readonly text: string; readonly stored: CanvasImageSource; readonly compressed: CanvasImageSource | null };
+/** O que o Test e o preview mostram: a linha de baixo e a imagem. */
+export type BitmapInspect = { readonly warning: string } | { readonly text: string; readonly image: CanvasImageSource };
 
 /** Lê e decodifica um arquivo já lido como imagem ou som; lança se não for. */
 async function decodeLoaded(path: string, bytes: Uint8Array, modified: number, want: 'image' | 'sound'): Promise<Extract<ImportedFile, { kind: typeof want }>> {
@@ -115,20 +114,20 @@ export const importSound = (form: SoundPropertiesForm, deps: MediaSourceDeps): P
 
 /**
  * O Test e a linha de baixo da Bitmap Properties: o item que o formulário descreve, o plano do SWF dele (swfBitmapPlan com os pixels do bitmapCache), a linha e
- * o preview (os pixels guardados e, nos Photo, o JPEG comprimido). A qualidade inválida volta como aviso.
+ * a imagem do preview (só a Custom aparece comprimida). A qualidade inválida volta como aviso.
  */
-export async function inspectBitmap(item: BitmapItem, form: BitmapPropertiesForm, documentQuality: number): Promise<BitmapInspect> {
+export async function inspectBitmap(item: BitmapItem, form: BitmapPropertiesForm, document: DocumentJpeg): Promise<BitmapInspect> {
   const virtual = bitmapItemOfForm(item, form);
   if ('invalid' in virtual) return { warning: virtual.invalid === 'range' ? QUALITY_RANGE_TEXT : QUALITY_INTEGER_TEXT };
   const stored = await bitmapStoredCanvas(virtual);
   let text = bitmapCompressionText(bitmapCompressionResult(virtual, null), virtual.width, virtual.height);
   if (bitmapCompressionResult(virtual, null).kind !== 'document') {
     const pixels = planNeedsPixels(virtual) ? await bitmapSourcePixels(virtual) : null;
-    const { toDeflate, ...rest } = swfBitmapPlan(virtual, documentQuality, () => pixels!);
+    const { toDeflate, ...rest } = swfBitmapPlan(virtual, document, () => pixels!);
     const data: SwfBitmapData = toDeflate ? { ...rest, zlib: await deflate(toDeflate) } : rest;
     text = bitmapCompressionText(bitmapCompressionResult(virtual, data), virtual.width, virtual.height);
   }
-  const look = bitmapLook(virtual, documentQuality);
-  const compressed = look.kind === 'jpeg' ? await bitmapCompressedImage(virtual, look.quality, look.deblocking) : null;
-  return { text, stored, compressed };
+  const look = bitmapPreviewLook(virtual);
+  const image = look.kind === 'jpeg' ? await bitmapCompressedImage(virtual, look) : stored;
+  return { text, image };
 }

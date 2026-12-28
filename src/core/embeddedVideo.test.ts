@@ -131,7 +131,7 @@ describe('withoutVideos', () => {
   });
 });
 
-describe('o vídeo embutido não entra em nenhuma exportação', () => {
+describe('o vídeo embutido no SWF, no SVG e no HTML Canvas', () => {
   const item = videoItem();
   const group = { kind: 'group' as const, shape: { edges: [] }, elements: [videoAt(item, translation(3, 4))] };
   const withVideo = videoDoc([item], [videoAt(item, translation(10, 10)), group]);
@@ -144,8 +144,8 @@ describe('o vídeo embutido não entra em nenhuma exportação', () => {
     expect(buildHtmlMovie(withVideo)).toEqual(buildHtmlMovie(withoutInstances));
   });
 
-  it('a caixa do conteúdo (Export Image) não conta o vídeo', () => {
+  it('a caixa do conteúdo (Export Image) conta o vídeo pelos quatro cantos', () => {
     const only = videoDoc([item], [videoAt(item, translation(500, 500))]);
-    expect(timelineContentBox(only.timelines[0]!, [], IMAGE_CONTENT_BOX)).toBeNull();
+    expect(timelineContentBox(only.timelines[0]!, [], IMAGE_CONTENT_BOX)).toEqual({ minX: 500, minY: 500, maxX: 660, maxY: 620 });
   });
 });

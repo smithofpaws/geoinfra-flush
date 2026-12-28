@@ -23,6 +23,7 @@ import {
   type Timeline,
 } from './document';
 import type { EditScope } from './editInPlace';
+import { currentScreen, screenTimeline } from './screenTree';
 import { hasShapeParts, placeFrameSelection, selectAllContent, type FrameSelection } from './group';
 import type { PlacedPen } from './pen';
 import { commitSelection, partOn, placeStageSelection, selectionHoldsEdits, stagePartFrame, stageParts, withLayerPart, type PlacedSelection, type StagePart } from './selection';
@@ -243,7 +244,9 @@ export function keepCounters(present: Doc, restored: Doc): Doc {
     changed = true;
     return { ...t, counters: max };
   };
-  const timelines = restored.timelines.map((t, i) => keep(present.timelines[i], t));
+  // Com telas, a timeline atual é comparada com a da MESMA tela: a atual de antes pode ser outra.
+  const screen = currentScreen(restored);
+  const timelines = restored.timelines.map((t, i) => keep(screen && i === 0 ? (screenTimeline(present, screen.id) ?? undefined) : present.timelines[i], t));
   // A Timeline de um símbolo (pelo id) também não devolve números (depois do Ctrl+Z, Layer 6 e 7).
   const library = restored.library?.map((item) => {
     const timeline = keep(present.library?.find((p) => p.id === item.id)?.timeline, item.timeline);
@@ -716,6 +719,11 @@ export function layerMenuChecked(t: Timeline, index: number): ReadonlySet<LayerM
 export function outlineDrawColor(hex: string): string {
   const rgb = parseHex(hex);
   return rgb ? toHex({ r: rgb.b, g: rgb.g, b: rgb.r }) : hex;
+}
+
+/** A cor da linha do contorno da camada no quadro `frame`: a do keyframe troca vermelho e azul; a de um quadro do meio de um tween, não. */
+export function frameOutlineColor(layer: Layer, frame: number): string {
+  return isInterpolatedFrame(layer, frame) ? layer.outlineColor : outlineDrawColor(layer.outlineColor);
 }
 
 /** O aviso do quadro interpolado; o do MCP é o mesmo texto. */

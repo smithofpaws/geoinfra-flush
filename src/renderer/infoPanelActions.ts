@@ -1,7 +1,7 @@
 // A fiação do painel Info com o App: guarda o modo do botão de registro (preferência do programa, fora do documento, do arquivo e do Desfazer,
 // lembrada em userData/info-panel.json), a memória do que os campos mostram (chaveada pela identidade da seleção) e o aviso de valor fora da faixa, e
 // entrega ao App o resultado pronto de core/infoPanel.ts para gravar o passo. Nenhuma regra mora aqui: o que cada campo faz está
-// e é testado em core/infoPanel.test.ts. Precedente: alignActions.ts e transformPanelActions.ts.
+// e é testado no core. Precedente: alignActions.ts e transformPanelActions.ts.
 import { useEffect, useRef, useState } from 'react';
 import type { Doc } from '../core/document';
 import type { StepAction } from '../core/historyPanel';
@@ -21,7 +21,7 @@ import {
   type InfoTextsMemory,
 } from '../core/infoPanel';
 import type { StageEdit } from '../core/multiLayer';
-import { isMultiFrame, type PlacedSelection } from '../core/selection';
+import type { PlacedSelection } from '../core/selection';
 
 interface Args {
   /** A vista das ferramentas (o documento que o palco mostra), a seleção e o quadro atual. */
@@ -72,9 +72,9 @@ export function useInfoPanel(args: Args): InfoPanelActions {
     };
   }, []);
 
-  // O painel só age na seleção do quadro atual (a de vários quadros é: o painel fica como "nada selecionado").
+  // O painel só age na seleção do quadro atual (com vários quadros ela é do cursor, com o keyframe de cada parte).
   const { view: doc, selection, frame } = args.state;
-  const sel = selection && selection.frame === frame && !isMultiFrame(selection) ? selection : null;
+  const sel = selection && selection.frame === frame ? selection : null;
   const view = infoSelectionView(doc, sel, mode);
   memoryRef.current = nextInfoMemory(memoryRef.current, sel, mode, view);
 
@@ -89,7 +89,7 @@ export function useInfoPanel(args: Args): InfoPanelActions {
 
   const commit = (field: InfoField, text: string): 'applied' | 'none' | 'revert' | 'refused' => {
     const { state, apply, gate } = latest.current;
-    const current = state.selection && state.selection.frame === state.frame && !isMultiFrame(state.selection) ? state.selection : null;
+    const current = state.selection && state.selection.frame === state.frame ? state.selection : null;
     if (!current || !gate()) return 'none';
     const result = commitInfoField(state.view, current, mode, memoryRef.current.texts, field, text);
     if (result.kind === 'refused') {

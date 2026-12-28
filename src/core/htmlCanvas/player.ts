@@ -189,6 +189,7 @@ function fillOf(m: PlayerMovie, paint: number): Fill {
     const record = (m.movie.paints[paint] as { fill: HtmlFillRecord }).fill;
     fill = {
       color: record.color,
+      ...(record.evenOdd ? { evenOdd: record.evenOdd } : {}),
       ...(record.gradient ? { gradient: gradientOf(record.gradient) } : {}),
       ...(record.hatch ? { hatch: record.hatch } : {}),
       ...(record.bitmap ? { bitmap: bitmapOf(m, record.bitmap) } : {}),

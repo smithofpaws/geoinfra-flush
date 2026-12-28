@@ -10,7 +10,7 @@ import { groupBounds, hasShapeParts, transformElement, translateGroup, type Fram
 import type { StepAction } from './historyPanel';
 import { instanceSizeBox } from './looping';
 import type { StageEdit } from './multiLayer';
-import { floatingAtOffset, placeStageSelection, stageParts, type PlacedSelection, type StagePart } from './selection';
+import { floatingAtOffset, placeStageSelection, stageParts, type PlacedSelection, type StagePart, stagePartFrame } from './selection';
 import { shapeBounds, transformShape } from './shape';
 
 /** Os 17 comandos com os ids das referências (aln-<cena>-<comando>), na ordem dos botões do painel. */
@@ -102,22 +102,27 @@ const basisOf = (opts?: AlignOptions): Matrix | null => {
  * elementos de índice decrescente (do topo da pilha para baixo). Elemento ou parte sem caixa (vazio) fica de fora.
  */
 export function alignTargets(parts: readonly AlignPart[], opts?: AlignOptions): AlignTarget[] {
+  return ownedTargets(parts, opts).map((o) => o.target);
+}
+
+/** Os alvos com a parte de onde vêm: com vários keyframes a mesma camada aparece em mais de uma parte. */
+function ownedTargets(parts: readonly AlignPart[], opts?: AlignOptions): { target: AlignTarget; owner: AlignPart }[] {
   const basis = basisOf(opts);
   const inverse = basis ? invert(basis) : null;
-  const out: AlignTarget[] = [];
+  const out: { target: AlignTarget; owner: AlignPart }[] = [];
   for (const part of [...parts].sort((a, b) => a.layer - b.layer)) {
     const sel = part.selection;
     if (hasShapeParts(sel)) {
       const floating = floatingAtOffset(sel.lifted);
       const box = shapeBounds(inverse ? transformShape(floating, inverse) : floating);
-      if (box) out.push({ layer: part.layer, element: null, box: toTwips(box) });
+      if (box) out.push({ target: { layer: part.layer, element: null, box: toTwips(box) }, owner: part });
     }
     for (const i of [...sel.groups].sort((a, b) => b - a)) {
       const element = part.content.elements[i];
       if (!element) continue;
       const seen = inverse ? transformElement(element, inverse) : element;
       const box = (opts?.library && seen.instance ? instanceSizeBox(seen, opts.library) : null) ?? groupBounds(seen);
-      if (box) out.push({ layer: part.layer, element: i, box: toTwips(box) });
+      if (box) out.push({ target: { layer: part.layer, element: i, box: toTwips(box) }, owner: part });
     }
   }
   return out;
@@ -289,7 +294,8 @@ function stripMulti(sel: FrameSelection): FrameSelection {
  * chama grava a linha mesmo assim). `stage` null = a referência é a caixa dos alvos.
  */
 export function alignParts(parts: readonly AlignPart[], cmd: AlignCommand, stage: TwipRect | null, opts?: AlignOptions): AlignPart[] | null {
-  const targets = alignTargets(parts, opts);
+  const owned = ownedTargets(parts, opts);
+  const targets = owned.map((o) => o.target);
   if (targets.length === 0 || (targets.length === 1 && !stage)) return null;
   const boxes = targets.map((t) => t.box);
   let changes: Change[];
@@ -306,7 +312,7 @@ export function alignParts(parts: readonly AlignPart[], cmd: AlignCommand, stage
     let lifted = part.selection.lifted;
     targets.forEach((t, k) => {
       const change = changes[k]!;
-      if (t.layer !== part.layer || isNone(change)) return;
+      if (owned[k]!.owner !== part || isNone(change)) return;
       const scaled = change.sx !== 1 || change.sy !== 1;
       const m = scaled ? scaleMatrix(t.box, change, basis, inverse) : translation(...viewShift(change, basis));
       if (t.element === null) {
@@ -344,19 +350,23 @@ export function alignFrameSelection(content: FrameContent, sel: FrameSelection, 
  */
 export function alignStageSelection(doc: Doc, sel: PlacedSelection, cmd: AlignCommand, stage: TwipRect | null, opts?: AlignOptions): StageEdit | null {
   const parts: AlignPart[] = [];
+  const frames: number[] = [];
   for (const p of stageParts(sel)) {
-    const content = frameContentAt(doc, p.layer, sel.frame);
-    if (content) parts.push({ layer: p.layer, content, selection: p.selection });
+    const at = stagePartFrame(sel, p);
+    const content = frameContentAt(doc, p.layer, at);
+    if (!content) continue;
+    parts.push({ layer: p.layer, content, selection: p.selection });
+    frames.push(at);
   }
   const next = alignParts(parts, cmd, stage, opts);
   if (!next) return null;
   let out = doc;
   parts.forEach((p, i) => {
-    if (next[i]!.content !== p.content) out = setFrameContent(out, p.layer, sel.frame, next[i]!.content);
+    if (next[i]!.content !== p.content) out = setFrameContent(out, p.layer, frames[i]!, next[i]!.content);
   });
   const loose = next.filter((p) => hasShapeParts(p.selection)).map((p) => p.layer);
   const current = loose.length ? Math.max(...loose) : null;
-  const placed: StagePart[] = next.map((p) => ({ layer: p.layer, selection: p.selection }));
+  const placed: StagePart[] = next.map((p, i) => ({ layer: p.layer, frame: frames[i]!, selection: p.selection }));
   return { doc: out, selection: placeStageSelection(sel.frame, placed, current ?? sel.layer), current };
 }
 

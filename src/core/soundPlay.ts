@@ -33,8 +33,8 @@ export interface SoundCue {
   readonly line?: number;
   /** Só numa apresentação: a tela dona. O som acaba quando ela sai de vista. */
   readonly screen?: number;
-  /** Só numa apresentação: o som da chegada de uma tela ou de uma passagem do mouse, marcado antes de a saída o aceitar, e por isso depois do tique dele. Nem um nem outro se repete. */
-  readonly waited?: true;
+  /** Só numa apresentação: marcado antes de a saída o aceitar, e por isso depois do tique dele; 'tick' = chegada numa saída lenta (o Stop e o Start dos tiques seguintes o enxergam e o tique refeito o dá de novo), 'arrival' = chegada numa saída rápida, 'gesture' = passagem do mouse. */
+  readonly waited?: 'tick' | 'arrival' | 'gesture';
 }
 
 /** Um keyframe dado por uma tela que chega à vista: o Stream entra `skipFrames` quadros adiante do começo. */
@@ -187,18 +187,25 @@ function builder(s: Sounding, owner: number) {
     cues.push({ id: nextId++, owner, ...cue });
     changed = true;
   };
-  const stop = (item: SoundItem, at: number, sees: Sees): void => {
-    for (const i of soundingAt(at)) {
-      const c = cues[i]!;
-      if (!sameSound(c, owner, item) || !sees(c)) continue;
+  /** O Stop da mesma tela também alcança o som que um tique anterior marcou para mais tarde, à espera da saída. */
+  const stop = (item: SoundItem, at: number, sees: Sees, screen?: number): void => {
+    const waiting = screen === undefined ? [] : live.filter((i) => cues[i]?.waited === 'tick' && cues[i]!.screen === screen && cues[i]!.at > at + EPS);
+    for (const i of [...soundingAt(at), ...waiting]) {
+      const c = cues[i];
+      if (!c || !sameSound(c, owner, item) || !sees(c)) continue;
       cues[i] = c.at >= at - EPS ? null : { ...c, cut: at };
       changed = true;
     }
   };
+  /** Um Start não começa sobre o mesmo som que soa em `at`, nem sobre o que um tique anterior (de qualquer tela) marcou para mais tarde, à espera da saída. */
+  const taken = (item: SoundItem, at: number, sees: Sees): boolean => {
+    const same = (i: number): boolean => cues[i] !== null && sameSound(cues[i]!, owner, item) && sees(cues[i]!);
+    return soundingAt(at).some(same) || live.some((i) => same(i) && cues[i]!.waited === 'tick' && cues[i]!.at > at + EPS);
+  };
   /** Event, Start ou Stop no instante `at`. */
   const trigger = (part: Part, sound: FrameSound, at: number, sees: Sees = seenByRoot, screen?: number): void => {
-    if (sound.sync === 'stop') stop(part.item, at, sees);
-    else if (sound.sync !== 'start' || !soundingAt(at).some((i) => sameSound(cues[i]!, owner, part.item) && sees(cues[i]!))) {
+    if (sound.sync === 'stop') stop(part.item, at, sees, screen);
+    else if (sound.sync !== 'start' || !taken(part.item, at, sees)) {
       add({ ...cueSound(part), kind: 'event', at, from: 0, end: at + totalSeconds(part, sound.repeat), ...ofScreen(screen) });
     }
   };
@@ -223,8 +230,8 @@ function builder(s: Sounding, owner: number) {
   const done = (): Sounding => (changed ? { cues: cues.filter((c): c is SoundCue => c !== null), nextId } : s);
   const count = (): number => cues.length;
   /** Marca os cues postos de `first` em diante. */
-  const markWaited = (first: number): void => {
-    for (let i = first; i < cues.length; i++) if (cues[i]) cues[i] = { ...cues[i]!, waited: true };
+  const markWaited = (first: number, by: NonNullable<SoundCue['waited']>): void => {
+    for (let i = first; i < cues.length; i++) if (cues[i]) cues[i] = { ...cues[i]!, waited: by };
   };
   return { add, trigger, endStreams, endScreens, count, markWaited, done };
 }
@@ -257,21 +264,22 @@ export function clipBatch(s: Sounding, owner: number) {
   };
   /**
    * A imagem apareceu em `at` e a saída só aceita som a partir de `from`: o Event e o Start esperam e tocam do começo; o Stream entra no ponto em
-   * que a imagem está.
+   * que a imagem está. `since` = os segundos de imagem entre a chegada e o quadro destes keyframes: o Event e o Start guardam essa distância depois de
+   * `from`, para a sequência não sair empilhada; o Stop e o Stream não. `holds` = a saída é lenta e os quadros seguintes da tela também esperam.
    */
-  const arrive = (track: Pick<SoundTrack, 'frames' | 'fps'>, keys: readonly ArrivalKey[], at: number, from: number, line: number, screen: number): void => {
+  const arrive = (track: Pick<SoundTrack, 'frames' | 'fps'>, keys: readonly ArrivalKey[], at: number, from: number, line: number | null, screen: number, since = 0, holds = true): void => {
     const start = Math.max(at, from);
     const before = b.count();
     for (const { key: k, skipFrames } of keys) {
       const part = partOf(k.item, k.sound);
-      if (k.sound.sync !== 'stream') b.trigger(part, k.sound, start, seenByClip, screen);
-      else if (track.frames > 1) {
+      if (k.sound.sync !== 'stream') b.trigger(part, k.sound, k.sound.sync === 'stop' ? start : start + since, seenByClip, screen);
+      else if (line !== null && track.frames > 1) {
         const begin = at - skipFrames / track.fps;
         const stream = filmStream(k, part, begin, begin + k.duration / track.fps, track.fps);
         b.add({ ...cueSound(stream.part), kind: 'stream', at: start, from: start - begin, end: stream.end, line, screen });
       }
     }
-    if (start > at + EPS) b.markWaited(before);
+    if (start > at + EPS) b.markWaited(before, holds ? 'tick' : 'arrival');
   };
   return { enter, arrive, endStreams: b.endStreams, endScreens: b.endScreens, done: b.done };
 }
@@ -482,7 +490,7 @@ export function passageSounds(s: Sounding, track: SoundTrack, passage: ButtonPas
     else b.trigger(part, k.sound, now, seenByRoot, screen);
   }
   // Numa apresentação, uma troca de parada antes de ele começar não o descarta.
-  if (screen !== undefined) b.markWaited(before);
+  if (screen !== undefined) b.markWaited(before, 'gesture');
   return b.done();
 }
 

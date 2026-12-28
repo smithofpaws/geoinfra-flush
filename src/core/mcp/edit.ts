@@ -27,12 +27,14 @@ import { libraryOf } from '../symbol';
 import { applyTextProps, textTarget } from '../text/textFlow';
 import type { FontEnvironment } from '../text/fonts';
 import type { DxfRead } from '../dxf/dxfImport';
+import type { ImportedImage } from '../importMedia';
 import type { SvgRead } from '../svg/svgImport';
 import type { TextToolAttributes } from '../text/textTool';
 import { parseTransformField, targetValues, transformEditText, transformPanelEdit, transformPanelView, type TransformField } from '../transformPanel';
 import { fillChange, readPoint, strokeChanges } from './args';
 import { addText, drawLine, drawOval, drawPath, drawRectangle, type DrawTarget } from './draw';
 import { importDxfTool } from './importDxf';
+import { importImageTool } from './importImage';
 import { importSvgTool } from './importSvg';
 import { MCP_EDIT_TOOLS, isEditTool } from './editTools';
 import type { McpToolResult } from './protocol';
@@ -97,6 +99,19 @@ export interface McpEditEnv {
   readonly dxfFile?: McpImportFile;
   /** A leitura do DXF que o renderer já fez para carregar as fontes (ausente nas outras ferramentas e nos testes sem renderer). */
   readonly dxfRead?: McpDxfRead;
+  /** A imagem do import_image, lida e decodificada antes da chamada (ou por que não deu). Ausente nas outras ferramentas. */
+  readonly imageRead?: McpOutcome<ImportedImage>;
+}
+
+/** O item da Library que o import_image criou, com os pixels da imagem. */
+export interface McpImportedItem {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: 'bitmap';
+  readonly width: number;
+  readonly height: number;
+  /** Os bitmaps do GIF animado; ausente nas imagens de um quadro. */
+  readonly frames?: number;
 }
 
 /** O resultado de uma ferramenta de edição sobre o documento da frente, para o App aplicar. Imutável. */
@@ -123,6 +138,7 @@ export interface McpEdit {
   readonly symbolId?: string;
   /** As linhas para o painel Output (o que o import_svg não leu); o resultado as traz em `notes`. */
   readonly output?: readonly string[];
+  readonly item?: McpImportedItem;
 }
 
 const bad = (text: string) => failOutcome(`Invalid arguments: ${text}.`);
@@ -377,6 +393,8 @@ export function runEditTool(world: McpWorld, env: McpEditEnv, name: string, args
       return importSvgTool(editor, view, at, env, args);
     case 'import_dxf':
       return importDxfTool(editor, view, at, env, args);
+    case 'import_image':
+      return importImageTool(editor, view, at, env, args);
     case 'select_objects':
       return selectObjects(view, sel, frame, args);
     case 'select_rect':
@@ -428,6 +446,7 @@ export function editResult(edit: McpOutcome<McpEdit>, after: McpWorld): McpToolR
     // O import_svg e o import_dxf trazem o símbolo novo (Import to Library) e as linhas do Output.
     ...(edit.value.action === 'import.library' && edit.value.symbolId ? { symbolId: edit.value.symbolId } : {}),
     ...(edit.value.output && edit.value.output.length > 0 ? { notes: edit.value.output } : {}),
+    ...(edit.value.item ? { item: edit.value.item } : {}),
   };
   return { content: [{ type: 'text', text: JSON.stringify(structured) }], structuredContent: structured };
 }

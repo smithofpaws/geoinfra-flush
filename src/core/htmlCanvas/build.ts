@@ -39,10 +39,10 @@ import {
 } from './movie';
 
 /**
- * O que o filme não faz como o palco do original e o Output conta: Input vira texto parado, link não abre, Track as Menu Item age como botão, o tween de dentro de um símbolo mostra o keyframe,
+ * O que o filme não faz como o palco do original e o Output conta: Input vira texto parado, link não abre, Track as Menu Item age como botão,
  * o script de uma tela de apresentação não roda e a tela com parâmetros de navegação fora da fábrica toca com os de fábrica.
  */
-export type HtmlApproximation = 'inputText' | 'textLink' | 'menuItem' | 'innerTween' | 'screenScript' | 'screenParams' | 'streamSound' | 'innerSound' | 'screenSound';
+export type HtmlApproximation = 'inputText' | 'textLink' | 'menuItem' | 'screenScript' | 'screenParams' | 'streamSound' | 'innerSound' | 'screenSound';
 
 export interface HtmlBuildReport {
   /** Quadros do filme (Σ max(1, quadros) das cenas) e quadros guardados (frames.length). */
@@ -217,9 +217,6 @@ const withoutRecolor = (field: TextField): TextField => {
   return rest;
 };
 
-/** Um símbolo tem um trecho de tween (Classic ou Shape) que o palco do original interpolaria e o Flush mostra pelo keyframe (symbolFrameContent). */
-const hasInnerTween = (item: SymbolItem): boolean => item.timeline.layers.some((l) => !isFolder(l) && l.layerType !== 'guide' && l.keyframes.some((k) => k.tween !== 'none' && k.duration > 1));
-
 /** As tabelas em montagem: cada entrada primeiro pela identidade do objeto (WeakMap) e depois pela forma já arredondada (chave em texto). */
 class Tables {
   readonly paths: number[][] = [];
@@ -231,7 +228,6 @@ class Tables {
   readonly contents: { s: number; e: number[] }[] = [];
   readonly symbols: { id: string; frames: number[]; births: HtmlBirths[] }[] = [];
   readonly bitmapIds: string[] = [];
-  readonly used = new Set<string>();
   readonly queue: number[] = [];
 
   private readonly pathKeys = new Map<string, number>();
@@ -271,8 +267,9 @@ class Tables {
 
   private fillRecord(f: Fill): HtmlFillRecord {
     // A hachura vai inteira (a página desenha a pronta como o palco); a de símbolo já chegou aqui como forma (buildHtmlMovieSteps).
-    if (f.bitmap) return this.bitmapRecord(f.bitmap);
-    return { color: f.color, ...(f.gradient ? { gradient: this.gradient(f.gradient) } : {}), ...(f.hatch ? { hatch: f.hatch } : {}) };
+    const rule = f.evenOdd ? { evenOdd: f.evenOdd } : {};
+    if (f.bitmap) return { ...this.bitmapRecord(f.bitmap), ...rule };
+    return { ...rule, color: f.color, ...(f.gradient ? { gradient: this.gradient(f.gradient) } : {}), ...(f.hatch ? { hatch: f.hatch } : {}) };
   }
 
   /** Sem o item na Library a pintura vai em vermelho sólido, como o palco a mostra. */
@@ -396,7 +393,6 @@ class Tables {
     else if (e.text) encoded = { k: 't', t: this.textIndex(e.text), ...m };
     else if (e.instance) {
       const { symbolId, post: _post, ...r } = e.instance;
-      this.used.add(symbolId);
       const blank = isLoopBlank(e) ? { z: 1 as const } : {};
       encoded = isTabled(e, this.library) ? { k: 'i', id: symbolId, r, t: this.symbolIndex(symbolId), ...m, ...blank } : { k: 'i', id: symbolId, r, c: this.contentIndex(e), ...m, ...blank };
     } else {
@@ -534,16 +530,10 @@ export function* buildHtmlMovieSteps(source: Doc, clipSounds = false): Generator
     if (field.runs.some((r) => r.url !== '')) textLink++;
   }
   const menuItem = tables.elements.filter((e) => e.k === 'i' && e.r.type === 'button' && e.r.tracking === 'menuItem').length;
-  let innerTween = 0;
-  for (const id of tables.used) {
-    const item = findItem(library, id);
-    if (item && hasInnerTween(item)) innerTween++;
-  }
   const approximations: Partial<Record<HtmlApproximation, number>> = {};
   if (inputText) approximations.inputText = inputText;
   if (textLink) approximations.textLink = textLink;
   if (menuItem) approximations.menuItem = menuItem;
-  if (innerTween) approximations.innerTween = innerTween;
   const notes = slideShowNotes(doc);
   if (notes.scripts) approximations.screenScript = notes.scripts;
   if (notes.params) approximations.screenParams = notes.params;

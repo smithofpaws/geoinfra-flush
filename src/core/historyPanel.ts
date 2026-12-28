@@ -70,7 +70,7 @@ export type StepName =
   // Cenas.
   | 'New Scene' | 'Duplicate Scene' | 'Delete Scene' | 'Rename Scene' | 'Move Scene'
   // Telas de uma apresentação: o + e o Insert, o −, o renomear e o arraste do Screen Outline.
-  | 'Insert Screen' | 'Insert Nested Screen' | 'Delete Screen' | 'Rename Screen' | 'Move Screen'
+  | 'Insert Screen' | 'Insert Nested Screen' | 'Delete Screen' | 'Rename Screen' | 'Move Screen' | 'Screen Property'
   // File > Import (1 linha por importação).
   | 'Import' | 'Import to Library'
   // Modify > Shape > Optimize... e Convert Lines to Fills (› ac4.historyNames).
@@ -136,7 +136,7 @@ export type StepAction =
   | 'library.duplicate' | 'library.newFolder' | 'library.move' | 'library.properties' | 'library.multiProperties' | 'library.expand'
   | 'symbol.place' | 'symbol.new' | 'symbol.swap'
   | 'import.stage' | 'import.library' | 'bitmap.swap'
-  | 'bitmap.doubleClick' | 'edit.cut' | 'edit.copy' | 'edit.pasteInCenter' | 'edit.pasteInPlace' | 'edit.duplicate'
+  | 'bitmap.doubleClick' | 'edit.cut' | 'edit.copy' | 'edit.pasteInCenter' | 'edit.pasteInPlace' | 'edit.pasteSpecial' | 'edit.duplicate'
   | 'colorEffect.styleBrightness' | 'colorEffect.styleTint' | 'colorEffect.styleAlpha' | 'colorEffect.styleAdvanced' | 'colorEffect.styleNone'
   | 'colorEffect.brightness' | 'colorEffect.tint' | 'colorEffect.alpha' | 'colorEffect.advanced'
   | 'instance.loop' | 'instance.firstFrame' | 'instance.type' | 'instance.tracking'
@@ -235,6 +235,10 @@ export const STEP_ACTIONS: Readonly<Record<StepAction, StepName>> = {
   'screen.delete': 'Delete Screen',
   'screen.rename': 'Rename Screen',
   'screen.move': 'Move Screen',
+  'screen.cut': 'Cut',
+  'screen.copy': 'Copy',
+  'screen.paste': 'Paste',
+  'screen.property': 'Screen Property',
   'combine.union': 'Union',
   'combine.intersect': 'Intersect',
   'combine.punch': 'Punch',
@@ -387,6 +391,8 @@ export const STEP_ACTIONS: Readonly<Record<StepAction, StepName>> = {
   'import.library': 'Import to Library',
   'bitmap.swap': 'Swap Symbol',
   'edit.pasteInCenter': 'Paste',
+  // O original não dá nome à linha do Paste Special.
+  'edit.pasteSpecial': 'Undefined',
   'edit.pasteInPlace': 'Paste',
   'edit.duplicate': 'Duplicate',
   // Color Effect: uma linha por gesto, nenhuma soma; escolher Advanced ou None é 'Instance Property'; campo do Advanced é 'Instance Color'.
@@ -550,6 +556,7 @@ const LOOKS = new Map<string, StepLook>([
   ['Delete Screen', { icon: 'screen', noReplay: false }],
   ['Rename Screen', { icon: 'screen', noReplay: false }],
   ['Move Screen', { icon: 'screen', noReplay: false }],
+  ['Screen Property', { icon: 'screen', noReplay: false }],
   // O documento de comando com × nas duas linhas do Import.
   ['Import', { icon: 'command', noReplay: true }],
   ['Import to Library', { icon: 'command', noReplay: true }],

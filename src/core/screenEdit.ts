@@ -1,19 +1,21 @@
 // Criar e organizar as telas de uma apresentação: a apresentação nova, inserir, apagar, renomear e mover uma tela (arrastar no Screen Outline), cada ação
 // como função pura que devolve o documento novo. A tela atual é a única sem `timeline` (screenTree.ts); aqui só se reconstrói `screens.screens` e se troca a atual
 // por switchScreen. Nenhuma forma é tocada: as timelines das telas vão inteiras com elas.
-import { compose, IDENTITY, invert } from './affine';
+import { compose, IDENTITY, invert, type Matrix } from './affine';
 import { createDocument, createLayer, type Doc, type DocumentDefaults, type Screen, type ScreenParam } from './document';
 import { FACTORY_PUBLISH, setPublishSettings } from './publish';
 import {
   currentScreen,
+  isScreenHidden,
   MAX_SCREEN_DEPTH,
   SCREEN_ID_PREFIX,
   screenById,
-  screenMatrix,
   screenOutlineRows,
   screenPath,
   screensKind,
+  screenTreeIndex,
   switchScreen,
+  withScreenHidden,
   type ScreenOutlineRow,
 } from './screenTree';
 
@@ -67,11 +69,21 @@ export function nextScreenId(doc: Doc): string {
   return `${SCREEN_ID_PREFIX}${max + 1}`;
 }
 
-export type ScreenInsertMode = 'screen' | 'nested';
+/** 'type' = Insert Screen Type > Slide: o lugar do 'screen', com a linha Insert Screen também na raiz. */
+export type ScreenInsertMode = 'screen' | 'nested' | 'type';
 /** Os comandos do menu Insert de um documento de telas e o modo de cada um. */
 export const INSERT_SCREEN_COMMANDS: Readonly<Record<string, ScreenInsertMode>> = { 'Insert Screen': 'screen', 'Insert Nested Screen': 'nested' };
-export type ScreenStepAction = 'screen.insert' | 'screen.insertNested' | 'screen.delete' | 'screen.rename' | 'screen.move';
-/** O resultado de uma ação na árvore: o documento novo, a linha do History e a tela tocada (a nova, a apagada, a renomeada, a movida). */
+export type ScreenStepAction =
+  | 'screen.insert'
+  | 'screen.insertNested'
+  | 'screen.delete'
+  | 'screen.rename'
+  | 'screen.move'
+  | 'screen.cut'
+  | 'screen.copy'
+  | 'screen.paste'
+  | 'screen.property';
+/** O resultado de uma ação na árvore: o documento novo, a linha do History e a tela tocada (a nova, a apagada, a colada...). */
 export interface ScreenEdit {
   readonly doc: Doc;
   readonly action: ScreenStepAction;
@@ -108,22 +120,61 @@ export function insertScreen(doc: Doc, mode: ScreenInsertMode): ScreenEdit | nul
   const end = subtreeEnd(tree.screens, tree.screens.indexOf(current));
   const id = nextScreenId(doc);
   const screens = [...tree.screens.slice(0, end), slide(id, nextSlideName(doc), parent), ...tree.screens.slice(end)];
-  return { doc: switchScreen({ ...doc, screens: { ...tree, screens } }, id), action: nested ? 'screen.insertNested' : 'screen.insert', id };
+  return { doc: switchScreen({ ...doc, screens: { ...tree, screens } }, id), action: nested && mode !== 'type' ? 'screen.insertNested' : 'screen.insert', id };
 }
 
-/** `collapsed` sem as mães de `id` (a tela que virou atual fica visível). O mesmo conjunto quando nada muda. */
-export function revealScreen(doc: Doc, collapsed: ReadonlySet<string>, id: string): ReadonlySet<string> {
-  const mothers = screenPath(doc, id).slice(0, -1).filter((s) => collapsed.has(s.id));
-  if (mothers.length === 0) return collapsed;
-  const next = new Set(collapsed);
-  for (const s of mothers) next.delete(s.id);
-  return next;
+/** `collapsed` sem as mães de todas as `ids` (a tela escolhida fica visível). O mesmo conjunto quando nada muda. */
+export function revealScreens(doc: Doc, collapsed: ReadonlySet<string>, ids: readonly string[]): ReadonlySet<string> {
+  const tree = doc.screens;
+  if (!tree || collapsed.size === 0) return collapsed;
+  const { at, parent } = screenTreeIndex(tree);
+  // Cada mãe é vista uma vez, por muitas que sejam as telas.
+  const seen = new Set<number>();
+  let next: Set<string> | null = null;
+  for (const id of ids) {
+    for (let i = parent[at.get(id) ?? 0]!; i >= 0 && !seen.has(i); i = parent[i]!) {
+      seen.add(i);
+      const mother = tree.screens[i]!.id;
+      if (collapsed.has(mother)) (next ??= new Set(collapsed)).delete(mother);
+    }
+  }
+  return next ?? collapsed;
 }
 
 /** Existe e não é a raiz. */
 export function canDeleteScreen(doc: Doc, id: string): boolean {
   const s = screenById(doc, id);
   return !!s && s.parent !== null;
+}
+
+/** O −, Cut e Delete Screen ligados: a atual não é a raiz e há escolhida que não é a raiz. */
+export function canDeleteScreens(doc: Doc, ids: readonly string[]): boolean {
+  const current = currentScreen(doc);
+  if (!current || current.parent === null) return false;
+  const { at } = screenTreeIndex(doc.screens!);
+  return ids.some((id) => (at.get(id) ?? 0) > 0);
+}
+
+/** Os ids de `tops` e das descendentes delas, numa passada da pré-ordem. */
+function withDescendants(screens: readonly Screen[], tops: ReadonlySet<string>): ReadonlySet<string> {
+  const gone = new Set<string>();
+  for (const s of screens) if (tops.has(s.id) || (s.parent !== null && gone.has(s.parent))) gone.add(s.id);
+  return gone;
+}
+
+function without(doc: Doc, gone: ReadonlySet<string>): Doc {
+  const tree = doc.screens!;
+  return { ...doc, screens: { ...tree, screens: tree.screens.filter((s) => !gone.has(s.id)) } };
+}
+
+/** A linha visível que fica no lugar de `top`: a primeira depois dela que sobra, senão a logo antes. `top` sem linha (mãe recolhida): a pré-ordem faz o papel das linhas. */
+function screenAfterRemoval(doc: Doc, top: string, gone: ReadonlySet<string>, collapsed: ReadonlySet<string>): string {
+  const rows = screenOutlineRows(doc, collapsed);
+  const shown = rows.findIndex((r) => r.id === top);
+  const list: readonly { readonly id: string }[] = shown >= 0 ? rows : doc.screens!.screens;
+  const at = shown >= 0 ? shown : list.findIndex((s) => s.id === top);
+  for (let i = at + 1; i < list.length; i++) if (!gone.has(list[i]!.id)) return list[i]!.id;
+  return list[at - 1]!.id;
 }
 
 /**
@@ -133,19 +184,47 @@ export function canDeleteScreen(doc: Doc, id: string): boolean {
 export function deleteScreen(doc: Doc, id: string, collapsed: ReadonlySet<string> = new Set()): ScreenEdit | null {
   const tree = doc.screens;
   if (!tree || !canDeleteScreen(doc, id)) return null;
-  const at = tree.screens.findIndex((s) => s.id === id);
-  const end = subtreeEnd(tree.screens, at);
-  const gone = new Set(tree.screens.slice(at, end).map((s) => s.id));
-  let base = doc;
-  if (gone.has(currentScreen(doc)!.id)) {
-    const rows = screenOutlineRows(doc, collapsed);
-    const row = rows.findIndex((r) => r.id === id);
-    // `id` escondida por uma mãe recolhida não tem linha: a pré-ordem faz o papel das linhas.
-    const next = row >= 0 ? (rows.slice(row + 1).find((r) => !gone.has(r.id))?.id ?? rows[row - 1]!.id) : (tree.screens[end]?.id ?? tree.screens[at - 1]!.id);
-    base = switchScreen(doc, next);
-  }
-  const screens = base.screens!.screens.filter((s) => !gone.has(s.id));
-  return { doc: { ...base, screens: { ...base.screens!, screens } }, action: 'screen.delete', id };
+  const gone = withDescendants(tree.screens, new Set([id]));
+  const base = gone.has(currentScreen(doc)!.id) ? switchScreen(doc, screenAfterRemoval(doc, id, gone, collapsed)) : doc;
+  return { doc: without(base, gone), action: 'screen.delete', id };
+}
+
+/**
+ * Tira todas as `ids` com as descendentes; a raiz fica. A atual depois, como no original: com a raiz em `ids`, a raiz; senão a primeira linha que sobra depois da
+ * escolhida mais alta; sem ela, a logo antes. A atual de agora não conta. Não olha canDeleteScreens: a tecla Delete não é barrada pela raiz atual. null: nada a apagar.
+ */
+export function deleteScreens(doc: Doc, ids: readonly string[], collapsed: ReadonlySet<string> = new Set()): ScreenEdit | null {
+  const tree = doc.screens;
+  if (!tree) return null;
+  const root = tree.screens[0]!.id;
+  const asked = new Set(ids);
+  const tops = tree.screens.filter((s) => s.parent !== null && asked.has(s.id));
+  if (tops.length === 0) return null;
+  const top = tops[0]!.id;
+  const gone = withDescendants(tree.screens, new Set(tops.map((s) => s.id)));
+  const next = asked.has(root) ? root : screenAfterRemoval(doc, top, gone, collapsed);
+  // A troca vem antes do corte: só a atual está sem timeline.
+  return { doc: without(switchScreen(doc, next), gone), action: 'screen.delete', id: top };
+}
+
+/** O corte da árvore: o mesmo de apagar, com a linha Cut. Quem chama copia antes. */
+export function cutScreens(doc: Doc, ids: readonly string[], collapsed: ReadonlySet<string> = new Set()): ScreenEdit | null {
+  const out = deleteScreens(doc, ids, collapsed);
+  return out && { ...out, action: 'screen.cut' };
+}
+
+/** A marca Hide Screen em todas (a raiz também), num passo só. A atual, a árvore e as timelines não mudam. null: nenhuma muda. */
+export function setScreensHidden(doc: Doc, ids: readonly string[], hidden: boolean): ScreenEdit | null {
+  const tree = doc.screens;
+  if (!tree) return null;
+  const asked = new Set(ids);
+  let first: string | null = null;
+  const screens = tree.screens.map((s) => {
+    if (!asked.has(s.id) || isScreenHidden(s) === hidden) return s;
+    first ??= s.id;
+    return withScreenHidden(s, hidden);
+  });
+  return first === null ? null : { doc: { ...doc, screens: { ...tree, screens } }, action: 'screen.property', id: first };
 }
 
 // ---- Renomear ----
@@ -222,20 +301,31 @@ export interface ScreenDropMark {
 }
 
 /**
- * A regra do arraste, como o original: o lugar é sempre uma fronteira entre duas linhas visíveis (A em cima, B embaixo), escolhida pelo meio das linhas; o x à direita
- * do começo do nome leva para dentro de A (última filha), à esquerda para depois de A ou antes de B; com a raiz como A, só antes de B; abaixo de todas, o fim da raiz.
- * Recusas silenciosas (null, sem indicador): a raiz, a própria linha, as duas fronteiras que a tocam, as descendentes e o mesmo lugar.
+ * A regra do arraste, como o original: o lugar é sempre uma fronteira entre duas linhas visíveis (A em cima, B embaixo), escolhida pelo meio das linhas. O x à direita
+ * do começo do nome leva para dentro de A (última filha). À esquerda: na metade de baixo, depois de A; na de cima, depois de A se as duas são do mesmo nível, senão
+ * antes de B. Com a raiz como A, só antes de B; abaixo de todas, o fim da raiz. Recusas silenciosas (null, sem indicador): a raiz arrastada, A arrastada, o destino
+ * dentro de uma arrastada e o mesmo lugar.
  */
-export function screenDropAt(doc: Doc, rows: readonly ScreenOutlineRow[], dragged: string, pointer: ScreenDropPointer): { readonly drop: ScreenDrop; readonly mark: ScreenDropMark } | null {
-  const d = rows.findIndex((r) => r.id === dragged);
-  if (d < 0 || rows[d]!.depth === 0) return null;
-  let e = d;
-  while (e + 1 < rows.length && rows[e + 1]!.depth > rows[d]!.depth) e++;
+export function screenDropAt(doc: Doc, rows: readonly ScreenOutlineRow[], dragged: readonly string[], pointer: ScreenDropPointer): { readonly drop: ScreenDrop; readonly mark: ScreenDropMark } | null {
+  const asked = new Set(dragged);
+  // Por linha: arrastada ou descendente de uma.
+  const inside: boolean[] = [];
+  let under: number | null = null;
+  let found = false;
+  for (const r of rows) {
+    if (under !== null && r.depth <= under) under = null;
+    if (asked.has(r.id)) {
+      if (r.depth === 0) return null;
+      found = true;
+      under ??= r.depth;
+    }
+    inside.push(under !== null);
+  }
+  if (!found) return null;
   const { row, lower, pastName } = pointer;
-  if (row >= d && row <= e) return null;
-  const done = (drop: ScreenDrop, mark: ScreenDropMark) => (moveScreen(doc, dragged, drop) ? { drop, mark } : null);
+  const done = (drop: ScreenDrop, mark: ScreenDropMark) => (moveScreens(doc, dragged, drop) ? { drop, mark } : null);
   if (row >= rows.length) {
-    if (rows.at(-1)!.id === dragged) return null;
+    if (asked.has(rows.at(-1)!.id)) return null;
     let last = -1;
     rows.forEach((r, i) => {
       if (r.depth === 1) last = i;
@@ -246,31 +336,57 @@ export function screenDropAt(doc: Doc, rows: readonly ScreenOutlineRow[], dragge
   const aRow = lower ? row : row - 1;
   const a = rows[aRow]!;
   const b = rows[aRow + 1];
-  if (a.id === dragged || b?.id === dragged) return null;
   if (a.depth === 0) return b ? done({ kind: 'before', target: b.id }, { row: aRow + 1, edge: 'top', inside: false }) : null;
-  if (pastName) return aRow >= d && aRow <= e ? null : done({ kind: 'into', target: a.id }, { row: aRow, edge: 'bottom', inside: true });
-  if (lower) return done({ kind: 'after', target: a.id }, { row: aRow, edge: 'bottom', inside: false });
-  return b ? done({ kind: 'before', target: b.id }, { row: aRow + 1, edge: 'top', inside: false }) : null;
+  if (asked.has(a.id)) return null;
+  if (pastName) return inside[aRow] ? null : done({ kind: 'into', target: a.id }, { row: aRow, edge: 'bottom', inside: true });
+  const afterA = () => done({ kind: 'after', target: a.id }, { row: aRow, edge: 'bottom', inside: false });
+  if (lower) return inside[aRow] || (b && b.depth > a.depth && asked.has(b.id)) ? null : afterA();
+  if (!b) return null;
+  return a.depth === b.depth ? afterA() : done({ kind: 'before', target: b.id }, { row: aRow + 1, edge: 'top', inside: false });
 }
 
 const twip = (n: number): number => (Math.round(n * 20) / 20 || 0);
 
+/** A matriz local que põe uma tela de matriz de palco `stage` no mesmo lugar sob uma mãe de matriz de palco `mother`: tx e ty em twips; null se `mother` não inverte. */
+export function matrixUnder(mother: Matrix, stage: Matrix): Matrix | null {
+  const inverse = invert(mother);
+  if (!inverse) return null;
+  const m = compose(inverse, stage);
+  return { a: m.a || 0, b: m.b || 0, c: m.c || 0, d: m.d || 0, tx: twip(m.tx), ty: twip(m.ty) };
+}
+
 /**
- * Move `id` com as descendentes para `drop`, mantendo a pré-ordem e o lugar no palco: a matriz nova leva a origem da tela ao mesmo ponto do palco sob a mãe nova
- * (compose(invert(screenMatrix(mãe nova)), screenMatrix(tela))), com tx e ty na grade de twips; se a mãe nova não inverte, a matriz fica. A tela fica atual.
- * null: raiz, destino dentro da própria subárvore, mesmo lugar, ou profundidade além de MAX_SCREEN_DEPTH.
+ * Move todas as `ids` para `drop`, seguidas, na ordem do painel. Cada uma leva as descendentes que não estão em `ids`: mãe e filha escolhidas viram irmãs. Cada uma
+ * fica no mesmo lugar do palco: a matriz nova leva a origem ao mesmo ponto sob a mãe nova, com tx e ty na grade de twips (se a mãe nova não inverte, a matriz fica).
+ * A tela atual não muda. null: `ids` vazia ou com a raiz, destino numa arrastada ou dentro de uma, a árvore ficaria igual, ou alguma passaria de MAX_SCREEN_DEPTH.
  */
-export function moveScreen(doc: Doc, id: string, drop: ScreenDrop): ScreenEdit | null {
+export function moveScreens(doc: Doc, ids: readonly string[], drop: ScreenDrop): ScreenEdit | null {
   const tree = doc.screens;
-  const screens = tree?.screens ?? [];
-  const from = screens.findIndex((s) => s.id === id);
-  if (!tree || from <= 0) return null;
-  const to = subtreeEnd(screens, from);
-  const moved = screens.slice(from, to);
-  const rest = [...screens.slice(0, from), ...screens.slice(to)];
-  const indexOf = (target: string): number => rest.findIndex((s) => s.id === target);
-  // Depois da última descendente de `rest[i]`.
-  const after = (i: number): number => subtreeEnd(rest, i);
+  if (!tree) return null;
+  const screens = tree.screens;
+  const asked = new Set(ids);
+  if (asked.has(screens[0]!.id)) return null;
+  const index = screenTreeIndex(tree);
+  // O dono de cada tela é a arrastada mais próxima acima dela (ou ela mesma); as sem dono são o resto.
+  const owner: (number | null)[] = [];
+  const depth: number[] = [];
+  const units = new Map<number, Screen[]>();
+  const height = new Map<number, number>();
+  const rest: Screen[] = [];
+  screens.forEach((s, i) => {
+    const p = index.parent[i]!;
+    depth[i] = p < 0 ? 0 : depth[p]! + 1;
+    const own = asked.has(s.id) ? i : p < 0 ? null : owner[p]!;
+    owner[i] = own;
+    if (own === null) {
+      rest.push(s);
+      return;
+    }
+    if (own === i) units.set(i, []);
+    units.get(own)!.push(s);
+    height.set(own, Math.max(height.get(own) ?? 0, depth[i]! - depth[own]!));
+  });
+  if (units.size === 0) return null;
 
   let parent: string;
   let insertAt: number;
@@ -278,40 +394,35 @@ export function moveScreen(doc: Doc, id: string, drop: ScreenDrop): ScreenEdit |
     parent = screens[0]!.id;
     insertAt = rest.length;
   } else {
-    const t = indexOf(drop.target);
+    const t = rest.findIndex((s) => s.id === drop.target);
     if (t < 0) return null;
     const target = rest[t]!;
     if (drop.kind === 'into') {
       parent = target.id;
-      insertAt = after(t);
+      insertAt = subtreeEnd(rest, t);
     } else {
       if (target.parent === null) return null;
       parent = target.parent;
-      insertAt = drop.kind === 'before' ? t : after(t);
+      insertAt = drop.kind === 'before' ? t : subtreeEnd(rest, t);
     }
   }
 
-  // Profundidade: a da mãe nova, mais 1, mais a altura da subárvore movida.
-  const depthOf = new Map<string, number>([[id, 0]]);
-  let height = 0;
-  for (const s of moved.slice(1)) {
-    const depth = depthOf.get(s.parent!)! + 1;
-    depthOf.set(s.id, depth);
-    if (depth > height) height = depth;
+  const mother = index.at.get(parent)!;
+  const block: Screen[] = [];
+  for (const [at, unit] of units) {
+    if (depth[mother]! + 1 + height.get(at)! > MAX_SCREEN_DEPTH) return null;
+    const head = unit[0]!;
+    const matrix = parent === head.parent ? head.matrix : (matrixUnder(index.matrix[mother]!, index.matrix[at]!) ?? head.matrix);
+    block.push({ ...head, parent, matrix });
+    for (let i = 1; i < unit.length; i++) block.push(unit[i]!);
   }
-  if (screenPath(doc, parent).length + height > MAX_SCREEN_DEPTH) return null;
-
-  const head = screens[from]!;
-  let matrix = head.matrix;
-  if (parent !== head.parent) {
-    const inverse = invert(screenMatrix(doc, parent));
-    if (inverse) {
-      const m = compose(inverse, screenMatrix(doc, id));
-      matrix = { a: m.a || 0, b: m.b || 0, c: m.c || 0, d: m.d || 0, tx: twip(m.tx), ty: twip(m.ty) };
-    }
-  }
-  const placed = moved.map((s): Screen => (s.id === id ? { ...s, parent, matrix } : s));
-  const next = [...rest.slice(0, insertAt), ...placed, ...rest.slice(insertAt)];
+  const next = [...rest.slice(0, insertAt), ...block, ...rest.slice(insertAt)];
   if (next.every((s, i) => s.id === screens[i]!.id && s.parent === screens[i]!.parent)) return null;
-  return { doc: switchScreen({ ...doc, screens: { ...tree, screens: next } }, id), action: 'screen.move', id };
+  return { doc: { ...doc, screens: { ...tree, screens: next } }, action: 'screen.move', id: screens[units.keys().next().value!]!.id };
+}
+
+/** Uma só, que fica atual (o MCP). */
+export function moveScreen(doc: Doc, id: string, drop: ScreenDrop): ScreenEdit | null {
+  const out = moveScreens(doc, [id], drop);
+  return out && { ...out, doc: switchScreen(out.doc, id) };
 }

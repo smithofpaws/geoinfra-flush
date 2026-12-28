@@ -15,8 +15,9 @@ import {
   type Layer,
 } from './document';
 import { bakeElement, frameSelectionOf, groupsOnly, hasShapeParts, placeFrameSelection, selectAllContent, type FrameSelection } from './group';
-import { outlineDrawColor, type LayerSelection } from './layers';
-import { stageShownDoc } from './looping';
+import { frameOutlineColor, outlineDrawColor, type LayerSelection } from './layers';
+import { firstRangeFrame, stageShownDoc } from './looping';
+import type { MultiFrameView } from './multiFrame';
 import { guideLayerOf } from './guidePath';
 import { isTweenFrame, shownFrameAt, tweenFrameShape } from './shapeTween';
 import { commitStageSelection } from './multiLayer';
@@ -442,6 +443,8 @@ function fadeGroup(g: GroupElement): GroupElement {
   // O bitmap esmaece pelos pixels (BitmapRef.recolor), depois do efeito de cor.
   const faded: GroupElement = g.bitmap
     ? { ...g, bitmap: { ...g.bitmap, recolor: { ...g.bitmap.recolor, faded: true as const } } }
+    : g.video
+    ? { ...g, video: { ...g.video, recolor: { ...g.video.recolor, faded: true as const } } }
     : g.text
     ? { ...g, text: { ...g.text, recolor: { ...g.text.recolor, faded: true as const } } }
     : isRasterInstance(g)
@@ -472,26 +475,32 @@ export interface EditBackdrop {
 }
 
 /**
- * O que fica em volta do conteúdo editado. com `multiDrawn` (o `drawn` de multiFrameView) cada camada de fora entra com cada keyframe da lista
- * dela, na ordem (o conteúdo guardado do keyframe, sem tween nem Looping); na camada do scope os da lista antes do keyframe do scope vão para
- * `below` antes do caminho e os depois para `above` depois dele. `scope.frame` pode ser o keyFrameId de outro keyframe que não o do cursor.
+ * O que fica em volta do conteúdo editado. `view`: a vista do Edit Multiple Frames da cena; em volta entra o que a cena mostra com ela, menos o
+ * onion: cada keyframe de `view.drawn` da camada, na ordem, o do quadro do cursor como com o modo desligado (interpolado numa linha que mostra só o
+ * quadro atual); na camada do scope os que começam antes do keyframe editado vão para `below` antes do caminho e os outros para `above` depois dele.
+ * `scope.frame` pode ser o keyFrameId de outro keyframe que não o do cursor.
  */
-export function editBackdrop(rawDoc: Doc, scope: EditScope, multiDrawn?: readonly (readonly number[])[]): EditBackdrop {
+export function editBackdrop(rawDoc: Doc, scope: EditScope, view?: MultiFrameView | null): EditBackdrop {
   // O que fica em volta aparece no quadro mostrado (Looping); a vista não muda os índices do caminho.
-  const doc = stageShownDoc(rawDoc, scope.frame);
+  const rawLayer = rawDoc.timelines[0]!.layers[scope.layer];
+  const edited = view && rawLayer ? keyframeAt(rawLayer, scope.frame) : undefined;
+  const doc = stageShownDoc(rawDoc, scope.frame, view && edited ? { at: new Map([[scope.layer, firstRangeFrame(edited, view.range)]]) } : {});
   const layers = doc.timelines[0]!.layers;
+  /** A cena como a vista a mostra, no quadro do cursor. */
+  const all = view ? stageShownDoc(rawDoc, view.frame, { at: view.at, range: view.range }) : doc;
   /** A camada inteira, se está visível e tem quadro em scope.frame; em contorno, com a cor trocada para o palco desenhar assim. */
   const whole = (i: number): BackdropContent[] => {
-    const layer = layers[i];
-    if (multiDrawn) {
-      const raw = rawDoc.timelines[0]!.layers[i];
-      return (multiDrawn[i] ?? []).flatMap((id) => keyframeContent(raw, id));
-    }
+    if (!view) return asShown(doc, i, scope.frame);
+    return (view.drawn[i] ?? []).flatMap((id) => (id === view.frame ? asShown(all, i, id) : keyframeContent(all.timelines[0]!.layers[i], id)));
+  };
+  /** A camada `i` de `shownDoc` como o palco a mostra no quadro `frame` com o modo desligado. */
+  const asShown = (shownDoc: Doc, i: number, frame: number): BackdropContent[] => {
+    const layer = shownDoc.timelines[0]!.layers[i];
     // O quadro interpolado entra como a forma planar do F6, sem o vazio das sobreposições (o esmaecido é só fundo); o quebrado não entra.
-    const shown = layer && layer.visible ? shownFrameAt(layer, scope.frame, guideLayerOf(doc.timelines[0]!, i)) : null;
+    const shown = layer && layer.visible ? shownFrameAt(layer, frame, guideLayerOf(shownDoc.timelines[0]!, i)) : null;
     if (!shown) return [];
     const content: FrameContent = isTweenFrame(shown) ? { shape: tweenFrameShape(shown), elements: [] } : shown;
-    return [{ shape: content.shape, elements: content.elements, ...(layer!.outline ? { outline: outlineDrawColor(layer!.outlineColor) } : {}) }];
+    return [{ shape: content.shape, elements: content.elements, ...(layer!.outline ? { outline: frameOutlineColor(layer!, frame) } : {}) }];
   };
   /** O conteúdo guardado do keyframe que cobre `id`, com a cor do contorno da camada em contorno. */
   const keyframeContent = (layer: Layer | undefined, id: number): BackdropContent[] => {
@@ -514,10 +523,11 @@ export function editBackdrop(rawDoc: Doc, scope: EditScope, multiDrawn?: readonl
   // Os outros keyframes da camada do grupo: os antes dele ficam embaixo do caminho, os depois por cima dele.
   const own = layers[scope.layer];
   const mine = own && keyframeAt(own, scope.frame);
-  const siblings = multiDrawn
-    ? (multiDrawn[scope.layer] ?? []).flatMap((id) => {
-        const k = own && keyframeAt(own, id);
-        return k && mine && k !== mine ? [{ before: k.start < mine.start, content: keyframeContent(rawDoc.timelines[0]!.layers[scope.layer], id) }] : [];
+  const siblings = view
+    ? (view.drawn[scope.layer] ?? []).flatMap((id) => {
+        const layer = all.timelines[0]!.layers[scope.layer];
+        const k = layer && keyframeAt(layer, id);
+        return k && mine && k.start !== mine.start ? [{ before: k.start < mine.start, content: keyframeContent(layer, id) }] : [];
       })
     : [];
   below.push(...siblings.filter((x) => x.before).flatMap((x) => x.content), ...aroundPath.below);

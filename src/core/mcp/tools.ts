@@ -2,6 +2,7 @@
 // Textos em inglês (é o que o cliente MCP e a LLM leem). Puro.
 import type { JsonSchemaObject, JsonSchemaProperty, JsonSchemaType, McpToolDefinition } from './protocol';
 import { APP_NAME } from '../packaging';
+import { SLIDE_COORDINATES_TEXT } from './slideTools';
 
 export type McpReadToolName =
   | 'list_documents'
@@ -40,7 +41,7 @@ export const MCP_READ_TOOLS: readonly McpToolDefinition[] = [
     symbol: SYMBOL,
   }),
   tool('list_library', 'List library items', 'Lists the Library of a document: symbols (movieClip, button, graphic), bitmaps, sounds, fonts and folders, with their path inside the Library.', { document: DOCUMENT }),
-  tool('get_frame_objects', 'Get frame objects', 'Returns the objects on a frame, layer by layer, bottom to top: loose shapes (fills and strokes), groups, drawing objects, symbol instances, text and bitmaps, each with its bounding box in stage pixels (origin at the top left of the stage; inside a symbol, its registration point).', {
+  tool('get_frame_objects', 'Get frame objects', 'Returns the objects on a frame, layer by layer, bottom to top: loose shapes (fills and strokes), groups, drawing objects, symbol instances, text and bitmaps, each with its bounding box in stage pixels (origin at the top left of the stage; inside a symbol, its registration point). ' + SLIDE_COORDINATES_TEXT, {
     document: DOCUMENT,
     scene: SCENE,
     symbol: SYMBOL,
@@ -49,11 +50,12 @@ export const MCP_READ_TOOLS: readonly McpToolDefinition[] = [
     includeEdges: { type: 'boolean', description: 'Also return the edges of loose shapes (curves with the fill and stroke of each side). Default: false.' },
   }),
   tool('get_selection', 'Get selection', 'Returns what is selected on the stage right now: object ids, kinds, bounding boxes in stage pixels and the box of the whole selection. Returns selection null when nothing is selected.', { document: DOCUMENT }),
-  tool('capture_stage', 'Capture stage', 'Returns a PNG image of a frame as the Export Image command would draw it (stage size, document background color, no selection or guides). Optionally scaled to a width and/or height in pixels (aspect ratio kept, at most 8000).', {
+  tool('capture_stage', 'Capture stage', 'Returns a PNG image of a frame as the Export Image command would draw it (stage size, document background color, no selection or guides). Optionally scaled to a width and/or height in pixels (aspect ratio kept, at most 8000). Give slide to check any slide of a presentation.', {
     document: DOCUMENT,
     scene: SCENE,
     symbol: SYMBOL,
     frame: FRAME,
+    slide: { type: 'string', description: 'Slide of a presentation (name, as list_slides shows it) to capture as the page of export_html shows it, with the root and parent slides below, without changing the current slide. The frame then defaults to 1. Not together with scene or symbol.' },
     width: { type: 'integer', minimum: 1, maximum: 8000, description: 'Image width in pixels. Default: the stage width.' },
     height: { type: 'integer', minimum: 1, maximum: 8000, description: 'Image height in pixels. Default: the stage height.' },
   }),
@@ -74,10 +76,15 @@ export const MCP_INSTRUCTIONS =
   'command. Each call that changes the document is one Undo step; go_to_frame, play and stop are not. ' +
   'import_svg imports an SVG file or text like File > Import (Import to Stage or Import to Library): each drawn element becomes a drawing object inside one group, ' +
   'and what it could not import comes back in notes. ' +
+  'import_image puts a PNG, JPEG, GIF or BMP picture on the stage or in the Library, from an absolute path or from base64 bytes, at the place and size you give. ' +
   'The file tools (new_document, open_document, save_document, close_document, export_image, export_movie, export_html) take absolute paths and work with no dialog: new_document and ' +
   'open_document leave the new document in front, where the editing tools act; the format of an export comes from the file extension; an existing file is ' +
   'replaced only with overwrite: true; close_document closes a document without saving it (unsaved changes need discard: true); saving, exporting and closing are not Undo steps. A long export answers when the file is written. ' +
-  'list_fonts lists the font families add_text can use; load_font loads a .ttf, .otf, .ttc or .otc file at once, without installing it, and it stays loaded in the next sessions.';
+  'list_fonts lists the font families add_text can use; load_font loads a .ttf, .otf, .ttc or .otc file at once, without installing it, and it stays loaded in the next sessions. ' +
+  'Slide presentations: new_document with type "presentation" creates one (root "presentation" with "slide1" current); insert_slide adds slides, select_slide ' +
+  'chooses the one the drawing and Timeline tools act on, then draw on it, capture_stage with slide shows any of them as the page does, and export_html writes ' +
+  'the page that passes the slides; export_movie writes a GIF, MP4 or WebM that passes them by itself and export_image with slide writes one of them as an image. list_slides, rename_slide, move_slide and delete_slide organize them. ' +
+  SLIDE_COORDINATES_TEXT;
 
 /**
  * O maior texto aceito num argumento (nível de cima e itens string de um array do nível de cima), em caracteres (`.length`, unidades UTF-16). Cobre nome, rótulo,

@@ -1,5 +1,6 @@
 // Camadas Mask e mascaradas: os comandos Mask e Show Masking, o papel de cada linha no palco (maskRoles), a silhueta que a máscara dá no quadro
 // (maskClipAt) e o ponto coberto (maskCovers). as.
+import { currentFrameOnlyRows } from './mask';
 import { describe, expect, it } from 'vitest';
 import { blankKeyframe, createLayer, type Layer, type Timeline } from './document';
 import type { GroupElement } from './document';
@@ -260,5 +261,18 @@ describe('shownClip: o fim do maskClipAt', () => {
     expect(shownClip({ kind: 'tween', fills: [], strokes: emptyShape() })).toBeNull();
     const full = { kind: 'tween' as const, fills: [{ fill: RED, loops: [[]] }], strokes: emptyShape() };
     expect(shownClip(full)).toEqual({ parts: [full] });
+  });
+});
+
+describe('currentFrameOnlyRows', () => {
+  it('currentFrameOnlyRows: a travada e toda camada acima de uma máscara travada com todas as mascaradas travadas; uma mascarada destravada, a camada de baixo e o olho não mudam', () => {
+    const scene = (mask: Partial<Layer>, masked: Partial<Layer>) =>
+      tl(row('Top'), row('M', { id: 'M', layerType: 'mask', locked: true, ...mask }), row('A', { layerType: 'masked', parentId: 'M', locked: true, ...masked }), row('Bottom'));
+    expect(currentFrameOnlyRows(scene({}, {}))).toEqual([true, true, true, false]);
+    expect(currentFrameOnlyRows(scene({ visible: false }, {}))).toEqual([true, true, true, false]);
+    expect(currentFrameOnlyRows(scene({}, { locked: false }))).toEqual([false, true, false, false]);
+    expect(currentFrameOnlyRows(scene({ locked: false }, {}))).toEqual([false, false, true, false]);
+    // Sem mascarada nenhuma o cadeado já esconde o conteúdo.
+    expect(currentFrameOnlyRows(tl(row('Top'), row('M', { id: 'M', layerType: 'mask', locked: true }), row('Bottom')))).toEqual([true, true, false]);
   });
 });

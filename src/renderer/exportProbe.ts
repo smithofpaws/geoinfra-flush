@@ -18,6 +18,8 @@ export interface ExportRunStats {
   readonly frameHashes: readonly string[];
   /** Instantes da exportação (ms desde a época; `w.` = do Worker): a janela começou, a vez dela na fila (`begun`), as fontes, o Worker criado, o pedido enviado, o 1º progresso e o fim. Para medir o custo fixo. */
   readonly marks?: Readonly<Record<string, number>>;
+  /** Imagens de vídeo embutido decodificadas; só com vídeo no documento. */
+  readonly videoDecodes?: number;
 }
 export interface ExportProbeStats {
   readonly runs: readonly ExportRunStats[];

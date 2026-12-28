@@ -9,7 +9,7 @@ import { transformCommandMatrix, transformSelection } from './freeTransform';
 import { groupBounds, placeFrameSelection } from './group';
 import { transformMenuState } from './groupTransform';
 import { stepRecord } from './historyPanel';
-import { lift, partsAt, type PlacedSelection } from './selection';
+import { lift, partsAt, stagePartFrame, stageParts, type PlacedSelection } from './selection';
 import { buildSymbolScene, type SymbolScene } from './symbolScenario';
 import {
   FACTORY_SCALE_ROTATE,
@@ -39,6 +39,7 @@ import {
   type TransformValues,
 } from './transformPanel';
 import { frameSelectionOf } from './group';
+import { multiFrameScene, onlyKeys } from './multiFrameScenario';
 
 const ONE: TransformValues = { width: 100, height: 100, skewH: 0, skewV: 0 };
 const RECT: [number, number, number, number] = [280, 200, 480, 300];
@@ -564,5 +565,36 @@ describe('Scale and Rotate em várias camadas', () => {
     expect(edit.current).toBe(1);
     expect(sel.layer).toBe(0);
     expect(edit.selection!.layer).toBe(edit.current);
+  });
+});
+
+describe('painel Transform com vários keyframes', () => {
+  const two = () => multiFrameScene([['rect', [100, 100, 140, 140], '#ff0000', null], ['keyframe', 2], ['selectall'], ['delete'], ['rect', [200, 160, 260, 220], '#00ff00', null], ['frame', 1]]);
+  const values = (doc: Doc, sel: PlacedSelection) => {
+    const view = transformPanelView(doc, sel);
+    if (view.kind === 'none') throw new Error('sem seleção');
+    return view.values;
+  };
+  it('vários quadros: 100, 100 e 0 antes e depois de aplicar, em volta do centro da caixa', () => {
+    const { doc, sel } = two();
+    const before = values(doc, sel);
+    expect([before.width, before.height, before.skewH, before.skewV]).toEqual([100, 100, 0, 0]);
+    const edit = transformPanelEdit(doc, sel, targetValues(before, 'width', 50, false))!;
+    const after = values(edit.doc, edit.selection!);
+    expect([after.width, after.height, after.skewH, after.skewV]).toEqual([100, 100, 0, 0]);
+    const box = stageSelectionBox(edit.doc, edit.selection!)!;
+    expect([box.minX, box.maxX]).toEqual([140, 220]);
+  });
+  it('um elemento sozinho noutro keyframe mostra a matriz dele', () => {
+    const { doc, sel } = multiFrameScene([['rect', [100, 100, 140, 140], '#ff0000', null], ['keyframe', 2], ['selectall'], ['delete'], ['rect', [200, 160, 260, 220], '#00ff00', null], ['selectall'], ['group'], ['transform', 2, 1, 0], ['frame', 1]]);
+    expect(values(doc, onlyKeys(sel, [[0, 1]])).width).toBeCloseTo(200, 1);
+  });
+  it('Duplicate Selection and Transform copia em cada keyframe', () => {
+    const { doc, sel } = two();
+    const view = transformPanelView(doc, sel);
+    expect(transformPanelButtons(view, values(doc, sel)).duplicate).toBe(true);
+    const out = transformPanelDuplicate(doc, sel, values(doc, sel))!;
+    const frames = (s: PlacedSelection) => stageParts(s).map((p) => `${p.layer}:${stagePartFrame(s, p)}`);
+    expect(frames(out.duplicated.selection!)).toEqual(frames(sel));
   });
 });

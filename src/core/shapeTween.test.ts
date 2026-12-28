@@ -14,6 +14,7 @@ import {
   pairTween,
   shownFrameAt,
   tweenContours,
+  tweenedShapeAt,
   tweenFraction,
   tweenFrameOf,
   tweenFrameShape,
@@ -21,7 +22,8 @@ import {
   tweenState,
 } from './shapeTween';
 import { tweenSceneOf } from './shapeTweenScenario';
-import { gradientFill, hatchFill, ovalShape, rectangleShape, type Shape } from './shape';
+import { directedSeg, fillLoops, fillRuleOf, gradientFill, hatchFill, loopArea, ovalShape, rectangleShape, shapeFaces, transformShape, type Shape } from './shape';
+import { recolorShape } from './colorEffect';
 import { IDENTITY } from './affine';
 
 const R = (l: number, t: number, r: number, b: number) => ['rect', [l, t, r, b], '#ff0000', '#000000', 1];
@@ -422,5 +424,49 @@ describe('pairTween com um contorno minúsculo', () => {
     expect(mixed.from.length).toBeGreaterThanOrEqual(8);
     const four = pairTween([oval], [oval]);
     expect(four.fills.map((p) => [p.from.length, p.to.length])).toEqual([[8, 8]]);
+  });
+});
+
+describe('tweenedShapeAt: a forma do quadro do meio, só para desenhar', () => {
+  // Um anel (furo no meio) que se move: o de fora e o buraco, com pontos fora da grade no meio do caminho.
+  const ring = (x: number) => [['oval', [x, 100, x + 201, 301], '#20a040', null], ['oval', [x + 50, 150, x + 151, 251], '#ffffff', null], ['hole', [x + 100, 200]]];
+  const layer = layerOf({ a: ring(100) as never, b: ring(333) as never });
+
+  it('null fora do meio de um Shape Tween que funciona', () => {
+    expect(tweenedShapeAt(layer, 0)).toBeNull();
+    expect(tweenedShapeAt(layer, 19)).toBeNull();
+    expect(tweenedShapeAt(layer, 50)).toBeNull();
+    expect(tweenedShapeAt(layerOf({ a: [R(0, 0, 10, 10)], b: null }), 3)).toBeNull();
+    const still: Layer = { ...layer, keyframes: [{ ...layer.keyframes[0]!, tween: 'none' }, layer.keyframes[1]!] };
+    expect(tweenedShapeAt(still, 3)).toBeNull();
+  });
+
+  it('pontos na grade de twips, o de fora com área positiva e o buraco com negativa', () => {
+    const shape = tweenedShapeAt(layer, 7)!;
+    for (const e of shape.edges) for (const p of [e.seg.a, e.seg.b]) expect(quantize(p)).toEqual(p);
+    const faces = shapeFaces(shape);
+    expect(faces).toHaveLength(1);
+    const areas = faces[0]!.loops.map((l) => loopArea(l.map((es) => directedSeg(shape, es))));
+    expect(areas).toHaveLength(2);
+    expect(areas[0]).toBeGreaterThan(0);
+    expect(areas[1]).toBeLessThan(0);
+  });
+
+  it('um Fill por cor, com a marca par-ímpar, que atravessa transformShape e recolorShape; a forma do F6 não tem a marca', () => {
+    const shape = tweenedShapeAt(layer, 7)!;
+    const fills = new Set(shape.edges.map((e) => e.right).filter((f) => f !== null));
+    expect(fills.size).toBe(1);
+    expect([...fills][0]!.evenOdd).toBe(true);
+    expect(fillLoops(transformShape(shape, { a: 2, b: 0, c: 0, d: 2, tx: 5, ty: 5 }))[0]!.fill.evenOdd).toBe(true);
+    expect(fillLoops(recolorShape(shape, () => '#0000ff'))[0]!.fill.evenOdd).toBe(true);
+    const planarShape = keyframeContentAt(layer, 7)!.shape;
+    expect(fillLoops(planarShape).every((f) => f.fill.evenOdd === undefined)).toBe(true);
+    expect(fillRuleOf(fills.values().next().value!)).toBe('evenodd');
+    expect(fillRuleOf({ color: '#ff0000' })).toBe('nonzero');
+  });
+
+  it('o mesmo objeto por quadro', () => {
+    expect(tweenedShapeAt(layer, 7)).toBe(tweenedShapeAt(layer, 7));
+    expect(tweenedShapeAt(layer, 8)).not.toBe(tweenedShapeAt(layer, 7));
   });
 });

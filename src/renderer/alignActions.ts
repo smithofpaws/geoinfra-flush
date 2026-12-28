@@ -1,6 +1,6 @@
 // A fiação do painel Align, de Modify > Align e dos atalhos com o App: guarda o To stage (estado do programa, fora do documento, do arquivo e
 // do Desfazer, lembrado em userData/align.json) e entrega à seleção do palco o comando pronto de core/align.ts. Nenhuma regra mora aqui: o que cada
-// comando faz está e é testado em core/align.test.ts. Precedente: stageClipboardActions.ts.
+// comando faz está e é testado no core. Precedente: stageClipboardActions.ts.
 import { useEffect, useRef, useState } from 'react';
 import type { Matrix } from '../core/affine';
 import {
@@ -13,7 +13,7 @@ import {
 } from '../core/align';
 import type { Doc } from '../core/document';
 import type { StageEdit } from '../core/multiLayer';
-import { isMultiFrame, type PlacedSelection } from '../core/selection';
+import type { PlacedSelection } from '../core/selection';
 
 interface Args {
   /** A vista das ferramentas, a seleção, o quadro atual, se há nível de símbolo e a parte linear da vista (viewSplit(levels).linear). */
@@ -57,8 +57,7 @@ export function useAlign(args: Args): AlignActions {
   const run = (cmd: AlignCommand): void => {
     const { state, apply, endNudge } = latest.current;
     const { view, selection, frame, inSymbol, basis } = state;
-    // Com a seleção de vários quadros o Align fica desabilitado.
-    if (!selection || selection.frame !== frame || isMultiFrame(selection)) return;
+    if (!selection || selection.frame !== frame) return;
     const edit = alignStageSelection(view, selection, cmd, stage.current ? alignStageRect(view, inSymbol) : null, { library: view.library ?? [], basis });
     if (!edit) return;
     endNudge();

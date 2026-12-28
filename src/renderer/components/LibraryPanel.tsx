@@ -2,6 +2,8 @@ import { useContext, useEffect, useMemo, useRef, useState, type DragEvent as Rea
 import type { Doc, FontItem, MediaItem, SymbolItem } from '../../core/document';
 import { waveform } from '../../core/sound';
 import { activeBitmap, bitmapStoredImage, useBitmapTick } from '../bitmapCache';
+import { beginVideoDraw, drawPreviewWithVideo, useVideoViewer, videoImage } from '../videoCache';
+import { documentHasVideo } from '../../core/embeddedVideo';
 import { useDevicePixelRatio } from '../stagePaintProbe';
 import {
   LIBRARY_COLUMNS,
@@ -34,10 +36,11 @@ const PREVIEW_H = 110;
  * O preview do item selecionado: o desenho reduzido para caber, sem ampliar e centralizado (libraryPreviewFit; não depende do zoom do palco), com a cruz
  * do ponto de registro (a origem do símbolo). Vazio sem item selecionado.
  */
-export function SymbolPreview({ item, library, onPress, onDoubleClick, fitElement }: { item: SymbolItem | undefined; library: readonly SymbolItem[]; onPress?: (e: React.MouseEvent) => void; onDoubleClick?: () => void; fitElement?: boolean }) {
+export function SymbolPreview({ item, library, media, onPress, onDoubleClick, fitElement }: { item: SymbolItem | undefined; library: readonly SymbolItem[]; media?: readonly MediaItem[]; onPress?: (e: React.MouseEvent) => void; onDoubleClick?: () => void; fitElement?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   // O zoom da página (Interface scale) muda o devicePixelRatio sem mudar o tamanho em CSS: o preview se repinta.
   const dprNow = useDevicePixelRatio();
+  const video = useVideoViewer('preview');
   useEffect(() => {
     const canvas = ref.current;
     const ctx = canvas?.getContext('2d');
@@ -53,7 +56,7 @@ export function SymbolPreview({ item, library, onPress, onDoubleClick, fitElemen
     ctx.clearRect(0, 0, w, h);
     canvas.removeAttribute('data-layout-parts');
     const box = item && libraryPreviewBox(item, library);
-    if (!item || !box) return;
+    if (!item || !box) return video.viewer.clear();
     const fit = libraryPreviewFit(box, w, h - 2 * margin);
     fit.dy += margin;
     if (fitElement) {
@@ -65,10 +68,12 @@ export function SymbolPreview({ item, library, onPress, onDoubleClick, fitElemen
     const pixel = 1 / (fit.scale * dpr);
     const content = symbolFrameContent(item, 0, library);
     // A Library abre para a hachura de símbolo que o desenho tenha dentro.
-    withHatchLibrary(library, () => {
-      drawShape(ctx, content.shape, pixel);
-      drawElements(ctx, content.elements, pixel);
-    });
+    drawPreviewWithVideo(video.viewer, media, () =>
+      withHatchLibrary(library, () => {
+        drawShape(ctx, content.shape, pixel);
+        drawElements(ctx, content.elements, pixel);
+      }),
+    );
     // A cruz de 7×7 pixels no ponto de registro (a origem do símbolo).
     ctx.strokeStyle = '#000000'; // doc-color: a cruz de registro do original
     ctx.lineWidth = pixel;
@@ -78,7 +83,7 @@ export function SymbolPreview({ item, library, onPress, onDoubleClick, fitElemen
     ctx.moveTo(0, -3.5 * pixel);
     ctx.lineTo(0, 3.5 * pixel);
     ctx.stroke();
-  }, [item, library, fitElement, dprNow]);
+  }, [item, library, media, fitElement, dprNow, video.tick]);
   return <canvas ref={ref} className="library-preview" data-library-preview data-layout={fitElement ? 'library.preview' : undefined} style={{ width: '100%', height: fitElement ? undefined : PREVIEW_H }} onMouseDown={onPress} onDoubleClick={onDoubleClick} />;
 }
 
@@ -89,6 +94,7 @@ export function SymbolPreview({ item, library, onPress, onDoubleClick, fitElemen
 export function MediaPreview({ item, height, bare, playing, onToggle }: { item: Exclude<MediaItem, FontItem>; height?: number; bare?: boolean; playing?: boolean; onToggle?: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const tick = useBitmapTick();
+  const video = useVideoViewer('preview');
   // A onda do som lê um token na hora de desenhar, então se repinta quando o tema muda.
   const theme = useContext(UiThemeContext);
   const dprNow = useDevicePixelRatio();
@@ -103,8 +109,20 @@ export function MediaPreview({ item, height, bare, playing, onToggle }: { item: 
     canvas.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    // O vídeo embutido não tem prévia (a imagem não é decodificada).
-    if (item.kind === 'video') return;
+    // O vídeo embutido: o primeiro quadro com dados, centrado e reduzido (sem Play nem Stop). Sem imagem, nada.
+    if (item.kind === 'video') {
+      const done = beginVideoDraw();
+      const picture = videoImage([item], { mediaId: item.id, frame: 0 });
+      if (picture) {
+        const fit = libraryPreviewFit({ minX: 0, minY: 0, maxX: picture.width, maxY: picture.height }, w, h);
+        // A imagem guardada tem 1 px de borda em volta.
+        ctx.drawImage(picture.image, 1, 1, picture.width, picture.height, fit.dx, fit.dy, picture.width * fit.scale, picture.height * fit.scale);
+      }
+      // Depois do desenho: soltar fecha a imagem que passa do teto.
+      video.viewer.drew(done(), [item]);
+      return;
+    }
+    video.viewer.clear();
     if (item.kind === 'bitmap') {
       const image = bitmapStoredImage(activeBitmap(item.id) ?? item);
       if (!image) return;
@@ -124,7 +142,7 @@ export function MediaPreview({ item, height, bare, playing, onToggle }: { item: 
         ctx.fillRect(x, top, 1, Math.max(1, bottom - top));
       });
     });
-  }, [item, height, tick, theme, dprNow]);
+  }, [item, height, tick, video.tick, theme, dprNow]);
   return (
     <div className="library-media-preview" data-library-preview data-media={item.kind}>
       <canvas ref={ref} className="library-preview" style={{ width: '100%', height: height ?? 36 }} />
@@ -375,6 +393,7 @@ export function LibraryPanel(props: {
         <SymbolPreview
           item={currentEntry?.kind === 'symbol' ? currentEntry.item : undefined}
           library={props.doc.library ?? []}
+          media={documentHasVideo(props.doc) ? props.doc.media : undefined}
           fitElement
           onPress={currentEntry?.kind === 'symbol' ? (e) => beginPress(e, { id: currentEntry.item.id }, true) : undefined}
           onDoubleClick={currentEntry?.kind === 'symbol' ? () => props.onEdit?.(currentEntry.item.id) : undefined}

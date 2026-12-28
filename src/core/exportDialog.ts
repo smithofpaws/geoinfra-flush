@@ -65,6 +65,8 @@ export interface ExportPrefs {
   /** O Fit to window do último OK da Export HTML Canvas (o Title não é lembrado: vem do nome do arquivo). */
   readonly html: HtmlExportPrefs;
   readonly format: ExportFormat;
+  /** O tempo por slide do último OK do Export Movie de uma apresentação (GIF e vídeo). */
+  readonly slides: { readonly secondsPerSlide: number };
   /** O tipo do último Save do Export Movie (o proposto na próxima vez), de fábrica 'swf'. */
   readonly movie: MovieFormat;
   readonly dir: string | null;
@@ -78,7 +80,10 @@ export const FACTORY_GIF_OPTIONS: GifExportOptions = { resolution: 72, colors: '
 export const FACTORY_VIDEO_OPTIONS: VideoExportOptions = { width: 320, quality: 100 };
 /** Fit to window e Include sound ligados de fábrica (decisão D9; a Export HTML Canvas é extensão do Flush, sem comparação possível no original). */
 export const FACTORY_HTML_OPTIONS: HtmlExportPrefs = { fitToWindow: true, includeSound: true };
-export const FACTORY_EXPORT_PREFS: ExportPrefs = { png: FACTORY_PNG_OPTIONS, jpeg: FACTORY_JPEG_OPTIONS, gif: FACTORY_GIF_OPTIONS, video: FACTORY_VIDEO_OPTIONS, html: FACTORY_HTML_OPTIONS, format: 'png', movie: 'swf', dir: null };
+export const FACTORY_SLIDE_SECONDS = 5;
+export const MAX_SLIDE_SECONDS = 600;
+export const SLIDE_SECONDS_LABEL = 'Seconds per slide:';
+export const FACTORY_EXPORT_PREFS: ExportPrefs = { png: FACTORY_PNG_OPTIONS, jpeg: FACTORY_JPEG_OPTIONS, gif: FACTORY_GIF_OPTIONS, video: FACTORY_VIDEO_OPTIONS, html: FACTORY_HTML_OPTIONS, slides: { secondsPerSlide: FACTORY_SLIDE_SECONDS }, format: 'png', movie: 'swf', dir: null };
 
 const INCLUDES: readonly ExportArea[] = ['minimum', 'full'];
 const COLORS: readonly PngColors[] = ['bit8', 'bit24', 'bit24alpha'];
@@ -113,6 +118,8 @@ export function parseExportPrefs(text: string | null): ExportPrefs {
   const vq = video.quality;
   const q = jpeg.quality;
   const loops = gif.animation;
+  const slides: Record<string, unknown> = isRecord(raw.slides) ? raw.slides : {};
+  const perSlide = slides.secondsPerSlide;
   return {
     png: {
       resolution: resolutionOf(png.resolution, FACTORY_PNG_OPTIONS.resolution),
@@ -143,6 +150,7 @@ export function parseExportPrefs(text: string | null): ExportPrefs {
       quality: typeof vq === 'number' && Number.isInteger(vq) && vq >= 0 && vq <= 100 ? vq : FACTORY_VIDEO_OPTIONS.quality,
     },
     html: { fitToWindow: flag(html.fitToWindow, FACTORY_HTML_OPTIONS.fitToWindow), includeSound: flag(html.includeSound, FACTORY_HTML_OPTIONS.includeSound) },
+    slides: { secondsPerSlide: typeof perSlide === 'number' && perSlide >= 0.1 && perSlide <= MAX_SLIDE_SECONDS ? perSlide : FACTORY_SLIDE_SECONDS },
     format: pick(raw.format, FORMATS, FACTORY_EXPORT_PREFS.format),
     movie: pick(raw.movie, MOVIES, FACTORY_EXPORT_PREFS.movie),
     dir: typeof raw.dir === 'string' && raw.dir !== '' ? raw.dir : null,
@@ -161,6 +169,7 @@ export const rememberGif = (p: ExportPrefs, o: GifExportOptions): ExportPrefs =>
 export const rememberVideo = (p: ExportPrefs, o: VideoExportOptions): ExportPrefs => ({ ...p, video: o });
 /** OK da Export HTML Canvas (só o Fit to window é lembrado). */
 export const rememberHtml = (p: ExportPrefs, o: HtmlExportPrefs): ExportPrefs => ({ ...p, html: o });
+export const rememberSlideSeconds = (p: ExportPrefs, seconds: number): ExportPrefs => ({ ...p, slides: { secondsPerSlide: seconds } });
 export const rememberJpeg = (p: ExportPrefs, o: JpegExportOptions): ExportPrefs => ({ ...p, jpeg: o });
 /** Save na janela de arquivo: o formato e a pasta (mesmo que a janela de opções seja cancelada depois). */
 export const rememberTarget = (p: ExportPrefs, format: ExportFormat, dir: string): ExportPrefs => ({ ...p, format, dir });
@@ -185,9 +194,26 @@ export const EXPORT_IMAGE_TYPES: readonly { readonly format: ExportFormat; reado
 ];
 
 /** Os filtros na ordem da janela: o proposto primeiro (o Electron só seleciona o primeiro; decisão 2), os outros na ordem de EXPORT_IMAGE_TYPES. */
-export function exportDialogFilters(proposed: ExportFormat): { name: string; extensions: string[] }[] {
-  const first = EXPORT_IMAGE_TYPES.find((t) => t.format === proposed) ?? EXPORT_IMAGE_TYPES.find((t) => t.format === 'png')!;
-  return [first, ...EXPORT_IMAGE_TYPES.filter((t) => t !== first)].map((t) => ({ name: t.label, extensions: [...t.extensions] }));
+export function exportDialogFilters(proposed: ExportFormat, available: readonly ExportFormat[] = imageFormatsFor(false)): { name: string; extensions: string[] }[] {
+  const types = EXPORT_IMAGE_TYPES.filter((t) => available.includes(t.format));
+  const first = types.find((t) => t.format === proposed) ?? types.find((t) => t.format === 'png')!;
+  return [first, ...types.filter((t) => t !== first)].map((t) => ({ name: t.label, extensions: [...t.extensions] }));
+}
+
+/** Os tipos que a janela de arquivo lista: todos; um slide não sai em DXF. */
+export function imageFormatsFor(slide: boolean): readonly ExportFormat[] {
+  const all: readonly ExportFormat[] = ['png', 'jpeg', 'svg', 'dxf'];
+  return slide ? all.filter((f) => f !== 'dxf') : all;
+}
+
+/** O lembrado se está na lista; senão 'png'. */
+export function proposedImageFormat(remembered: ExportFormat, available: readonly ExportFormat[]): ExportFormat {
+  return available.includes(remembered) ? remembered : 'png';
+}
+
+/** O aviso quando o caminho digitado para um slide acaba em .dxf, em qualquer caixa (nada é gravado); null nos outros. */
+export function slideDxfAlert(path: string): string | null {
+  return /\.dxf$/i.test(path) ? "A slide can't be exported as an AutoCAD DXF drawing. Choose PNG, JPEG or SVG." : null;
 }
 
 const extensionOf = (format: ExportFormat): string => (format === 'jpeg' ? 'jpg' : format);
@@ -417,4 +443,23 @@ export function resolveHtmlPath(path: string): string {
 /** O título proposto da página: o nome do arquivo escolhido sem a extensão (.html ou .htm). */
 export function htmlTitleOf(path: string): string {
   return baseNameOf(path).replace(/\.html?$/i, '');
+}
+
+// ---- Tempo por slide (Export Movie de uma apresentação) ----
+
+/** O menor tempo por slide neste fps: um quadro inteiro (para cima, em duas casas), e nunca menos de 0,1 s. */
+export function minSlideSeconds(fps: number): number {
+  return Math.max(0.1, Math.ceil(100 / fps - 1e-9) / 100);
+}
+
+/** O tempo que a janela propõe: o lembrado, subido ao mínimo do fps deste documento. */
+export function proposedSlideSeconds(prefs: ExportPrefs, fps: number): number {
+  return Math.max(prefs.slides.secondsPerSlide, minSlideSeconds(fps));
+}
+
+/** O campo no OK: de minSlideSeconds a 600, com ponto decimal; fora disso (vazio e texto também), o aviso de faixa. */
+export function checkSlideSeconds(text: string, fps: number): { ok: true; seconds: number } | { ok: false; alert: string } {
+  const min = minSlideSeconds(fps);
+  const n = videoNumber(text);
+  return n !== null && n >= min && n <= MAX_SLIDE_SECONDS ? { ok: true, seconds: n } : { ok: false, alert: numberRangeAlert(String(min), String(MAX_SLIDE_SECONDS)) };
 }

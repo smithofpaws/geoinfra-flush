@@ -243,7 +243,6 @@ export const HTML_APPROXIMATION_TEXT: Readonly<Record<HtmlApproximation, (count:
   inputText: (n) => `${plural(n, 'Input text field is', 'Input text fields are')} drawn as static text.`,
   textLink: (n) => (n === 1 ? '1 text field has a link that does not open.' : `${n} text fields have links that do not open.`),
   menuItem: (n) => (n === 1 ? '1 button tracked as menu item behaves as a button.' : `${n} buttons tracked as menu item behave as buttons.`),
-  innerTween: (n) => (n === 1 ? '1 symbol with tweens inside shows its keyframes, as on the stage.' : `${n} symbols with tweens inside show their keyframes, as on the stage.`),
   screenScript: (n) => (n === 1 ? '1 screen has a script that does not run.' : `${n} screens have scripts that do not run.`),
   screenParams: (n) => (n === 1 ? '1 screen has settings other than the defaults; it plays with the defaults.' : `${n} screens have settings other than the defaults; they play with the defaults.`),
   streamSound: (n) => `${plural(n, 'stream sound does', 'stream sounds do')} not follow the movie if the page stops or falls behind.`,
@@ -251,12 +250,12 @@ export const HTML_APPROXIMATION_TEXT: Readonly<Record<HtmlApproximation, (count:
   screenSound: (n) => (n === 1 ? '1 screen has sounds that do not play.' : `${n} screens have sounds that do not play.`),
 };
 
-const APPROXIMATION_ORDER: readonly HtmlApproximation[] = ['inputText', 'textLink', 'menuItem', 'innerTween', 'screenScript', 'screenParams', 'streamSound', 'innerSound', 'screenSound'];
+const APPROXIMATION_ORDER: readonly HtmlApproximation[] = ['inputText', 'textLink', 'menuItem', 'screenScript', 'screenParams', 'streamSound', 'innerSound', 'screenSound'];
 
 /**
  * As linhas que o Output mostra no fim: o tamanho do arquivo e de onde ele vem, os quadros guardados e uma linha por aproximação.
  * "<nome>: written, <total> (movie …, bitmaps …, fonts …, player …)." e "<nome>: <guardados> frames stored for <filme> frames in <cenas> scene(s); <s> symbol frames, <p> paths, <q> paints."
- * Numa apresentação a segunda diz `screen(s)` no lugar de `scene(s)` e vem a linha das teclas: "<nome>: <N> slide(s). Right Arrow, Space or a click: next; ...".
+ * Numa apresentação a segunda diz `screen(s)` no lugar de `scene(s)` e vem a linha das teclas: "<nome>: <N> slide(s). Right Arrow, Space, Page Down or a click: next; ...".
  */
 export function htmlOutputLines(fileName: string, report: HtmlExportReport): string[] {
   const b = report.bytes;
@@ -265,7 +264,7 @@ export function htmlOutputLines(fileName: string, report: HtmlExportReport): str
     `${fileName}: written, ${formatByteSize(b.total)} (movie ${formatByteSize(b.movie)}, bitmaps ${formatByteSize(b.bitmaps)}, fonts ${formatByteSize(b.fonts)}, ${report.sounds ? `sounds ${formatByteSize(b.sounds)}, ` : ''}player ${formatByteSize(b.player)}).`,
     `${fileName}: ${plural(report.storedFrames, 'frame', 'frames')} stored for ${plural(report.movieFrames, 'frame', 'frames')} in ${timelines}; ${plural(report.symbolFrames, 'symbol frame', 'symbol frames')}, ${plural(report.paths, 'path', 'paths')}, ${plural(report.paints, 'paint', 'paints')}.`,
   ];
-  if (report.slides) lines.push(`${fileName}: ${plural(report.slides.stops, 'slide', 'slides')}. Right Arrow, Space or a click: next; Left Arrow: previous; Home and End: first and last; F: full screen.`);
+  if (report.slides) lines.push(`${fileName}: ${plural(report.slides.stops, 'slide', 'slides')}. Right Arrow, Space, Page Down or a click: next; Left Arrow or Page Up: previous; Home and End: first and last; F: full screen.`);
   if (report.sounds) lines.push(`${fileName}: ${plural(report.sounds, 'sound', 'sounds')}; ${report.sounds === 1 ? 'it starts' : 'they start'} at the first click or key in the page.`);
   return [...lines, ...approximationLines(fileName, report)];
 }

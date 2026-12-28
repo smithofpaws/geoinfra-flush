@@ -1,12 +1,14 @@
 // A prova do vídeo gravado (e2e `compareVideo`): o arquivo MP4 ou WebM que o Flush gravou é lido pelo readVideoFile do core, decodificado de verdade pelo
 // VideoDecoder do Chromium e, em paralelo, aberto pelo <video> do Chromium (o demuxer dele, independente do nosso leitor); cada quadro decodificado é comparado com o desenho
-// do documento no mesmo quadro (a mesma renderExportImage da exportação). O processo principal liga isto pela ação `compareVideo` (window.runVideoCompare).
+// do documento no mesmo quadro (o mesmo movieFrameRenderer da exportação). O processo principal liga isto pela ação `compareVideo` (window.runVideoCompare).
 
-import { movieFrameSource } from '../core/scenePlay';
+import { slideMovieOf } from '../core/slideMovie';
 import { parseDocument } from '../core/nfl';
 import { readVideoFile, colorSpaceOf, type VideoFileInfo } from '../core/videoFile';
 import { videoMovieOf, type VideoFormat } from '../core/videoExport';
-import { renderExportImage } from './exportImage';
+import { movieVideoWants } from '../core/exportJob';
+import { holdVideoFrames } from './videoCache';
+import { movieFrameRenderer } from './exportImage';
 import { compareSound, type SoundCompareInput, type SoundCompareResult } from './videoSoundCompare';
 
 export interface VideoCompareInput {
@@ -22,6 +24,8 @@ export interface VideoCompareInput {
   readonly sample: readonly number[] | null;
   /** O quadro (de 1) do composto e do PNG. */
   readonly frame: number;
+  /** Numa apresentação: o tempo por slide com que o vídeo foi gravado. */
+  readonly secondsPerSlide?: number;
   /** A comparação do som; ausente = o som não é conferido. */
   readonly sound?: SoundCompareInput;
 }
@@ -75,11 +79,20 @@ async function runVideoCompare(input: VideoCompareInput): Promise<VideoCompareRe
   const parsed = parseDocument(input.nfl, input.nflName);
   if (!parsed.ok) throw new Error(`O documento ${input.nflName} não abre: ${parsed.error.message}`);
   const doc = parsed.doc;
-  const movie = videoMovieOf(doc, input.format, { width: input.size[0], height: input.size[1] }, 100);
+  const slides = input.secondsPerSlide === undefined ? null : slideMovieOf(doc, input.secondsPerSlide);
+  const movie = videoMovieOf(doc, input.format, { width: input.size[0], height: input.size[1] }, 100, slides);
+  const draw = movieFrameRenderer(doc, slides, movie.plan, doc.backgroundColor);
   const { samples, description, ...info } = file;
   const media = await mediaOf(bytes, input.format);
 
   const wanted = input.sample ? new Set(input.sample) : null;
+  // O desenho de cada quadro é síncrono: com vídeo embutido, os quadros dos comparados são decodificados antes (num documento assim o roteiro dá `sample`).
+  // Ficam seguros até o fim da comparação, mesmo que juntos passem do teto.
+  let release: (() => void) | null = null;
+  if (doc.media && wanted) {
+    const wants = [...wanted, input.frame].flatMap((k) => movieVideoWants(doc, slides, k - 1, movie.frameCount, 0).wants);
+    release = await holdVideoFrames(wants, doc.media);
+  }
   const means: (number | null)[] = Array.from({ length: file.frames }, () => null);
   const shown = { ours: null as ImageData | null, theirs: null as ImageData | null };
   let decodedCount = 0;
@@ -94,7 +107,7 @@ async function runVideoCompare(input: VideoCompareInput): Promise<VideoCompareRe
         if (k < 0 || k >= file.frames || (wanted && !wanted.has(k + 1) && k + 1 !== input.frame)) return;
         frameCtx.drawImage(frame, 0, 0);
         const decoded = frameCtx.getImageData(0, 0, file.width, file.height);
-        const drawn = renderExportImage(movieFrameSource(doc, k), movie.plan, doc.backgroundColor);
+        const drawn = draw(k);
         let sum = 0;
         for (let i = 0; i < decoded.data.length; i += 4) for (let c = 0; c < 3; c++) sum += Math.abs(decoded.data[i + c]! - drawn.data[i + c]!);
         if (!wanted || wanted.has(k + 1)) means[k] = sum / (file.width * file.height * 3);
@@ -120,7 +133,7 @@ async function runVideoCompare(input: VideoCompareInput): Promise<VideoCompareRe
     ...(file.color ? { colorSpace: colorSpaceOf(file.color)! as VideoColorSpaceInit } : {}),
   });
   for (const s of samples) decoder.decode(new EncodedVideoChunk({ type: s.key ? 'key' : 'delta', timestamp: s.timestampUs, duration: s.durationUs, data: s.data }));
-  await decoder.flush();
+  await decoder.flush().finally(() => release?.());
   decoder.close();
   if (failure) throw failure;
 
@@ -146,7 +159,7 @@ async function runVideoCompare(input: VideoCompareInput): Promise<VideoCompareRe
     means,
     composite: canvas.toDataURL('image/png'),
     framePng: single.toDataURL('image/png'),
-    heard: input.sound && info.sound ? await compareSound(bytes, input.format, doc, file.frames, input.sound) : null,
+    heard: input.sound && info.sound ? await compareSound(bytes, input.format, doc, file.frames, input.sound, slides) : null,
   };
 }
 

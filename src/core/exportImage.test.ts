@@ -16,6 +16,7 @@ import { buildSymbolScene } from './symbolScenario';
 import { hatchFill, ovalShape, rectangleShape } from './shape';
 import { FACTORY_GUIDE_SETTINGS, setGuideSettings, setGuides, setRulers } from './guides';
 import { screensDocument } from './screensScenario';
+import { slideSource } from './slideshow';
 
 const NO_FONTS: FontEnvironment = { catalog: [], files: new Map(), mapping: [], defaultFont: '_sans' };
 
@@ -437,5 +438,23 @@ describe('exportFrameOf: o quadro do Export Image sem desenho', () => {
     expect(frame.clips.get(3)!.parts).toHaveLength(1);
     // Mesmo documento, mesmo quadro: os mesmos objetos (os memos do palco), nada muda no documento.
     expect(exportFrameOf(source).layers[0]).toBe(frame.layers[0]);
+  });
+});
+
+describe('a caixa de um slide', () => {
+  it('a caixa de um slide junta as telas que ele mostra, no lugar do palco, e vazio dá uma polegada', () => {
+    const doc = screensDocument();
+    const id = (name: string) => doc.screens!.screens.find((s) => s.name === name)!.id;
+    // A raiz (0..550 x 0..40 no palco) e o slide1 (quadrado de 100 centrado em 250, 220).
+    const slide1 = slideSource(doc, id('slide1'), 0)!;
+    expect(exportContentBox(slide1)).toEqual({ minX: 0, minY: 0, maxX: 550, maxY: 270 });
+    expect(exportPlan(slide1, 'minimum', 72)).toMatchObject({ width: 550, height: 270 });
+    expect(exportPlan(slide1, 'full', 72)).toMatchObject({ width: 550, height: 400 });
+    // A filha Slide da atual não aparece, então não conta.
+    expect(exportContentBox(slideSource(doc, id('presentation'), 0)!)).toEqual({ minX: 0, minY: 0, maxX: 550, maxY: 40 });
+    const empty = { ...doc, timelines: [{ name: 'vazia', layers: [] }], screens: { ...doc.screens!, screens: doc.screens!.screens.map((s) => (s.timeline ? { ...s, timeline: { name: s.name, layers: [] } } : s)) } };
+    const nothing = slideSource(empty, id('slide2b'), 0)!;
+    expect(exportContentBox(nothing)).toBeNull();
+    expect(exportPlan(nothing, 'minimum', 72)).toMatchObject({ width: 72, height: 72 });
   });
 });

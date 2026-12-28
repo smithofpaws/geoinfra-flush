@@ -9,7 +9,7 @@ import { frameContentAt, setFrameContent, type Doc, type FrameContent } from './
 import { gridMatrix, roundHalfUp } from './fixedMatrix';
 import { appliedOf, transformSelection, transformView } from './freeTransform';
 import { quantize, type Point } from './geometry';
-import { bottomLooseLayer, localBounds, placeFrameSelection, stageCommandCenter, stageSelectionBox, withoutMatrix, type FrameEdit, type FrameSelection } from './group';
+import { bottomLooseLayer, multiFrameCurrent, localBounds, placeFrameSelection, stageCommandCenter, stageSelectionBox, withoutMatrix, type FrameEdit, type FrameSelection } from './group';
 import {
   elementTransformView,
   isMultiTransform,
@@ -19,8 +19,8 @@ import {
   twipTranslation,
 } from './groupTransform';
 import type { StageEdit } from './multiLayer';
-import { isMultiFrame, isMultiLayer, placeStageSelection, stageParts, type PlacedSelection, type StagePart } from './selection';
-import { copyStage, pasteStage } from './stageClipboard';
+import { hasOtherParts, isMultiFrame, placeStageSelection, stagePartFrame, stageParts, type PlacedSelection, type StagePart } from './selection';
+import { duplicateStageParts } from './stageClipboard';
 import { NUMBER_ALERT } from './fieldAlerts';
 
 export type TransformField = 'width' | 'height' | 'rotate' | 'skewH' | 'skewV';
@@ -160,11 +160,11 @@ const NONE: TransformPanelView = { kind: 'none' };
 type ActiveView = Exclude<TransformPanelView, { kind: 'none' }>;
 const mid = (p: Point, q: Point): Point => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
 
-/** As partes da seleção com o conteúdo de cada uma (o quadro atual; a seleção de vários quadros não chega aqui). */
+/** As partes da seleção com o conteúdo de cada uma, no keyframe dela. */
 function contents(doc: Doc, sel: PlacedSelection): { part: StagePart; content: FrameContent }[] {
   const out: { part: StagePart; content: FrameContent }[] = [];
   for (const part of stageParts(sel)) {
-    const content = frameContentAt(doc, part.layer, sel.frame);
+    const content = frameContentAt(doc, part.layer, stagePartFrame(sel, part));
     if (content) out.push({ part, content });
   }
   return out;
@@ -175,9 +175,9 @@ function firstPart(doc: Doc, sel: PlacedSelection): { part: StagePart; content: 
   return contents(doc, sel)[0]!;
 }
 
-/** null, seleção vazia ou de vários quadros (isMultiFrame) → 'none'. Não muta. */
+/** null ou seleção vazia → 'none'. Vários elementos em vários quadros: sempre 100, 100 e 0, em volta do centro da caixa. Não muta. */
 export function transformPanelView(doc: Doc, sel: PlacedSelection | null): TransformPanelView {
-  if (!sel || isMultiFrame(sel)) return NONE;
+  if (!sel) return NONE;
   const parts = contents(doc, sel);
   if (parts.length === 0) return NONE;
   if (parts.length === 1) {
@@ -195,6 +195,8 @@ export function transformPanelView(doc: Doc, sel: PlacedSelection | null): Trans
     return { kind: 'relative', values: decomposeMatrix(f.lifted.transform?.applied ?? IDENTITY), pivot: transformView(f.lifted).pivot };
   }
   const box = stageSelectionBox(doc, sel);
+  // Como o original: com vários quadros o ponto movido e o já aplicado não valem no painel.
+  if (isMultiFrame(sel)) return box ? { kind: 'relative', values: IDENTITY_VALUES, pivot: mid([box.minX, box.minY], [box.maxX, box.maxY]) } : NONE;
   const pivot = sel.pivot ?? (box ? mid([box.minX, box.minY], [box.maxX, box.maxY]) : null);
   if (!pivot) return NONE;
   return { kind: 'relative', values: decomposeMatrix(sel.applied ?? IDENTITY), pivot };
@@ -241,7 +243,7 @@ function editElement(doc: Doc, sel: PlacedSelection, view: ActiveView, target: T
   const next = gridMatrix({ ...l, tx: view.pivot[0] - (l.a * centre[0] + l.c * centre[1]), ty: view.pivot[1] - (l.b * centre[0] + l.d * centre[1]) });
   if (sameMatrix(next, gridMatrix(e.matrix ?? IDENTITY))) return null;
   const elements = content.elements.map((x, k) => (k === i ? withMatrix(x, next) : x));
-  return { doc: setFrameContent(doc, part.layer, sel.frame, { shape: content.shape, elements }), selection: { ...sel }, current: null };
+  return { doc: setFrameContent(doc, part.layer, stagePartFrame(sel, part), { shape: content.shape, elements }), selection: { ...sel }, current: null };
 }
 
 /** Os elementos tocados com a matriz na grade do original (16.16 e twips). */
@@ -256,7 +258,8 @@ function onGrid(content: FrameContent, groups: readonly number[], elements: Fram
  * `pivot` e `applied` gravados na seleção (a principal leva, a da camada `main`); a camada atual não muda. `pivot` null (o painel Info) não cria ponto
  * novo na seleção de várias camadas: o `sel.pivot` que existia anda pela afim (twip), e sem ele a seleção continua sem ponto.
  */
-export function applyStageDelta(doc: Doc, sel: PlacedSelection, delta: Matrix, pivot: Point | null, main: number = sel.layer): StageEdit {
+export function applyStageDelta(doc: Doc, sel: PlacedSelection, delta: Matrix, pivot: Point | null, main?: number): StageEdit {
+  const current = multiFrameCurrent(sel);
   const parts = contents(doc, sel);
   const single = parts.length === 1;
   let out = doc;
@@ -272,14 +275,14 @@ export function applyStageDelta(doc: Doc, sel: PlacedSelection, delta: Matrix, p
       const done = transformFrameSelectionBy(content, base, twipTranslation(delta));
       edit = { content: { shape: done.content.shape, elements: onGrid(content, f.groups, done.content.elements) }, selection: done.selection };
     }
-    out = withContent(out, part.layer, sel.frame, content, edit.content);
-    placed.push({ layer: part.layer, selection: edit.selection! });
+    out = withContent(out, part.layer, stagePartFrame(sel, part), content, edit.content);
+    placed.push({ ...part, selection: edit.selection! });
   }
-  if (single) return { doc: out, selection: placeFrameSelection({ layer: parts[0]!.part.layer, frame: sel.frame }, placed[0]!.selection), current: null };
-  const next = placeStageSelection(sel.frame, placed, main);
-  const applied = appliedOf(delta, sel.applied);
+  if (single) return { doc: out, selection: placeFrameSelection({ layer: parts[0]!.part.layer, frame: sel.frame, keyFrame: stagePartFrame(sel, parts[0]!.part) }, placed[0]!.selection), current };
+  const next = placeStageSelection(sel.frame, placed, main ?? current ?? sel.layer);
+  const applied = isMultiFrame(sel) ? {} : appliedOf(delta, sel.applied);
   const kept = pivot ?? (sel.pivot ? quantize(applyMatrix(delta, sel.pivot)) : null);
-  return { doc: out, selection: next && { ...next, ...(kept ? { pivot: kept } : {}), ...applied }, current: null };
+  return { doc: out, selection: next && { ...next, ...(kept ? { pivot: kept } : {}), ...applied }, current };
 }
 
 /** Δ para chegar a `target` a partir de `view` (relativo): linearOf(target)·inverse(linearOf(view.values)) em volta do ponto. null = sem inversa ou nada a fazer. */
@@ -330,33 +333,15 @@ export function transformPanelRemove(doc: Doc, sel: PlacedSelection): StageEdit 
         placed.push(part);
         continue;
       }
-      out = withContent(out, part.layer, sel.frame, content, edit.content);
-      placed.push({ layer: part.layer, selection: edit.selection! });
+      out = withContent(out, part.layer, stagePartFrame(sel, part), content, edit.content);
+      placed.push({ ...part, selection: edit.selection! });
     }
-    if (parts.length === 1) return { doc: out, selection: placeFrameSelection({ layer: parts[0]!.part.layer, frame: sel.frame }, placed[0]!.selection), current: null };
+    if (parts.length === 1) return { doc: out, selection: placeFrameSelection({ layer: parts[0]!.part.layer, frame: sel.frame, keyFrame: stagePartFrame(sel, parts[0]!.part) }, placed[0]!.selection), current: null };
     return { doc: out, selection: placeStageSelection(sel.frame, placed, sel.layer), current: null };
   }
   const inv = invert(linearOf(view.values));
   if (linearIdentity(linearOf(view.values)) || !inv) return { doc, selection: sel, current: null };
   return applyStageDelta(doc, sel, aboutPoint(inv, view.pivot), view.pivot);
-}
-
-/** A cópia de cada parte, na própria camada, no lugar, no topo da pilha (forma solta levantada por cima de tudo); só as cópias selecionadas. */
-function duplicateParts(doc: Doc, sel: PlacedSelection): StageEdit | null {
-  const parts = stageParts(sel);
-  // As cópias saem antes de soltar a seleção (copyStage lê a parte solta no lugar em que ela está).
-  const clips = parts.map((part) => copyStage(doc, placeStageSelection(sel.frame, [part], part.layer)!, 0));
-  let out = doc;
-  const placed: StagePart[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i]!;
-    // A primeira colagem solta a seleção inteira (pasteStage); as outras já partem do documento solto.
-    const pasted = pasteStage(out, i === 0 ? sel : null, clips[i]!, { layer: part.layer, frame: sel.frame }, { kind: 'place' }, { sameDocument: true, choice: 'keep', host: null });
-    if (!pasted || pasted.kind !== 'pasted') return null;
-    out = pasted.doc;
-    placed.push(...stageParts(pasted.selection));
-  }
-  return { doc: out, selection: placeStageSelection(sel.frame, placed, sel.layer), current: null };
 }
 
 /**
@@ -369,7 +354,8 @@ function duplicateParts(doc: Doc, sel: PlacedSelection): StageEdit | null {
 export function transformPanelDuplicate(doc: Doc, sel: PlacedSelection, values: TransformValues): { duplicated: StageEdit; transformed: StageEdit } | null {
   const before = transformPanelView(doc, sel);
   if (before.kind === 'none') return null;
-  const duplicated = duplicateParts(doc, sel);
+  // A cópia no lugar, na camada e no keyframe de cada parte.
+  const duplicated = duplicateStageParts(doc, sel, { kind: 'place' });
   if (!duplicated || !duplicated.selection) return null;
   const view = transformPanelView(duplicated.doc, duplicated.selection);
   if (view.kind === 'none') return { duplicated, transformed: duplicated };
@@ -384,7 +370,7 @@ export function transformPanelDuplicate(doc: Doc, sel: PlacedSelection, values: 
     const l = compose(linearOf({ width: 100, height: 100, skewH: values.skewH, skewV: values.skewV }), compose({ ...m, tx: 0, ty: 0 }, scale));
     const next = gridMatrix({ ...l, tx: view.pivot[0] - (l.a * centre[0] + l.c * centre[1]), ty: view.pivot[1] - (l.b * centre[0] + l.d * centre[1]) });
     const elements = content.elements.map((x, k) => (k === i ? withMatrix(x, next) : x));
-    return { duplicated, transformed: { doc: setFrameContent(duplicated.doc, part.layer, duplicated.selection.frame, { shape: content.shape, elements }), selection: { ...duplicated.selection }, current: null } };
+    return { duplicated, transformed: { doc: setFrameContent(duplicated.doc, part.layer, stagePartFrame(duplicated.selection, part), { shape: content.shape, elements }), selection: { ...duplicated.selection }, current: null } };
   }
   return { duplicated, transformed: applyStageDelta(duplicated.doc, duplicated.selection, aboutPoint(linearOf(values), view.pivot), view.pivot) };
 }
@@ -395,12 +381,12 @@ export function transformPanelDuplicate(doc: Doc, sel: PlacedSelection, values: 
  */
 export function scaleAndRotateStage(doc: Doc, sel: PlacedSelection, scale: number, rotate: number): StageEdit | null {
   const view = transformPanelView(doc, sel);
-  if (view.kind === 'none' || isMultiFrame(sel)) return null;
+  if (view.kind === 'none') return null;
   const s = scale / 100;
   const l = compose(rotateAbout([0, 0], rotate), scaleAbout([0, 0], s, s));
   if (linearIdentity(l)) return null;
   // Várias camadas: em volta do centro da caixa de tudo, truncado ao twip (o ponto movido não vale); a atual vai para a mais de baixo com forma solta.
-  if (isMultiLayer(sel)) {
+  if (hasOtherParts(sel)) {
     const center = stageCommandCenter(doc, sel);
     if (!center) return null;
     const { pivot: _pivot, ...base } = sel;
@@ -415,7 +401,7 @@ export function scaleAndRotateStage(doc: Doc, sel: PlacedSelection, scale: numbe
   const e = content.elements[i]!;
   const next = gridMatrix(compose(delta, e.matrix ?? IDENTITY));
   const elements = content.elements.map((x, k) => (k === i ? withMatrix(x, next) : x));
-  return { doc: setFrameContent(doc, part.layer, sel.frame, { shape: content.shape, elements }), selection: { ...sel }, current: null };
+  return { doc: setFrameContent(doc, part.layer, stagePartFrame(sel, part), { shape: content.shape, elements }), selection: { ...sel }, current: null };
 }
 
 /** Habilitação: none → tudo false; com seleção constrain/duplicate/remove true e reset = formatado(width) ≠ "100.0" || formatado(height) ≠ "100.0". */
@@ -424,6 +410,9 @@ export function transformPanelButtons(view: TransformPanelView, shown: Transform
   const v = shown ?? view.values;
   return { constrain: true, reset: formatTransformValue('width', v.width) !== '100.0' || formatTransformValue('height', v.height) !== '100.0', duplicate: true, remove: true };
 }
+
+/** O que os campos mostram depois de uma edição confirmada: vários elementos em vários quadros voltam a 100, 100 e 0; nos outros casos, o alvo. */
+export const settledPanelValues = (sel: PlacedSelection | null, target: TransformValues): TransformValues => (isMultiFrame(sel) && hasOtherParts(sel) ? IDENTITY_VALUES : target);
 
 // ---------- A memória do painel ----------
 

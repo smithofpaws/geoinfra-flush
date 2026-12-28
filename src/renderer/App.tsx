@@ -1,3 +1,4 @@
+import { fontWindowSkipped } from './missingFontsProbe';
 import { dropFrameCacheOwner } from './frameCacheStore';
 import { ensureBitmaps } from './bitmapCache';
 import { ensureFonts, ensureRunFont, fontEnvironment, setActiveDocumentFonts, setFontDefaults } from './fontCache';
@@ -39,7 +40,7 @@ import type { ReplayOp } from '../core/replayOp';
 import { keepTweenSymbols } from '../core/tweenFrames';
 import { frameMenuEnabled, labelField } from '../core/frameClipboard';
 import { exitEditing, frameAfterRestore, framePanelShown, pressCell, stageSelectionCells, stageSpanCells, type CellSelection } from '../core/frames';
-import { enterMultiFrame, leaveMultiFrame, MULTI_FRAME_DISABLED_LABELS, multiFrameView, type MultiFrameStash } from '../core/multiFrame';
+import { enterMultiFrame, leaveMultiFrame, MULTI_FRAME_KEEPS_TOOLS, multiFrameView, pasteKeyFrame, settleMultiFrame, type MultiFrameStash } from '../core/multiFrame';
 import {
   STEP_ACTIONS,
   arrangeStepAction,
@@ -133,7 +134,7 @@ import {
 import { deletePreset, parseFilterPresets, presetMenuOrder, renamePreset, savePreset, serializeFilterPresets, type FilterPreset } from '../core/filterPresets';
 import { FilterPresetDialogs, type PresetDialogKind } from './components/FilterPresetDialogs';
 import type { FiltersPanelProps } from './components/SidePanels';
-import { instanceSizeBox, stageShownDoc } from '../core/looping';
+import { stageShownDoc } from '../core/looping';
 import {
   FACTORY_COLOR_EFFECT_MEMORY,
   applyStageColorEffect,
@@ -165,7 +166,7 @@ import {
   type SymbolSession,
 } from '../core/symbolEdit';
 import { TRANSFORM_COMMANDS, type TransformCommand } from '../core/freeTransform';
-import { REMOVE_TRANSFORM_LABEL, alignDistortedFrameSelection, redoneSelection, resizeSelectionTo, transformMenuState, type SizeAxis } from '../core/groupTransform';
+import { REMOVE_TRANSFORM_LABEL, alignDistortedFrameSelection, redoneSelection, transformMenuState, type SizeAxis } from '../core/groupTransform';
 import { bitmapTypeStep, colorBitmapList, colorHatchList, colorPanelPaint, gradientSwatchChange, hatchCellChange, hatchColorChange, hatchTypeStep, importedBitmapChange, bitmapCellChange, markedBitmapCell, mixerColorOf, type BitmapChoice, type HatchChoice } from '../core/colorPanel';
 import { FACTORY_SWATCHES, keepSwatches, setSwatches, swatchesOf, type SwatchList } from '../core/swatches';
 import { readClr } from '../core/swatchFiles';
@@ -177,7 +178,7 @@ import { emptyShape, strokePaintOf } from '../core/shape';
 import { DEFAULT_TOOLBAR, miterFieldStep, toolbarAfter, toolbarAfterBitmapDelete, toolbarAfterDocumentSwitch, toolbarAfterEyedropper, toolbarAfterEyedropperShift, toolbarAfterHatchDelete, toolbarStroke, toolbarWithHinting, toolbarWithoutHatch, swatchesChange, toolbarStyle, withBarSolid, type MiterFieldGesture, type PaintChange, type PaintTarget, type ToolbarPaint } from '../core/repaint';
 import { isolatedOrigin } from '../core/infoPanel';
 import { openStrokeDialog, type StrokeDialogOpen } from '../core/strokeStyle';
-import { type PlacedSelection, clickTolerancePx, isMultiFrame, isMultiLayer, mainKeyFrame, partOn, withLayerPart } from '../core/selection';
+import { type PlacedSelection, clickTolerancePx, hasOtherParts, isMultiFrame, isMultiLayer, mainKeyFrame, partOn, withLayerPart } from '../core/selection';
 import {
   commitStageSelection,
   deleteStageSelection,
@@ -189,8 +190,11 @@ import {
   transformStageCommand,
   breakApartStageSelection,
   groupStageSelection,
-  resizeStageSelection,
+  resizePartSelection, resizeStageSelection,
   stageStepExtras,
+  breakApartStageEnabled,
+  distortEnvelopeEnabled,
+  ungroupStageEnabled,
   ungroupStageSelection,
   type StageCommandEdit,
   repaintStageSelection,
@@ -306,6 +310,7 @@ import { useCliRun } from './cliRun';
 import { useDocumentViews } from './documentTabsActions';
 import { savedDocumentOf, stageOnLeave, stageOnReturn, windowMenuItems, type DocumentEditorState, type SwitchVia } from '../core/openDocuments';
 import { adoptViewContext, documentTabs, duplicateViewEditor, lastUsedView, viewContextOf, viewsOfDocument, type ViewContext } from '../core/documentViews';
+import { exportImageSource } from '../core/slideshow';
 import { useExportActions } from './exportActions';
 import { ExportHtmlDialog } from './components/ExportHtmlDialog';
 import { ExportImageDialog } from './components/ExportImageDialog';
@@ -317,7 +322,6 @@ import { keepPageSetup, setPageSetup } from '../core/pageSetup';
 import { keepFileInfo, setFileInfo } from '../core/fileInfo';
 import { PageSetupDialog } from './components/PageSetupDialog';
 import { FileInfoDialog } from './components/FileInfoDialog';
-import { exportSource } from '../core/exportImage';
 import { useTimelineActions } from './timelineActions';
 import { CLIPBOARD_MENU_COMMANDS, FRAME_MENU_COMMANDS, TWEEN_MENU_COMMANDS, useFrameActions, type FrameAction } from './frameActions';
 import { envelopeTarget, soundField } from '../core/frameSound';
@@ -326,6 +330,8 @@ import type { FrameSound, SoundEffect, SoundItem } from '../core/document';
 import { EnvelopeDialog } from './components/EnvelopeDialog';
 import { insertTweenMenu, tweenField } from '../core/tweenFrames';
 import { STAGE_CLIPBOARD_MENU, useStageClipboard } from './stageClipboardActions';
+import { PasteSpecialDialog } from './components/PasteSpecialDialog';
+import { copyScreens, planScreenPaste, type ScreenClipboard, type ScreenPasteMode } from '../core/screenClipboard';
 import { useHistoryActions } from './historyActions';
 import { useUndoCeiling } from './undoCeilingActions';
 import { useImport } from './importActions';
@@ -409,7 +415,7 @@ import { rulerOrigin } from '../core/rulers';
 import { DocumentPropertiesDialog } from './components/DocumentPropertiesDialog';
 import { applyDocumentProperties, type DocumentPropertiesChange } from '../core/documentProperties';
 import { ALIGN_MENU_COMMANDS, TO_STAGE_LABEL, alignStepAction, type AlignCommand } from '../core/align';
-import { pasteTargetOk, stageClipboardEnabled, type StageClipboardLabel, type StageClipboardPlan, type StageClipboardState } from '../core/stageClipboard';
+import { pasteTargetOk, stageClipboardEnabled, type StageClipboardLabel, type StageClipboardPlan, type StageClipboardState, type LibraryConflictChoice } from '../core/stageClipboard';
 import { menuGesture, usePlayback } from './playbackActions';
 import { SoundPreviewContext, useSounds } from './soundActions';
 import { keepSoundsMuted, setSoundsMuted } from '../core/soundMute';
@@ -440,10 +446,16 @@ import type { SpellSelection } from '../core/spell/places';
 import type { SpellChange, SpellStop } from '../core/spell/session';
 import { FindReplacePanel } from './components/FindReplacePanel';
 import { ScreenOutline } from './components/ScreenOutline';
-import { canInsertScreen, deleteScreen, INSERT_SCREEN_COMMANDS, insertScreen, moveScreen, renameScreen, revealScreen, screenDropAt, screenNameMessage, type ScreenDrop, type ScreenDropPointer, type ScreenEdit, type ScreenInsertMode } from '../core/screenEdit';
+import { clickScreenRow, collapseScreenChoice, sessionWithChoice, type ScreenClickKeys } from '../core/screenChoice';
+import { runSlideTool, type McpSlideEdit } from '../core/mcp/slides';
+import { canDeleteScreens, canInsertScreen, cutScreens, deleteScreens, setScreensHidden, INSERT_SCREEN_COMMANDS, insertScreen, moveScreens, renameScreen, revealScreens, screenDropAt, screenNameMessage, type ScreenDrop, type ScreenDropPointer, type ScreenEdit, type ScreenInsertMode } from '../core/screenEdit';
 import { drawScreenThumbnail } from './screenThumbnail';
+import { onVideoFailure, type VideoViewer } from './videoCache';
 import {
   currentScreen,
+  screenKeyTargets,
+  chosenScreenProperties,
+  type ScreenMenuRoute,
   initialScreenSession,
   planScreenHistoryStep,
   SCREEN_MENU_ROUTES,
@@ -453,13 +465,18 @@ import {
   screenOutlineKey,
   TEST_FROM_CURRENT_SLIDE_LABEL,
   screenOutlineRows,
-  screenProperties,
+  chosenScreens,
+  areScreensHidden,
   screenStage,
   screensMenuState,
   sceneNames,
   switchScreen,
+  enterScreen,
+  leaveScreen,
+  type ScreenLeave,
   type ScreenMenuItem,
   type ScreenOutlineKey,
+  type ScreenChoice,
   type ScreenSession,
 } from '../core/screens';
 import { screensMenus } from './menus';
@@ -554,6 +571,8 @@ type Snapshot = {
   cells: CellSelection | null;
   /** A edição de texto em que o passo foi dado (só os passos text.*; ausente = fora da edição). Ctrl+Z na edição devolve a sessão e a Text ativa. */
   textEdit?: TextEditSession | null;
+  /** As telas escolhidas no Screen Outline na hora do passo: o Desfazer as devolve, como a seleção do palco. */
+  screenChoice: ScreenChoice;
 };
 
 // Layout do workspace do usuário no original: Timeline em cima do palco; à direita, os grupos
@@ -625,8 +644,11 @@ export function App() {
   const [screenRename, setScreenRename] = useState<{ id: string; seq: number } | null>(null);
   /** O palco da tela atual (null no documento comum): só muda com a árvore das telas (a timeline da atual não entra no fundo). */
   const screenOnStage = useMemo(() => screenStage(realDoc), [realDoc.screens]);
-  const screenRows = useMemo(() => screenOutlineRows(realDoc, screenSession.collapsed), [realDoc.screens, screenSession.collapsed]);
-  const drawThumbnail = useCallback((id: string, canvas: HTMLCanvasElement) => drawScreenThumbnail(realDoc, id, canvas), [realDoc]);
+  const screenRows = useMemo(() => screenOutlineRows(realDoc, screenSession.collapsed, screenSession.choice), [realDoc.screens, screenSession.collapsed, screenSession.choice]);
+  /** As telas em que os comandos do painel agem (sem escolha, a atual). */
+  const chosen = useMemo(() => chosenScreens(realDoc, screenSession.choice), [realDoc.screens, screenSession.choice]);
+  // Um quadro de vídeo que chega redesenha as miniaturas.
+  const drawThumbnail = useCallback((id: string, canvas: HTMLCanvasElement, video: VideoViewer) => drawScreenThumbnail(realDoc, id, canvas, video), [realDoc]);
   const levelsRef = useRef(symbolLevels);
   levelsRef.current = symbolLevels;
   const stageApi = useRef<StageApi | null>(null);
@@ -814,7 +836,7 @@ export function App() {
     const inner = symbolLevels.at(-1);
     return {
       layer: scope ? scope.layer : null,
-      backdrop: scope ? editBackdrop(doc, scope, multiAll?.drawn) : { below: [], above: [] },
+      backdrop: scope ? editBackdrop(doc, scope, multiAll) : { below: [], above: [] },
       outer: symbolBackdrop(rootDoc, symbolLevels),
       // Sem símbolo aberto, a edição de grupo numa tela parte da origem da tela.
       offset: symbolLevels.length === 0 ? [screenMatrix(rootDoc).tx, screenMatrix(rootDoc).ty] : viewSplit(symbolLevels).offset,
@@ -825,7 +847,7 @@ export function App() {
         ...(scope ? scopeKinds(doc, scope).map((kind) => ({ kind, label: kind === 'drawingObject' ? 'Drawing Object' : 'Group' })) : []),
       ],
     };
-  }, [rootDoc, doc, scope, symbolLevels, multiAll?.drawn]);
+  }, [rootDoc, doc, scope, symbolLevels, multiAll]);
 
   /**
    * Guarda o estado atual como um passo de Desfazer, antes de uma ação que muda o documento. `action` dá o nome da linha no painel History e
@@ -867,6 +889,7 @@ export function App() {
           frame: before.frame ?? currentFrame,
           cells: before.cells === undefined ? cells : before.cells,
           textEdit: action.startsWith('text.') ? textEdit : null,
+          screenChoice: screenSession.choice,
         },
         { ...stepRecord(action), ...(before.replay ? { replay: before.replay } : {}), ...(before.restoresLayers ? { restoresLayers: true as const } : {}), ...(before.redoWith ? { redoWith: before.redoWith } : {}) },
       )),
@@ -876,7 +899,7 @@ export function App() {
   /** O que o Replay repete do último passo gravado (o arraste da Selection e o gesto contínuo de cor só sabem o valor no fim). */
   const annotateReplay = (ops: readonly ReplayOp[]) => setHistory((h) => setLastReplay(h, ops));
   /** O estado de agora como um Snapshot (o que o Desfazer, o Refazer e o trilho trocam). */
-  const snapshotNow = (): Snapshot => ({ doc: realDoc, scenes: sceneTrack, sceneMemory, symbolLevels, selection, subselection, pen, scope, layers, parked, frame: currentFrame, cells, textEdit });
+  const snapshotNow = (): Snapshot => ({ doc: realDoc, scenes: sceneTrack, sceneMemory, symbolLevels, selection, subselection, pen, scope, layers, parked, frame: currentFrame, cells, textEdit, screenChoice: screenSession.choice });
   /** Encerra a soma das setas: a próxima seta abre uma linha Move nova. O que no original grava uma linha (mudança de seleção, entrar e sair de grupo). */
   const endNudge = () => setHistory(endMerge);
 
@@ -1166,7 +1189,7 @@ export function App() {
       newDocumentMemory.current = m;
       window.host?.setNewDocumentPrefs?.(serializeNewDocumentMemory(m));
     },
-    showForMissingFonts: () => preferencesRef.current.text.showForMissingFonts,
+    showForMissingFonts: (missing, fileName) => preferencesRef.current.text.showForMissingFonts && !fontWindowSkipped(missing, fileName),
     extrasEnabled: () => preferencesRef.current.extras.enabled,
     fontNamesInEnglish: () => preferencesRef.current.text.showFontNamesInEnglish,
     newDocumentView: (d) => setSwatches(withGridPrefs(setGuideSettings(viewRef.current?.newDocument(d) ?? d, newDocumentGuides.current)), swatchDefaults.current ?? FACTORY_SWATCHES),
@@ -1181,7 +1204,7 @@ export function App() {
     exportFolder: () => extraOption(preferencesRef.current.extras, 'exportFolder'),
     source: () => {
       const doc = savedDocument();
-      return { doc, source: exportSource(doc, hostSymbol(symbolLevels), currentFrame, sceneTrack.current) };
+      return { doc, source: exportImageSource(doc, hostSymbol(symbolLevels), currentFrame, sceneTrack.current) };
     },
     tell: files.tell,
     // As linhas da Export HTML Canvas vão ao Output (appendOutputLines vem mais abaixo; o gesto só chama depois da exportação).
@@ -1251,7 +1274,7 @@ export function App() {
    */
   /** O lado das cenas de um Snapshot (o estado gravado no passo): as cenas, a memória e o estado de palco da atual como memória. */
   const sceneSideOf = (snap: Snapshot): SceneSide => {
-    const { doc: real, scenes, sceneMemory: memory, symbolLevels: _levels, ...stage } = snap;
+    const { doc: real, scenes, sceneMemory: memory, symbolLevels: _levels, screenChoice: _choice, ...stage } = snap;
     return { track: scenes, memory, live: rememberScene({ ...stage, doc: sceneView(real, scenes.current) }) };
   };
   /**
@@ -1311,12 +1334,21 @@ export function App() {
     if (direction === 'redo') settled.selection = redoneSelection(settled.selection);
     // A caixa de um Distort (o quadrilátero) volta alinhada, com o ponto no centro (ftm-d-twice).
     settled.selection = alignDistortedFrameSelection(settled.selection);
+    // Com o Edit Multiple Frames desligado o passo volta em todos os keyframes e só a parte do quadro atual fica selecionada.
+    const multiView = settled.selection && multiFrameView(settled.doc.timelines[0]!, settled.selection.frame, onionState.onion);
+    const off = settleMultiFrame(settled.doc, settled.selection, multiView);
+    const leftMulti = off.selection !== settled.selection;
+    settled.doc = off.doc;
+    settled.selection = off.selection;
+    if (off.stash) setMultiStash(off.stash);
     // Desfazer não devolve os números dos nomes nem das cores das camadas novas: os contadores ficam com o máximo.
     // O Loop Playback é o de agora (não é passo, como os contadores); o Play All Scenes também.
     // O Enable Simple Buttons também é o de agora.
     // O Preview Mode e o Pasteboard também são os de agora.
     const restoredDoc = keepDocumentView(doc, keepFileInfo(doc, keepPageSetup(doc, keepPublishSettings(doc, keepSimpleButtons(doc, keepPlayAllScenes(doc, keepSoundsMuted(doc, keepLoopPlayback(doc, settled.doc))))))));
-    setRealDoc(unSceneView(unSymbolView(result.present.doc, symbolLevels, restoredDoc), scenes.track.current));
+    const restoredReal = unSceneView(unSymbolView(result.present.doc, symbolLevels, restoredDoc), scenes.track.current);
+    setRealDoc(restoredReal);
+    setScreenSession((s) => sessionWithChoice(restoredReal, s, result.present.screenChoice));
     // O item selecionado na Library acompanha o que voltou: o símbolo de um Delete desfeito ou de um Convert refeito.
     symbols.afterHistory(doc, restoredDoc);
     // O cursor volta limitado ao fim da linha do tempo restaurada e, na cena com células da Timeline, a seleção do palco é refeita por elas.
@@ -1344,6 +1376,7 @@ export function App() {
     setScope(sceneChanged ? null : scopeAfterRestore(doc, restoredDoc, scope));
     setCurrentFrame(after.frame);
     setCells(result.present.cells);
+    return leftMulti ? { selection: off.selection } : null;
   };
 
   /**
@@ -1356,6 +1389,7 @@ export function App() {
     setHistory(result.history);
     setFile(markChanged);
     const nextRoot = result.present.doc;
+    setScreenSession((s) => sessionWithChoice(unSceneView(nextRoot, scenes.track.current), s, result.present.screenChoice));
     const inner = hostSymbol(symbolLevels);
     if (inner !== null && !findSymbol(nextRoot, inner)) {
       applySession(exitSymbolLevels({ root: nextRoot, levels: symbolLevels, state: { ...framesState, doc: symbolView(nextRoot, symbolLevels) }, memory: symbolMemory }, 0));
@@ -1418,9 +1452,9 @@ export function App() {
 
   /** O passo restaurado é de outra tela: restore() põe o documento (com a tela dele) e a vista gravada vence o que ele inferiu do documento de agora. */
   const restoreAcrossScreens = (result: { history: History<Snapshot>; present: Snapshot }, direction: 'undo' | 'redo') => {
-    restore(result, true, direction);
+    const off = restore(result, true, direction);
     setScope(result.present.scope);
-    setSelection(result.present.selection);
+    setSelection(off ? off.selection : result.present.selection);
     setLayers(result.present.layers);
     setCurrentFrame(result.present.frame);
     setCells(result.present.cells);
@@ -1572,6 +1606,7 @@ export function App() {
     warnCycle: () => symbols.showDialog({ kind: 'warning', text: "A symbol can't be placed inside itself.", ok: () => symbols.showDialog(null) }),
     spanBased: () => preferencesRef.current.spanBasedSelection,
     documentId: docSerial.current,
+    onCopied: () => stageClip.dropScreens(),
   });
   const openEnvelopeDialog = (effect?: SoundEffect) => {
     const target = envelopeTarget(doc.media ?? [], doc.timelines[0]!, cells);
@@ -1611,15 +1646,19 @@ export function App() {
   const symbolEditing = useSymbolEditing({ session, applySession, setState: setFramesState, checkpoint, endNudge, halt: () => void playback.halt(), symbols, transition: (t) => stageApi.current?.beginTransition(t) });
   /** Cut, Copy, Paste in Center, Paste in Place, Clear e Duplicate dos objetos do palco: a área de transferência do palco e o passo de cada comando. */
   const applyStageClipboard = (plan: Extract<StageClipboardPlan, { kind: 'step' }>) => {
-    checkpoint(plan.action);
+    // Como nos outros comandos do palco: o Desfazer devolve a camada atual e a seleção de vários quadros.
+    checkpoint(plan.action, selection ? stepExtras(selection, plan) : {});
     if (plan.doc !== view) setView(plan.doc);
     setSelection(plan.selection);
     if (plan.current !== null) setLayers(singleLayer(plan.current));
     // Cortar e limpar tiram os quadros selecionados da Timeline, como o Delete (o lápis fica).
     if (plan.action === 'edit.cut' || plan.action === 'edit.clear') setCells(null);
   };
+  /** O keyframe em que o Paste grava: no meio de um tween, com o Edit Multiple Frames, o de partida. */
+  const pasteFrame = scope ? stageFrame : pasteKeyFrame(view.timelines[0]!, activeLayer, stageFrame, multi);
+  const [pasteSpecial, setPasteSpecial] = useState(false);
   const stageClip = useStageClipboard({
-    state: { view, selection, layer: activeLayer, frame: stageFrame, inScope: !!scope },
+    state: { view, selection, layer: activeLayer, frame: stageFrame, keyFrame: pasteFrame, inScope: !!scope },
     apply: applyStageClipboard,
     source: docSerial.current,
     subselection: activeTool === 'subselection',
@@ -1628,14 +1667,15 @@ export function App() {
     showDialog: symbols.showDialog,
     endNudge,
     replaySteps: (steps) => pasteSteps(steps),
+    pasteScreens: (clip, mode, choice) => pasteScreens(clip, mode, choice),
     warn: (text) => symbols.showDialog({ kind: 'warning', text, ok: () => symbols.showDialog(null) }),
   });
   /**
    * O Paste in Center (Ctrl+V, Edit e o Paste do menu do palco): a imagem que outro programa copiou vence o texto de fora, que vence a área interna.
    * O Paste in Place com imagem de fora não faz nada (o original o desabilita): confere a área de transferência antes.
    */
-  const pasteInCenter = (via: 'menu' | 'key') => {
-    void stageClip.pasteExternal(via).then((image) => image || text.pasteSystemText().then((made) => made || stageClip.run('pasteInCenter', via)));
+  const pasteInCenter = (via: 'menu' | 'key', screens: ScreenPasteMode = 'sibling') => {
+    void stageClip.pasteExternal(via).then((image) => image || text.pasteSystemText().then((made) => made || stageClip.run('pasteInCenter', via, { screens })));
   };
   const pasteInPlace = (via: 'menu' | 'key') => {
     void (window.host?.hasClipboardImage?.() ?? Promise.resolve(false)).then((image) => {
@@ -1685,6 +1725,13 @@ export function App() {
     setOutputLines((o) => appendOutput(o, lines));
     ws.showInFront('output');
   };
+  // As falhas que só o decodificador de vídeo descobre vão ao Output (uma linha por vídeo).
+  const videoFailureSink = useRef(appendOutputLines);
+  videoFailureSink.current = appendOutputLines;
+  useEffect(() => {
+    const off = onVideoFailure((line) => videoFailureSink.current([line]));
+    return () => void off();
+  }, []);
   /** O teto de memória do Desfazer (todos os documentos abertos juntos); confere depois de cada passo gravado. */
   const undoCeiling = useUndoCeiling<Snapshot>({
     front: { id: docSerial.current, name: tabTitle(file), history },
@@ -1754,7 +1801,7 @@ export function App() {
   const align = useAlign({
     state: { view, selection, frame: stageFrame, inSymbol: symbolLevels.length > 0, basis: viewSplit(symbolLevels).linear },
     apply: (cmd, edit) => {
-      checkpoint(alignStepAction(cmd));
+      checkpoint(alignStepAction(cmd), selection ? stepExtras(selection, edit) : {});
       if (edit.doc !== view) setView(edit.doc);
       setSelection(edit.selection);
       followCurrent(edit.current);
@@ -1773,7 +1820,8 @@ export function App() {
         stageCommand(edit, action);
         return;
       }
-      checkpoint(action, before ? { doc: before.doc, selection: before.selection } : {});
+      const from = before?.selection ?? selection;
+      checkpoint(action, { ...(before ? { doc: before.doc, selection: before.selection } : {}), ...(from ? stepExtras(from, edit) : {}) });
       setView(edit.doc);
       setSelection(edit.selection);
       followCurrent(edit.current);
@@ -1793,7 +1841,7 @@ export function App() {
     state: { view, selection, frame: stageFrame },
     apply: (action, edit) => {
       endNudge();
-      checkpoint(action);
+      checkpoint(action, selection ? stepExtras(selection, edit) : {});
       setView(edit.doc);
       setSelection(edit.selection);
       followCurrent(edit.current);
@@ -2032,11 +2080,25 @@ export function App() {
     if (out?.ok) applyMcpTimeline(out.value);
     return out;
   };
+  /** Uma ferramenta dos slides do MCP com o estado de agora, aplicada como o gesto do Screen Outline (sem levar o foco do teclado ao painel). */
+  const mcpSlides = (name: string, args: Readonly<Record<string, unknown>>): McpOutcome<McpSlideEdit> | null => {
+    const out = runSlideTool(mcpWorldOf(null), { busy: mcpBusyNow(), fileBusy: files.mcp.busy() }, name, args);
+    if (out?.ok) {
+      const e = out.value;
+      if (e.kind === 'select' || e.kind === 'tree' || e.kind === 'rename') endNudge();
+      // As funções de tela são declaradas mais abaixo no corpo: o MCP só as chama depois da renderização.
+      if (e.kind === 'select') pickScreen(e.id, true);
+      else if (e.kind === 'rename') renameScreenCommand(e.edit.id, screenById(e.edit.doc, e.edit.id)!.name);
+      else if (e.kind === 'tree') runScreenEdit(e.make);
+    }
+    return out;
+  };
   const mcp = useMcpActions(
     {
       world: () => mcpWorldOf(mcpFront.current),
       edit: mcpEdit,
       timeline: mcpTimeline,
+      slides: mcpSlides,
       // goToScene é declarada mais abaixo no corpo: o laço de fora só a chama depois da renderização.
       goToScene: (index) => goToScene(index),
       play: () => {
@@ -2218,59 +2280,60 @@ export function App() {
   };
   // ---- telas (Screen Outline, teclado do painel e Window > Other Panels > Screens) ----
   // Trocar de tela não grava passo nem "*" (como no original): o documento só gira as timelines (switchScreen) e a tela que sai lembra o quadro e a camada.
-  /** Clique numa linha, tecla do painel, caminho da barra de edição e a seta de voltar: torna `id` a tela atual. Sai da edição de símbolo e da no lugar. */
-  /** O que sai da tela atual: a cena deixada (leavingScene) e a memória de quadro e camada das telas com a que sai dentro. */
-  const leavingScreen = () => {
-    const out = leavingScene();
-    const left = out.memory.get(sceneTrack.ids[sceneTrack.current]!);
-    const memory = new Map(screenSession.memory);
-    if (left) memory.set(currentScreen(out.real)!.id, { frame: left.state.frame, layerId: left.layerId });
-    return { out, memory };
+  /** Clique numa linha, tecla do painel, caminho da barra de edição e a seta de voltar: torna `id` a tela atual (pickScreen). Sai da edição de símbolo e da no lugar. */
+  /** O que sai da tela atual: símbolo e edição no lugar fechados, a seleção com edição fundida e a memória de quadro e camada gravada (leaveScreen). */
+  const leavingScreen = (): ScreenLeave => leaveScreen(session, sceneTrack, sceneMemory, screenSession.memory);
+  /** O documento de telas `next` entra na frente: a tela atual dele volta no quadro e na camada lembrados (senão o quadro 1 e a camada de cima), sem seleção; o Properties passa a mostrar "Screen". `choice`: as telas escolhidas depois (padrão: só a atual). */
+  const enteringScreen = (next: Doc, out: ScreenLeave, memory: ScreenLeave['memory'], collapsed?: ReadonlySet<string>, choice: ScreenChoice = null) => {
+    const stage = enterScreen(next, sceneTrack, memory);
+    setScreenSession((s) => sessionWithChoice(next, { ...s, picked: true, memory, ...(collapsed ? { collapsed } : {}) }, choice));
+    enteringScene(next, sceneTrack, new Map(out.scenes), undefined, out.symbols, out.edited, stage);
   };
-  /** O documento de telas `next` entra na frente: a tela atual dele volta no quadro e na camada lembrados (senão o quadro 1 e a camada de cima), sem seleção; o Properties passa a mostrar "Screen". */
-  const enteringScreen = (next: Doc, out: ReturnType<typeof leavingScene>, memory: Map<string, { frame: number; layerId: string }>, collapsed?: ReadonlySet<string>) => {
-    const back = memory.get(currentScreen(next)!.id);
-    const stage = enterScene(
-      sceneView(next, sceneTrack.current),
-      back ? { state: { selection: null, subselection: null, pen: null, scope: null, layers: singleLayer(0), parked: [], frame: back.frame, cells: null }, layerId: back.layerId, contents: [] } : undefined,
-    );
-    setScreenSession((s) => ({ ...s, picked: true, memory, ...(collapsed ? { collapsed } : {}) }));
-    enteringScene(next, sceneTrack, out.memory, undefined, out.symbolMemory, out.edited, stage);
-  };
-  const pickScreen = (id: string) => {
+  /** `reveal` abre as mães recolhidas da tela escolhida (o MCP alcança linha escondida; o clique, não). */
+  const pickScreen = (id: string, reveal = false) => {
     if (!realDoc.screens || !screenById(realDoc, id)) return;
+    const collapsed = reveal ? revealScreens(realDoc, screenSession.collapsed, [id]) : undefined;
     if (currentScreen(realDoc)?.id === id && symbolLevels.length === 0) {
-      if (!screenSessionRef.current.picked) setScreenSession((s) => ({ ...s, picked: true }));
+      const now = screenSessionRef.current;
+      if (!now.picked || now.choice || (collapsed && collapsed !== screenSession.collapsed)) setScreenSession((s) => ({ ...s, picked: true, choice: null, ...(collapsed ? { collapsed } : {}) }));
       return;
     }
     playback.halt();
-    const { out, memory } = leavingScreen();
-    enteringScreen(switchScreen(out.real, id), out, memory);
+    const out = leavingScreen();
+    enteringScreen(switchScreen(out.real, id), out, out.memory, collapsed);
   };
   /**
    * Uma ação que muda a árvore (inserir, apagar, mover): um passo de Desfazer com o nome que o core deu (checkpoint ANTES de mudar), a seleção levantada se funde e a edição de
    * símbolo se fecha (leavingScreen), e a tela que fica atual entra do zero. `make` roda no documento de agora (para saber se vale: recusa não grava passo) e no que sai da cena.
-   * `forget` é o id que perde a memória de quadro e camada (o id novo do Insert pode ter sido de uma tela apagada). false = nada mudou.
+   * As telas novas entram abertas e sem memória de quadro e camada. false = nada mudou.
    */
-  const runScreenEdit = (make: (doc: Doc) => ScreenEdit | null, forget?: (edit: ScreenEdit) => string): boolean => {
+  const runScreenEdit = (make: (doc: Doc) => ScreenEdit | null, choice: ScreenChoice = null): boolean => {
     const first = realDoc.screens ? make(realDoc) : null;
     if (!first) return false;
     playback.halt();
     checkpoint(first.action);
-    const { out, memory } = leavingScreen();
+    const out = leavingScreen();
+    const memory = new Map(out.memory);
+    const collapsed = new Set(screenSession.collapsed);
     const edit = make(out.real)!;
-    if (forget) memory.delete(forget(edit));
-    enteringScreen(edit.doc, out, memory, revealScreen(edit.doc, screenSession.collapsed, currentScreen(edit.doc)!.id));
+    // Um id reaproveitado não herda o quadro, a camada nem o recolhimento de uma tela apagada.
+    const before = new Set(out.real.screens!.screens.map((s) => s.id));
+    for (const s of edit.doc.screens!.screens) {
+      if (before.has(s.id)) continue;
+      memory.delete(s.id);
+      collapsed.delete(s.id);
+    }
+    enteringScreen(edit.doc, out, memory, collapsed, choice);
     return true;
   };
   /** O + do painel e Insert > Screen e Nested Screen. O painel fica com o foco (o original o deixa lá). */
   const insertScreenCommand = (mode: ScreenInsertMode) => {
-    if (runScreenEdit((d) => insertScreen(d, mode), (edit) => edit.id)) setScreenOutlineActive(true);
+    if (runScreenEdit((d) => insertScreen(d, mode))) setScreenOutlineActive(true);
   };
-  /** O − do painel, Delete, Backspace e o Delete Screen do menu de contexto. A raiz não se apaga. */
-  const deleteScreenCommand = (id: string) => runScreenEdit((d) => deleteScreen(d, id, screenSession.collapsed));
-  /** Soltar a linha arrastada: a tela vai para o lugar do indicador e fica atual. */
-  const moveScreenCommand = (id: string, drop: ScreenDrop) => runScreenEdit((d) => moveScreen(d, id, drop));
+  /** O − do painel, Delete, Backspace e o Delete Screen do menu de contexto: todas as escolhidas, com as filhas. A raiz não se apaga. */
+  const deleteScreenCommand = () => runScreenEdit((d) => deleteScreens(d, chosen, screenSession.collapsed));
+  /** Soltar o arraste: as escolhidas vão para o lugar do indicador; a atual e a escolha ficam. */
+  const moveScreenCommand = (drop: ScreenDrop) => runScreenEdit((d) => moveScreens(d, chosen, drop), screenSession.choice);
   /** Duplo clique no nome, F2 e o campo do Properties: o nome vale ou o aviso do motivo (false: o campo fica aberto). Só troca o documento: a tela atual não muda. */
   const renameScreenCommand = (id: string, name: string): boolean => {
     const edit = renameScreen(realDoc, id, name);
@@ -2283,25 +2346,106 @@ export function App() {
     setRealDoc(edit.doc);
     return true;
   };
-  /** O arraste mede o ponteiro no painel e pergunta ao core onde a linha cairia. */
-  const screenDropAtPointer = (dragged: string, pointer: ScreenDropPointer) => screenDropAt(realDoc, screenRows, dragged, pointer);
-  /** O menu de contexto da linha: o que cada item pede é a tabela do core; os sem rota ficam visíveis e inertes. */
-  const pickScreenMenu = (item: ScreenMenuItem, id: string) => {
-    const route = SCREEN_MENU_ROUTES[item];
-    if (route === 'insert' || route === 'insertNested') insertScreenCommand(route === 'insert' ? 'screen' : 'nested');
-    else if (route === 'delete') deleteScreenCommand(id);
+  /** O arraste mede o ponteiro no painel e pergunta ao core onde as escolhidas cairiam. */
+  const screenDropAtPointer = (pointer: ScreenDropPointer) => screenDropAt(realDoc, screenRows, chosen, pointer);
+  /** Copy das escolhidas com as descendentes: a linha Copy, com o documento igual. A seleção levantada entra fundida na cópia, sem mudar o palco. */
+  const copyScreenCommand = () => {
+    const clip = copyScreens(leavingScreen().real, chosen, docSerial.current);
+    if (!clip) return;
+    endNudge();
+    checkpoint('screen.copy');
+    stageClip.copyScreens(clip);
   };
-  const toggleScreen = (id: string) =>
+  /** Cut: a cópia só fica se o corte valeu (a raiz não se corta, mas vai na cópia). */
+  const cutScreenCommand = () => {
+    if (!realDoc.screens) return;
+    const clip = copyScreens(leavingScreen().real, chosen, docSerial.current);
+    if (clip && runScreenEdit((d) => cutScreens(d, chosen, screenSession.collapsed))) stageClip.copyScreens(clip);
+  };
+  /** Paste e Paste Nested Screen com uma tela copiada; num documento sem telas só a Library recebe. */
+  const pasteScreens = (clip: ScreenClipboard, mode: ScreenPasteMode, choice?: LibraryConflictChoice): 'done' | 'conflict' | 'cycle' => {
+    const opts = { target: docSerial.current, ...(choice ? { choice } : {}) };
+    const plan = planScreenPaste(realDoc.screens ? realDoc : view, clip, mode, opts);
+    if (!plan) return 'done';
+    if (plan.kind === 'conflict' || plan.kind === 'cycle') return plan.kind;
+    if (plan.kind === 'items') {
+      endNudge();
+      checkpoint(plan.action);
+      setView(plan.doc);
+      return 'done';
+    }
+    endNudge();
+    const pasted = runScreenEdit((d) => {
+      const again = planScreenPaste(d, clip, mode, opts);
+      return again?.kind === 'tree' ? again.edit : null;
+    });
+    // Como no original, o painel perde o foco depois de colar.
+    if (pasted) setScreenOutlineActive(false);
+    return 'done';
+  };
+  /** Hide Screen: a marca de todas as escolhidas vira o contrário do que o menu mostra; a tela atual não muda. */
+  const hideScreenCommand = () => {
+    const edit = setScreensHidden(realDoc, chosen, !areScreensHidden(realDoc, chosen));
+    if (!edit) return;
+    checkpoint(edit.action);
+    setRealDoc(edit.doc);
+  };
+  /** Paste do menu de contexto: o mesmo caminho do Ctrl+V, então uma tela, um desenho ou um texto copiado são colados. */
+  const pasteFromOutline = (mode: ScreenPasteMode) => {
+    playback.halt();
+    pasteInCenter('menu', mode);
+  };
+  /** O que cada rota do menu de contexto faz; a rota de cada item é a tabela do core. */
+  const SCREEN_ROUTE_ACTIONS: Readonly<Record<ScreenMenuRoute, () => void>> = {
+    insert: () => insertScreenCommand('screen'),
+    insertNested: () => insertScreenCommand('nested'),
+    insertType: () => insertScreenCommand('type'),
+    cut: cutScreenCommand,
+    copy: copyScreenCommand,
+    paste: () => pasteFromOutline('sibling'),
+    pasteNested: () => pasteFromOutline('nested'),
+    delete: deleteScreenCommand,
+    toggleHidden: hideScreenCommand,
+  };
+  const pickScreenMenu = (item: ScreenMenuItem) => {
+    if (item !== 'Form') SCREEN_ROUTE_ACTIONS[SCREEN_MENU_ROUTES[item]]();
+  };
+  /** O clique numa linha do painel, mesmo a atual, desfaz a seleção do palco: o Ctrl+C seguinte copia a tela. */
+  const pickOutlineRow = (id: string) => {
+    if (currentScreen(realDoc)?.id === id && symbolLevels.length === 0 && selection) commit();
+    pickScreen(id);
+  };
+  /** Escolher sem trocar a atual (Shift, Ctrl e Shift+seta): o palco reage como ao clique na linha atual e a escolha entra depois. */
+  const chooseScreens = (choice: ScreenChoice) => {
+    pickOutlineRow(currentScreen(realDoc)!.id);
+    setScreenSession((s) => ({ ...s, picked: true, choice }));
+  };
+  const clickOutlineRow = (id: string, keys: ScreenClickKeys) => {
+    const click = clickScreenRow(screenRows, id, keys);
+    if (click.kind === 'pick') pickOutlineRow(click.id);
+    else chooseScreens(click.choice);
+  };
+  /** O botão direito numa escolhida mantém a escolha; de fora, escolhe só a clicada. */
+  const menuOutlineRow = (id: string) => {
+    if (screenRows.some((r) => r.id === id && r.chosen)) chooseScreens(screenSession.choice);
+    else pickOutlineRow(id);
+  };
+  /** Recolher tira da escolha as filhas escondidas; a mãe vira a atual. */
+  const toggleScreen = (id: string) => {
+    const hidden = screenSession.collapsed.has(id) ? null : collapseScreenChoice(realDoc, screenSession.choice, id);
+    if (hidden && hidden.current !== currentScreen(realDoc)?.id) pickScreen(hidden.current);
     setScreenSession((s) => {
       const collapsed = new Set(s.collapsed);
       if (!collapsed.delete(id)) collapsed.add(id);
-      return { ...s, collapsed };
+      return { ...s, collapsed, ...(hidden ? { choice: hidden.choice } : {}) };
     });
-  const screenOutlineKeyDown = (key: ScreenOutlineKey) => {
-    const move = screenOutlineKey(screenRows, key);
+  };
+  const screenOutlineKeyDown = (key: ScreenOutlineKey, shift: boolean) => {
+    const move = screenOutlineKey(screenRows, key, shift);
     if (move.kind === 'pick') pickScreen(move.id);
+    else if (move.kind === 'choose') chooseScreens(move.choice);
     else if (move.kind === 'collapse' || move.kind === 'expand') toggleScreen(move.id);
-    else if (move.kind === 'delete') deleteScreenCommand(move.id);
+    else if (move.kind === 'delete') deleteScreenCommand();
     else if (move.kind === 'rename') setScreenRename((r) => ({ id: move.id, seq: (r?.seq ?? 0) + 1 }));
   };
   // A sonda do acervo dos .fla reais (só existe com ?e2e). As dependências vêm de uma ref que cada renderização renova e cada passo da navegação roda em
@@ -2582,7 +2726,7 @@ export function App() {
     tell: files.tell,
   });
   /** Modify > Shape > Expand Fill. e Soften Fill Edges.: as duas janelas com memória, o passo do OK e a camada atual que passa para a de baixo. */
-  const expandSoften = useExpandSoftenActions({ view, selection, gate, checkpoint, setView, setSelection, endNudge, followCurrent: (current) => followCurrent(current) });
+  const expandSoften = useExpandSoftenActions({ view, selection, gate, checkpoint: (action, edit) => checkpoint(action, selection ? stepExtras(selection, edit) : {}), setView, setSelection, endNudge, followCurrent: (current) => followCurrent(current) });
   // Um menu da barra aberto: o Esc que o fecha não para a reprodução (u-menu). O original sai do modo de menu só no segundo Esc: os dois ficam com o menu.
   const menuOpen = useRef(false);
   const menuEsc = useRef(false);
@@ -2735,8 +2879,8 @@ export function App() {
       if (activeTool === 'pen') setPen(null);
       // A Subselection guarda a seleção da Selection sem destaque; movida ou transformada ela é fundida antes, para o desenho editado ser o que
       // aparece. Parada (também repintada) continua guardada: a repintura que ela leva é solta antes da primeira edição (editSubselection e o aperto).
-      // Com a seleção de vários quadros só a Selection e o Lasso a mantêm.
-      if (isMultiFrame(held.selection) && id !== 'selection' && id !== 'lasso') commit(held);
+      // Com a seleção de vários quadros só a Selection, o Lasso e a Free Transform a mantêm.
+      if (isMultiFrame(held.selection) && !MULTI_FRAME_KEEPS_TOOLS.has(id)) commit(held);
       else if (HIDES_SELECTION_TOOLS.has(id) && held.selection && stageSelectionChanged(held.selection)) commit(held);
       // Para a Selection e entre a Free Transform, a Eraser, o Lasso e a Subselection a seleção continua (
       // ); com as outras ela é solta (keepsSelectionOnSwitch).
@@ -2863,18 +3007,21 @@ export function App() {
     setPen(null);
   };
 
+  /** O que o passo de um comando ou painel do palco grava além do nome, pela seleção de antes (stageStepExtras). */
+  const stepExtras = (before: StageSelection, edit: StageCommandEdit) => {
+    const x = scope ? {} : stageStepExtras(before, edit, layers.current);
+    return {
+      ...(x.restoresLayers ? { restoresLayers: true as const } : {}),
+      ...(x.redo ? { redoWith: { selection: x.redo.selection, layers: singleLayer(x.redo.current ?? layers.current) } } : {}),
+    };
+  };
   /**
    * O resultado de um comando do palco (Group, Ungroup, Break Apart, W/H): um passo de Desfazer com a camada atual de antes (várias camadas ou troca da atual)
    * e, no Break Apart com forma solta, o Refazer do original (stageStepExtras); depois o documento, a seleção e a atual novos.
    */
   const stageCommand = (edit: StageCommandEdit, action: StepAction, replay?: readonly ReplayOp[]) => {
     if (!selection) return;
-    const x = scope ? {} : stageStepExtras(selection, edit, layers.current);
-    checkpoint(action, {
-      ...(replay ? { replay } : {}),
-      ...(x.restoresLayers ? { restoresLayers: true as const } : {}),
-      ...(x.redo ? { redoWith: { selection: x.redo.selection, layers: singleLayer(x.redo.current ?? layers.current) } } : {}),
-    });
+    checkpoint(action, { ...(replay ? { replay } : {}), ...stepExtras(selection, edit) });
     if (edit.doc !== view) setView(edit.doc);
     setSelection(edit.selection);
     followStageCurrent(edit.current);
@@ -3270,7 +3417,7 @@ export function App() {
     if (!selection || !gate('stageCommand')) return;
     const edit = moveStageSelectionTo(view, selection, x, y);
     if (!edit) return;
-    checkpoint(x !== undefined ? 'properties.position' : 'properties.positionY');
+    checkpoint(x !== undefined ? 'properties.position' : 'properties.positionY', stepExtras(selection, edit));
     setView(edit.doc);
     setSelection(edit.selection);
     followCurrent(edit.current);
@@ -3374,7 +3521,7 @@ export function App() {
     if (!selection || selection.frame !== stageFrame) return;
     const edit = lockStageSelection(view, selection);
     if (!edit) return;
-    checkpoint('arrange.lock');
+    checkpoint('arrange.lock', stepExtras(selection, edit));
     setView(edit.doc);
     setSelection(null);
   };
@@ -3385,9 +3532,9 @@ export function App() {
    */
   const unlockAll = () => {
     const base = commitStageSelection(view, selection);
-    const edit = unlockAllOnLayers(base, stageFrame);
+    const edit = unlockAllOnLayers(base, stageFrame, unlockKeys);
     if (!edit) return;
-    checkpoint('arrange.unlockAll');
+    checkpoint('arrange.unlockAll', unlockKeys ? { restoresLayers: true as const } : {});
     setView(edit.doc);
     setSelection(edit.selection);
     if (!scope && edit.current !== null) setLayers(singleLayer(edit.current));
@@ -3397,23 +3544,14 @@ export function App() {
   const setSelectionSize = (axis: SizeAxis, value: number, keepRatio: boolean) => {
     if (!selection || !gate('stageCommand')) return;
     // Várias camadas, ou forma solta e elemento na mesma camada: a caixa de toda a seleção (resizeStageSelection).
-    const mixed = isMultiLayer(selection) || (hasShapeParts(frameSelectionOf(selection)) && (selection.groups?.length ?? 0) > 0);
+    const mixed = hasOtherParts(selection) || (hasShapeParts(frameSelectionOf(selection)) && (selection.groups?.length ?? 0) > 0);
     if (mixed) {
       const edit = resizeStageSelection(view, selection, axis, value, keepRatio, fontEnvironment());
       if (edit) stageCommand(edit, axis === 'w' ? 'properties.size' : 'properties.sizeH');
       return;
     }
-    const content = frameContentAt(view, selection.layer, selection.frame);
-    const sel = content && frameSelectionOf(selection);
-    // Uma instância sozinha escala pela caixa que o campo mostra (a união dos quadros de um Graphic); Single Frame além do fim não faz nada.
-    const lone = content && sel && sel.groups.length === 1 && !sel.lifted.floating.edges.length ? content.elements[sel.groups[0]!] : undefined;
-    const measure = lone?.instance ? instanceSizeBox(lone, view.library ?? []) : undefined;
-    if (lone?.instance && !measure) return;
-    const edit = content && sel && resizeSelectionTo(content, sel, axis, value, keepRatio, measure ?? undefined);
-    if (!edit) return;
-    checkpoint(axis === 'w' ? 'properties.size' : 'properties.sizeH');
-    setView(setFrameContent(view, selection.layer, selection.frame, edit.content));
-    setSelection(edit.selection && placeFrameSelection(selection, edit.selection));
+    const edit = resizePartSelection(view, selection, axis, value, keepRatio);
+    if (edit) stageCommand(edit, axis === 'w' ? 'properties.size' : 'properties.sizeH');
   };
 
   /**
@@ -3450,11 +3588,15 @@ export function App() {
     freeTransformMode,
   };
   const shapeSelected = stageSelectionHasShape(view, selection);
+  // Distort e Envelope: com vários quadros a regra é outra (no máximo um Drawing Object).
+  const distortOn = distortEnvelopeEnabled(view, selection);
+  // O que o Unlock All alcança: com o Edit Multiple Frames, os keyframes do intervalo; na edição no lugar, só o quadro.
+  const unlockKeys = scope ? undefined : multi?.keys;
   // A seleção mudou (soltou, ou virou algo que desabilita o Distort): o modo acompanha (nextFreeTransformMode, evento `selection`).
   useEffect(() => {
-    modeEvent({ kind: 'selection', any: !!selection, distortEnabled: shapeSelected });
+    modeEvent({ kind: 'selection', any: !!selection, distortEnabled: distortOn });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selection, shapeSelected]);
+  }, [selection, distortOn]);
   // Modify > Shape: os seis primeiros itens habilitam como os botões Smooth e Straighten; Advanced Smooth e Advanced Straighten abrem as janelas,
   // Optimize abre a dele e Convert Lines to Fills age na hora; Expand Fill e Soften Fill Edges abrem as janelas deles.
   const combineOn = combineStageEnabled(view, selection);
@@ -3464,25 +3606,26 @@ export function App() {
   if (!convertEnabled(selection, stageFrame)) disabledLabels.add('Convert to Symbol...');
   // File > Revert só com arquivo e asterisco.
   for (const label of fileMenuDisabled(file)) disabledLabels.add(label);
-  // Com a seleção de vários quadros os comandos do  ficam desabilitados (no original estão habilitados).
-  if (isMultiFrame(selection)) for (const label of MULTI_FRAME_DISABLED_LABELS) disabledLabels.add(label);
   // Insert > Timeline > Layer Folder com uma mascarada ou guiada atual: desabilitado, como o Insert Folder do menu de contexto.
   const currentRow = doc.timelines[0]!.layers[layers.current];
   if (currentRow && isLinked(currentRow)) disabledLabels.add('Layer Folder');
   // Edit > Cut, Copy, Paste in Center, Paste in Place, Paste Special., Clear, Duplicate e Deselect All: pela seleção do palco, a área de transferência e a camada atual.
-  const stageEnabled = stageClipboardEnabled({ selection, frame: stageFrame, subselection: activeTool === 'subselection', clipboard: stageClip.clipboard, pasteTarget: pasteTargetOk(view, activeLayer, stageFrame), systemImage: stageClip.systemImage });
+  const stageEnabled = stageClipboardEnabled({ selection, frame: stageFrame, subselection: activeTool === 'subselection', clipboard: stageClip.clipboard, pasteTarget: pasteTargetOk(view, activeLayer, pasteFrame), systemImage: stageClip.systemImage });
   for (const label of ['Cut', 'Copy', 'Paste in Center', 'Paste in Place', 'Paste Special...', 'Clear', 'Duplicate', 'Deselect All'] as const satisfies readonly StageClipboardLabel[]) if (!stageEnabled.has(label)) disabledLabels.add(label);
-  const ungroupOk = !(frameSel && combineContent && frameSel.groups.length > 0 && !ungroupEnabled(combineContent, frameSel));
+  // Com vários quadros, Ungroup e Break Apart em cinza só com formas soltas.
+  const multiSel = selection && isMultiFrame(selection) ? selection : null;
+  if (multiSel && !breakApartStageEnabled(multiSel)) disabledLabels.add('Break Apart');
+  const ungroupOk = multiSel ? ungroupStageEnabled(view, multiSel) : !(frameSel && combineContent && frameSel.groups.length > 0 && !ungroupEnabled(combineContent, frameSel));
   if (!ungroupOk) disabledLabels.add('Ungroup');
   // Modify > Arrange: os quatro comandos só com elementos selecionados e nenhuma parte solta. Modify > Transform: nada sem seleção; Distort e
   // Envelope só com parte solta (num grupo ou Drawing Object sozinhos o original os desabilita).
   if (!arrangeStageEnabled(selection)) for (const c of ARRANGE_COMMANDS) disabledLabels.add(ARRANGE_LABELS[c]);
   // Lock segue a seleção (vale também em várias camadas, que o original travou, e-layers-both-locked); Unlock All, o que está travado no nível.
   if (!lockStageEnabled(selection && selection.frame === stageFrame ? selection : null)) disabledLabels.add(LOCK_LABELS.lock);
-  if (!unlockAllEnabled(view, stageFrame)) disabledLabels.add(LOCK_LABELS.unlockAll);
+  if (!unlockAllEnabled(view, stageFrame, unlockKeys)) disabledLabels.add(LOCK_LABELS.unlockAll);
   // Com a seleção em várias camadas o submenu habilita inteiro (o Distort e o Envelope com forma solta ou Drawing Object).
-  const stageTransform = !!selection && isMultiLayer(selection) && !isMultiFrame(selection);
-  const transformOn = stageTransform ? { enabled: true, distortEnvelope: shapeSelected } : transformMenuState(combineContent ?? null, frameSel);
+  const stageTransform = !!selection && isMultiLayer(selection);
+  const transformOn = stageTransform ? { enabled: true, distortEnvelope: distortOn } : transformMenuState(combineContent ?? null, frameSel);
   for (const item of TRANSFORM_MENU) {
     if (item === 'separator') continue;
     if (!transformOn.enabled || (!transformOn.distortEnvelope && (item.label === 'Distort' || item.label === 'Envelope'))) disabledLabels.add(item.label);
@@ -3609,8 +3752,6 @@ export function App() {
     if (textEdit && text.runMenu(label)) return;
     // Os itens do menu Text (e os atalhos Ctrl+Shift+B, I, L, C, R, J e Ctrl+Alt+setas) agem no alvo de agora: a edição, os campos escolhidos ou a Text.
     if (textProps.menu(label)) return;
-    // O atalho de um item desabilitado pela seleção de vários quadros também não faz nada.
-    if (isMultiFrame(selection) && MULTI_FRAME_DISABLED_LABELS.includes(label)) return;
     // Tocando: o que o gesto faz vem de PLAYBACK_EFFECTS (portão).
     const gesture = menuGesture(label);
     if (gesture && !gate(gesture)) return;
@@ -3694,6 +3835,7 @@ export function App() {
     else if (label === 'Deselect All') commit();
     else if (label === 'Paste in Center') pasteInCenter('menu');
     else if (label === 'Paste in Place') pasteInPlace('menu');
+    else if (label === 'Paste Special...') setPasteSpecial(true);
     else if (STAGE_CLIPBOARD_MENU[label]) stageClip.run(STAGE_CLIPBOARD_MENU[label]!, 'menu');
     else if (label === EDIT_MENU_LABELS.editSelected) editMenuCommand('editSelected');
     else if (label === EDIT_MENU_LABELS.editInPlace) editMenuCommand('editInPlace');
@@ -3822,7 +3964,7 @@ export function App() {
   /** A janela de progresso de uma exportação (Export Movie, Publish, Test Movie, Export Image) aberta. É modal como as outras, mas o MCP ainda exporta por trás dela (na fila). */
   const exportProgressOpen = !!(publisher.progress || exporter.progress);
   /** Uma janela modal que não é a de progresso de uma exportação está aberta. */
-  const otherModalOpen = !!(recoveryDialog || files.prompt || timeline.dialog || frames.dialog || hints.dialog || playback.dialog || swatchPrompt || historyActions.dialog || symbols.dialog || advanced.dialog || modifyShape.dialog || expandSoften.dialog || !!colorNotice || info.notice || exporter.options || exporter.htmlOptions || publisher.gifOptions || publisher.videoOptions || publisher.settings || printer.pageSetup || printer.fileInfo || aboutOpen || docProps.dialog || guidesDialog || gridDialog || snappingDialog || preferences.dialog || toolsPanel.dialog || shortcuts.dialog || envelopeDialog);
+  const otherModalOpen = !!(recoveryDialog || files.prompt || timeline.dialog || frames.dialog || hints.dialog || playback.dialog || swatchPrompt || historyActions.dialog || symbols.dialog || advanced.dialog || modifyShape.dialog || expandSoften.dialog || !!colorNotice || info.notice || exporter.options || exporter.htmlOptions || publisher.gifOptions || publisher.videoOptions || publisher.settings || printer.pageSetup || printer.fileInfo || aboutOpen || docProps.dialog || guidesDialog || gridDialog || snappingDialog || preferences.dialog || toolsPanel.dialog || shortcuts.dialog || envelopeDialog || pasteSpecial);
   /** Uma janela modal está aberta: nada passa por baixo dela (e o Test Movie em aba, uma vista nativa sobre o palco, sai da frente dela). */
   const modalOpen = otherModalOpen || exportProgressOpen;
   // O aviso de atualização é do main (getUpdateNotice na montagem + onUpdateNotice); `updateHidden` esconde-o enquanto o Restart now fecha a janela.
@@ -4014,6 +4156,14 @@ export function App() {
         if (gate('stageCommand')) pasteInPlace('key');
         return;
       }
+      // Com o foco no Screen Outline o Ctrl+X e o Ctrl+C são da tela; a tecla acaba aqui também na raiz, que não se corta.
+      if (stageKey[1] === 'cut' || stageKey[1] === 'copy') {
+        if (screenKeyTargets(realDoc, screenSession.choice, screenOutlineActive && !screenSession.outlineHidden)) {
+          if (stageKey[1] === 'cut') cutScreenCommand();
+          else copyScreenCommand();
+          return;
+        }
+      }
       if (gate('stageCommand')) stageClip.run(stageKey[1], 'key');
       return;
     }
@@ -4185,7 +4335,7 @@ export function App() {
     void ensureFonts(next);
     latestTabs.current.updateParked(id, (session) => {
       const e = session.editor;
-      const before: Snapshot = { doc: e.real, scenes: e.scenes, sceneMemory: e.sceneMemory, symbolLevels: e.symbolLevels, selection: e.stage.selection, subselection: e.stage.subselection, pen: e.stage.pen, scope: e.stage.scope, layers: e.stage.layers, parked: e.stage.parked, frame: e.stage.frame, cells: e.stage.cells };
+      const before: Snapshot = { doc: e.real, scenes: e.scenes, sceneMemory: e.sceneMemory, symbolLevels: e.symbolLevels, selection: e.stage.selection, subselection: e.stage.subselection, pen: e.stage.pen, scope: e.stage.scope, layers: e.stage.layers, parked: e.stage.parked, frame: e.stage.frame, cells: e.stage.cells, screenChoice: e.screens?.choice ?? null };
       return { ...session, editor: { ...e, real: next }, history: sealSteps(record(session.history, before, stepRecord(action))), file: markChanged(session.file) };
     });
     undoCeiling.check();
@@ -4579,6 +4729,18 @@ export function App() {
         onDelete={(name) => storePresets(deletePreset(filterPresets, name))}
         onClose={() => setPresetDialog(null)}
       />
+      {pasteSpecial && (
+        <PasteSpecialDialog
+          image={stageClip.systemImage}
+          onOk={() => {
+            setPasteSpecial(false);
+            // A imagem de outro programa segue o caminho do Ctrl+V; a cópia do programa, o Paste in Center com a linha do Paste Special.
+            if (stageClip.systemImage) pasteInCenter('menu');
+            else stageClip.run('pasteSpecial', 'menu');
+          }}
+          onCancel={() => setPasteSpecial(false)}
+        />
+      )}
       {tpanel.dialog && <ScaleRotateDialog scale={tpanel.dialog.scale} rotate={tpanel.dialog.rotate} onOk={tpanel.scaleRotateOk} onCancel={tpanel.closeDialog} />}
       {advanced.dialog && <AdvancedDialog key={advanced.dialog.fields.kind} open={advanced.dialog.fields} onConfirm={advanced.confirm} onOk={advanced.ok} onCancel={advanced.cancel} />}
       {expandSoften.dialog && <ExpandSoftenDialog state={expandSoften.dialog} onOkExpand={expandSoften.okExpand} onOkSoften={expandSoften.okSoften} onCancel={expandSoften.cancel} />}
@@ -4679,17 +4841,19 @@ export function App() {
                   rows={screenRows}
                   width={screenSession.outlineWidth}
                   drawThumbnail={drawThumbnail}
-                  onPick={pickScreen}
+                  onRowClick={clickOutlineRow}
+                  onRowMenu={menuOutlineRow}
                   onToggle={toggleScreen}
                   onKey={screenOutlineKeyDown}
                   onResize={(width) => setScreenSession((s) => ({ ...s, outlineWidth: width }))}
                   canInsert={canInsertScreen(realDoc)}
                   onInsert={insertScreenCommand}
-                  onDelete={() => deleteScreenCommand(currentScreen(realDoc)!.id)}
+                  canDelete={canDeleteScreens(realDoc, chosen)}
+                  onDelete={deleteScreenCommand}
                   onRename={renameScreenCommand}
                   dropAt={screenDropAtPointer}
                   onMove={moveScreenCommand}
-                  menuFor={(id) => screenContextMenu(realDoc, id, u.screenMenuItems)}
+                  menu={screenContextMenu(realDoc, chosen, u.screenMenuItems)}
                   onMenu={pickScreenMenu}
                   active={screenOutlineActive}
                   onActiveChange={setScreenOutlineActive}
@@ -4920,8 +5084,8 @@ export function App() {
             onStageColor={docProps.setBackground}
             target={selectedTarget()}
             text={textPanelProps()}
-            screen={screenSession.picked && realDoc.screens ? screenProperties(realDoc, currentScreen(realDoc)!.id) : null}
-            onScreenRename={(name) => renameScreenCommand(currentScreen(realDoc)!.id, name)}
+            screen={screenSession.picked && realDoc.screens ? chosenScreenProperties(realDoc, chosen) : null}
+            onScreenRename={(name) => renameScreenCommand(chosen[0]!, name)}
             frame={framePanelShown(doc.timelines[0]!, playback.playing ? null : cells)}
             frameLabel={labelField(doc.timelines[0]!, playback.playing ? null : cells)}
             frameLabelKey={`${layers.current}:${currentFrame}:${JSON.stringify(cells?.rows ?? null)}`}
@@ -5003,6 +5167,7 @@ export function App() {
           onBlackWhite={blackWhite}
           optionValues={optionValues}
           shapeSelected={shapeSelected}
+          distortEnabled={distortOn}
           anySelected={!!selection}
           onFreeTransformMode={(mode) => modeEvent({ kind: 'button', mode })}
           onAdjustSelection={adjustSelection}

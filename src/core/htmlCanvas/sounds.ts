@@ -4,7 +4,7 @@
 import { FACTORY_FRAME_SOUND, type Doc, type FrameElement, type SoundItem, type SymbolItem, type SymbolType, type Timeline } from '../document';
 import { publishSettingsOf } from '../publish';
 import { screenTimeline } from '../screenTree';
-import { slideShowPlan } from '../slideshow';
+import { slideShowPlan, type SlideShowPlan } from '../slideshow';
 import { soundShapeOf } from '../soundEnvelope';
 import { mp3Info, parseWav, pcmSamples } from '../soundImport';
 import { enterSoundFrame, settle, soundTrackOf, type SoundKey, type Sounding, type SoundTrack } from '../soundPlay';
@@ -52,20 +52,28 @@ function symbolsUsedAs(doc: Doc, elements: readonly HtmlElement[], type: SymbolT
   return [...ids].flatMap((id) => (doc.library ?? []).filter((s) => s.id === id));
 }
 
+/**
+ * A trilha de cada tela de uma apresentação, por tela de plan.screens: como a página a desenha (sem as camadas escondidas), vazia na que nunca aparece e sem Stream na de um
+ * quadro. `muted` = as telas com som que a regra calou.
+ */
+export function slideSoundTracks(doc: Doc, plan: SlideShowPlan): { readonly tracks: readonly SoundTrack[]; readonly muted: number } {
+  const seen = new Set(plan.shown.flat());
+  let muted = 0;
+  const tracks = plan.screens.map((s, i): SoundTrack => {
+    const t = screenTimeline(doc, s.id);
+    const track = trackOf(doc, [t ?? { name: s.name, layers: [] }]);
+    const keys = !seen.has(i) ? [] : track.frames > 1 ? track.keys : track.keys.filter((k) => k.sound.sync !== 'stream');
+    if (plays(track.keys.filter((k) => !keys.includes(k)))) muted++;
+    return { ...track, keys };
+  });
+  return { tracks, muted };
+}
+
 /** `elements` = a tabela do filme (diz que símbolos aparecem e como); `wav` = ids dos MP3 que não decodificam. */
 export function htmlSoundPlan(doc: Doc, elements: readonly HtmlElement[], wav: ReadonlySet<string>): HtmlSoundPlan {
   const show = slideShowPlan(doc);
   const movie = show ? { ...trackOf(doc, doc.timelines), keys: [] } : trackOf(doc, doc.timelines);
-  // Uma trilha por tela, como a página a desenha (sem as camadas escondidas). Tela que nunca aparece não leva som; numa de um quadro o Stream é mudo.
-  const seen = new Set(show?.shown.flat());
-  let muteScreens = 0;
-  const screenTracks = (show?.screens ?? []).map((s, i): SoundTrack => {
-    const t = screenTimeline(doc, s.id);
-    const track = trackOf(doc, [t ?? { name: s.name, layers: [] }]);
-    const keys = !seen.has(i) ? [] : track.frames > 1 ? track.keys : track.keys.filter((k) => k.sound.sync !== 'stream');
-    if (plays(track.keys.filter((k) => !keys.includes(k)))) muteScreens++;
-    return { ...track, keys };
-  });
+  const { tracks: screenTracks, muted: muteScreens } = show ? slideSoundTracks(doc, show) : { tracks: [] as readonly SoundTrack[], muted: 0 };
   const buttons = symbolsUsedAs(doc, elements, 'button').map((s) => ({ id: s.id, track: trackOf(doc, [s.timeline]) }));
   // Dentro de um Movie Clip a camada escondida também toca: a página a desenha. Num clipe de um quadro o Stream é mudo.
   const clips = symbolsUsedAs(doc, elements, 'movieClip').map((s) => {

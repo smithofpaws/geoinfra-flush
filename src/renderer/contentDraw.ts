@@ -3,15 +3,17 @@
 // sem interface). O drawShape.ts ficou com os auxílios de autoria (destaques, previews, alças) e reexporta tudo isto, então nenhum import de fora mudou.
 // O preto e o branco daqui (a moldura do texto, o círculo da instância vazia, a cruz de registro) são marcas do original, iguais em qualquer tema: cor do documento, não da interface
 // (`// doc-color`). Nada daqui lê token do :root (`uiColor`): a página do HTML Canvas e o Worker não têm `document`.
-import { bitmapQuad } from '../core/bitmap';
+import { bitmapQuad, recolorPixels } from '../core/bitmap';
 import { videoQuad } from '../core/embeddedVideo';
+import { shownVideoFrame, videoItemOf } from '../core/videoFrames';
+import { videoImage, type VideoPicture } from './videoStore';
 import { bitmapFillPlan, MISSING_BITMAP_FILL_COLOR, type BitmapPatch } from '../core/bitmapFill';
 import { bitmapSamplePlan, fillSamplePlan, sampleBitmap, screenSampleView, stageSampleScale, type BitmapSamplePlan, type SampleOutcome, type SampleView, type SampleView2, type ScreenChain } from '../core/bitmapSampling';
 import { activeBitmap, bitmapImage, bitmapShownRgba } from './bitmapStore';
 import { applyColorEffects, colorTransformOf, recolorShape, composeColorTransforms, isIdentityTransform, transformColor, type ColorTransform } from '../core/colorEffect';
 import { childInsideLayer, rasterOf } from '../core/filterRaster';
 import { drawRasterElement } from './filterPaint';
-import type { BitmapItem, BitmapRef, FrameContent, GroupElement } from '../core/document';
+import type { BitmapItem, BitmapRef, FrameContent, GroupElement, MediaItem, BitmapRecolor } from '../core/document';
 import { isTweenFrame, type TweenFrame } from '../core/shapeTween';
 import { compose, IDENTITY, invert, type Matrix } from '../core/affine';
 import { textQuad } from '../core/text/element';
@@ -26,7 +28,7 @@ import { canSkipElement, fillGroupBox, outsideView, strokeBatchBox, viewBoxOf, v
 import { batchesOf, loopsOf, type DeviceRect } from '../core/stillEdit';
 import { type Box, type Point, type Segment } from '../core/geometry';
 import type { RgbaImage } from '../core/png';
-import { isRoughPattern, shapeBounds, strokeCap, strokeJoin, strokeMiter, strokePaintOf, type BitmapFill, type Fill, type Shape, type Stroke } from '../core/shape';
+import { fillRuleOf, isRoughPattern, shapeBounds, strokeCap, strokeJoin, strokeMiter, strokePaintOf, type BitmapFill, type Fill, type Shape, type Stroke } from '../core/shape';
 import { roughLineWidth, roughPaint, type RoughMarks } from '../core/roughStroke';
 import { boxOfSegments, canvasPaint, fillEllipse, strokeEllipse, strokeMasked } from './gradientPaint';
 import { paintMaskedGroup } from './maskPaint';
@@ -211,18 +213,18 @@ function patchCanvas(image: CanvasImageSource, p: BitmapPatch, kx: number, ky: n
  * Um preenchimento de bitmap. O padrão não fica no FillItem (a imagem chega depois da forma: a repintura do onBitmapsDecoded cobre, como no bitmap do palco); o caminho vem do
  * memo de sempre. Ladrilhado = padrão do canvas com a matriz; não repetido = recorte pela região e os pedaços do plano (miolo, faixas e cantos). A suavização é a do item.
  */
-function drawBitmapFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, item: FillItem, shape: Shape): void {
+function drawBitmapFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, item: FillItem, shape: Shape, rule: CanvasFillRule): void {
   const bitmap = activeBitmap(fill.mediaId);
   const plan = bitmapFillPlan(fill, bitmap, item.box ?? { minX: 0, minY: 0, maxX: 0, maxY: 0 });
   if (plan.kind === 'none') return;
   const path = fillPathOf(item);
   if (plan.kind === 'missing' || !bitmap) {
     ctx.fillStyle = MISSING_BITMAP_FILL_COLOR;
-    ctx.fill(path, 'nonzero');
+    ctx.fill(path, rule);
     return;
   }
   // Sem suavização o bloco de pixels sai da regra do original (bitmapSampling.ts); com giro, inclinação ou espelho, fica o desenho de baixo.
-  if (!plan.smooth && drawSampledFill(ctx, fill, bitmap, item, shape, path)) return;
+  if (!plan.smooth && drawSampledFill(ctx, fill, bitmap, item, shape, path, rule)) return;
   const image = bitmapImage(bitmap, fill.recolor, readsFrequently(ctx));
   if (!image) return;
   // A tela de um bitmap enorme é reduzida num eixo (bitmapCache): a imagem é esticada de volta ao tamanho do item.
@@ -235,10 +237,10 @@ function drawBitmapFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, item: F
     if (pattern) {
       pattern.setTransform(new DOMMatrix([m.a / kx, m.b / kx, m.c / ky, m.d / ky, m.tx, m.ty]));
       ctx.fillStyle = pattern;
-      ctx.fill(path, 'nonzero');
+      ctx.fill(path, rule);
     }
   } else {
-    ctx.clip(path, 'nonzero');
+    ctx.clip(path, rule);
     drawClampedPatches(ctx, image, m, plan.patches, bitmap, [kx, ky]);
   }
   ctx.restore();
@@ -537,11 +539,11 @@ function drawFillsIn(ctx: CanvasRenderingContext2D, shape: Shape, cull: Cull) {
       return;
     }
     if (fill.bitmap) {
-      drawBitmapFill(ctx, fill.bitmap, item, shape);
+      drawBitmapFill(ctx, fill.bitmap, item, shape, fillRuleOf(fill));
       return;
     }
     if (fill.hatch) {
-      drawHatchFill(ctx, fill, fillPathOf(item), item.box, 'nonzero', cull);
+      drawHatchFill(ctx, fill, fillPathOf(item), item.box, fillRuleOf(fill), cull);
       return;
     }
     // Com gradiente, a caixa dos laços decide o intervalo do Overflow; a elipse (radial deformado) é pintada à parte.
@@ -549,12 +551,12 @@ function drawFillsIn(ctx: CanvasRenderingContext2D, shape: Shape, cull: Cull) {
     const paint = box ? fillPaintOf(ctx, item) : fill.color;
     const path = fillPathOf(item);
     if (paint === null) {
-      fillEllipse(ctx, path, fill.gradient!, box!);
+      fillEllipse(ctx, path, fill.gradient!, box!, fillRuleOf(fill));
       return;
     }
     ctx.fillStyle = paint;
-    // Com o preenchimento sempre à direita, buracos têm orientação oposta e o nonzero os respeita.
-    ctx.fill(path, 'nonzero');
+    // Com o preenchimento sempre à direita, buracos têm orientação oposta e o nonzero os respeita; a forma marcada usa par-ímpar.
+    ctx.fill(path, fillRuleOf(fill));
   });
 }
 
@@ -918,9 +920,9 @@ function drawElementIn(ctx: CanvasRenderingContext2D, element: GroupElement, pix
     if (!out) drawEmptyInstance(ctx, instanceRegistration(element), pixel);
     return;
   }
-  // O vídeo embutido é só a caixa e só no palco (autoria): a imagem não é decodificada, e a exportação, a Library e o raster dos filtros não levam nada dele.
+  // O vídeo embutido mostra o quadro decodificado; enquanto não há nenhum, o palco (autoria) mostra a caixa e a exportação não desenha nada.
   if (element.video) {
-    if (!out && authoringDraw) drawVideoBox(ctx, element, pixel);
+    if (!out && !drawVideoElement(ctx, element) && authoringDraw) drawVideoBox(ctx, element, pixel);
     return;
   }
   // O bitmap é desenhado pela matriz do elemento (a mídia nunca é refeita).
@@ -1126,7 +1128,7 @@ function drawSampledBitmap(ctx: CanvasRenderingContext2D, element: GroupElement,
 }
 
 /** O preenchimento de bitmap pela regra do original, recortado pelo caminho. false = o desenho de antes (a regra não vale aqui). */
-function drawSampledFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, bitmap: BitmapItem, item: FillItem, shape: Shape, path: Path2D): boolean {
+function drawSampledFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, bitmap: BitmapItem, item: FillItem, shape: Shape, path: Path2D, rule: CanvasFillRule): boolean {
   const space = sampleSpace(ctx);
   const box = item.box;
   if (!space || !box) return false;
@@ -1137,7 +1139,7 @@ function drawSampledFill(ctx: CanvasRenderingContext2D, fill: BitmapFill, bitmap
   const rgba = bitmapShownRgba(bitmap, fill.recolor);
   if (!rgba) return true;
   ctx.save();
-  ctx.clip(path, 'nonzero');
+  ctx.clip(path, rule);
   putSampled(ctx, rgba, outcome.plan, space.offset);
   ctx.restore();
   return true;
@@ -1310,7 +1312,100 @@ export function drawTextAlpha(ctx: CanvasRenderingContext2D, element: GroupEleme
   ctx.restore();
 }
 
-/** O miolo e a borda da caixa de um vídeo embutido (o palco não mostra a imagem). */
+// ---- Vídeo embutido ----
+
+/** A mídia do documento desenhado (de onde vêm as streams); o desenho só tem o id. */
+let videoMedia: readonly MediaItem[] | undefined;
+
+/** O desenho de um documento com vídeo embrulha aqui (como beginHatchLibrary). Devolve o que desfaz; aninha. */
+export function beginVideoMedia(media: readonly MediaItem[] | undefined): () => void {
+  const before = videoMedia;
+  videoMedia = media;
+  return () => {
+    videoMedia = before;
+  };
+}
+export function withVideoMedia<T>(media: readonly MediaItem[] | undefined, draw: () => T): T {
+  const end = beginVideoMedia(media);
+  try {
+    return draw();
+  } finally {
+    end();
+  }
+}
+
+/** A opacidade própria do vídeo (onion: a do quadro mais perto do cursor), no lugar da do resto do desenho. */
+let videoAlpha: number | null = null;
+export function withVideoAlpha<T>(alpha: number, draw: () => T): T {
+  const before = videoAlpha;
+  videoAlpha = alpha;
+  try {
+    return draw();
+  } finally {
+    videoAlpha = before;
+  }
+}
+
+/** A última imagem recolorida de cada item (o efeito de cor e o esmaecido passam pelos pixels do quadro). */
+const recoloredVideos = new WeakMap<MediaItem, { readonly from: CanvasImageSource; readonly key: string; readonly canvas: ScratchCanvas }>();
+
+function recoloredVideo(item: MediaItem, picture: VideoPicture, recolor: BitmapRecolor): ScratchCanvas {
+  const key = `${recolor.transform ? `${recolor.transform.mult.join(',')};${recolor.transform.add.join(',')}` : ''}|${recolor.faded ? 'f' : ''}`;
+  const hit = recoloredVideos.get(item);
+  if (hit && hit.from === picture.image && hit.key === key) return hit.canvas;
+  const [w, h] = [picture.width + 2, picture.height + 2];
+  const read = context2d(newCanvas(w, h), { willReadFrequently: true });
+  read.drawImage(picture.image, 0, 0);
+  const pixels = read.getImageData(0, 0, w, h);
+  const out = recolorPixels({ width: w, height: h, data: new Uint8Array(pixels.data.buffer) }, recolor);
+  // Sem willReadFrequently: uma origem assim estraga as reduções do desenho.
+  const canvas = newCanvas(w, h);
+  context2d(canvas).putImageData(new ImageData(new Uint8ClampedArray(out.data), w, h), 0, 0);
+  recoloredVideos.set(item, { from: picture.image, key, canvas });
+  return canvas;
+}
+
+/** Só o alfa muda (Alpha): basta a transparência do desenho. */
+const onlyAlpha = (recolor: BitmapRecolor): boolean => {
+  const t = recolor.transform;
+  return !recolor.faded && !!t && t.add.every((v) => v === 0) && t.mult[0] === 256 && t.mult[1] === 256 && t.mult[2] === 256;
+};
+
+/**
+ * O quadro do vídeo levado pela matriz do elemento, como o original: bilinear, com a posição em floor(4·t) / 4 de pixel e a borda pela cobertura.
+ * A imagem guardada leva 1 pixel de borda repetida, e um padrão sem repetição a amostra (o drawImage erra a borda). false = sem imagem.
+ */
+export function drawVideoElement(ctx: CanvasRenderingContext2D, element: GroupElement): boolean {
+  const ref = element.video;
+  if (!ref || !videoMedia) return false;
+  const item = videoItemOf(videoMedia, ref.mediaId);
+  const frame = item ? shownVideoFrame(item.stream, ref.at ?? 0) : null;
+  if (!item || frame === null) return false;
+  const picture = videoImage(videoMedia, { mediaId: ref.mediaId, frame });
+  if (!picture) return false;
+  const recolor = ref.recolor && (ref.recolor.transform || ref.recolor.faded) ? ref.recolor : undefined;
+  const alphaOnly = recolor && onlyAlpha(recolor);
+  const image = recolor && !alphaOnly ? recoloredVideo(item, picture, recolor) : picture.image;
+  const m = element.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+  ctx.save();
+  ctx.transform(m.a, m.b, m.c, m.d, m.tx, m.ty);
+  const t = ctx.getTransform();
+  ctx.setTransform(t.a, t.b, t.c, t.d, Math.floor(t.e * 4 + 1e-6) / 4, Math.floor(t.f * 4 + 1e-6) / 4);
+  if (videoAlpha !== null) ctx.globalAlpha = videoAlpha;
+  if (alphaOnly) ctx.globalAlpha *= Math.max(0, Math.min(1, recolor.transform!.mult[3] / 256));
+  ctx.imageSmoothingEnabled = true;
+  const pattern = ctx.createPattern(image, 'no-repeat');
+  if (pattern) {
+    pattern.setTransform({ a: 1, b: 0, c: 0, d: 1, e: -1, f: -1 });
+    ctx.scale(ref.width / picture.width, ref.height / picture.height);
+    ctx.fillStyle = pattern;
+    ctx.fillRect(0, 0, picture.width, picture.height);
+  }
+  ctx.restore();
+  return true;
+}
+
+/** O miolo e a borda da caixa de um vídeo embutido (enquanto não há imagem). */
 const VIDEO_BOX_FILL = '#3c3c3c'; // doc-color
 const VIDEO_BOX_LINE = '#000000'; // doc-color
 
@@ -1421,6 +1516,8 @@ function drawElementsOutlineIn(ctx: CanvasRenderingContext2D, elements: readonly
     const own = element.instance?.colorEffect ? colorTransformOf(element.instance.colorEffect) : null;
     const t = own ? (effect ? composeColorTransforms(effect, own) : own) : effect;
     const line = t && !isIdentityTransform(t) ? transformColor(color, t).slice(0, 7) : color;
+    // O vídeo numa camada em contorno continua com a imagem, como o original.
+    if (element.video && drawVideoElement(ctx, element)) continue;
     // O bitmap numa camada em contorno é o quadrilátero (não como o original); o texto também.
     const quad = bitmapQuad(element) ?? videoQuad(element) ?? textQuad(element);
     if (quad) {

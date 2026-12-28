@@ -8,11 +8,16 @@ import type { ExportFrame } from '../exportImage';
 export type SlideCommand = 'next' | 'previous' | 'first' | 'last';
 export type SlideKeyAction = SlideCommand | 'fullscreen';
 
-/** KeyboardEvent.key → ação. Direita, espaço e esquerda são as teclas de navegação do original (de fábrica); Home, End e F são do Flush. */
+/**
+ * KeyboardEvent.key → ação. Direita, espaço e esquerda são as teclas de navegação do original (de fábrica); Page Down, Page Up, Home, End e F são do Flush. Page Down e Page Up são as
+ * que os controles sem fio de apresentação mandam.
+ */
 export const SLIDE_KEYS: Readonly<Record<string, SlideKeyAction>> = {
   ArrowRight: 'next',
   ' ': 'next',
+  PageDown: 'next',
   ArrowLeft: 'previous',
+  PageUp: 'previous',
   Home: 'first',
   End: 'last',
   f: 'fullscreen',
@@ -23,8 +28,8 @@ export const SLIDE_KEYS: Readonly<Record<string, SlideKeyAction>> = {
 export const ORIGINAL_SLIDE_KEYS: readonly string[] = ['ArrowRight', ' ', 'ArrowLeft'];
 
 /**
- * A ação da tecla. Com Ctrl, Alt ou Meta a tecla é do navegador (Alt+Left volta a página, Ctrl+F procura) e fica sem ação; o Shift não conta. Enter, Esc, as setas de cima e de baixo, Page Up,
- * Page Down, Tab e Backspace não fazem nada, como no original.
+ * A ação da tecla. Com Ctrl, Alt ou Meta a tecla é do navegador (Alt+Left volta a página, Ctrl+F procura) e fica sem ação; o Shift não conta. Enter, Esc, as setas de cima e de baixo, Tab
+ * e Backspace não fazem nada, como no original.
  */
 export function slideKeyAction(e: { readonly key: string; readonly ctrlKey: boolean; readonly altKey: boolean; readonly metaKey: boolean }): SlideKeyAction | null {
   if (e.ctrlKey || e.altKey || e.metaKey) return null;

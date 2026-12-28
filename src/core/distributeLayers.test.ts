@@ -1,6 +1,8 @@
 // Distribute to Layers: partes ligadas da forma solta, camadas novas (nome, ordem, nível, quadros), o que fica na origem, a seleção e as células
 // depois e a habilitação. aqui, documentos montados à mão.
 
+import { groupsOnly } from './group';
+import { placeStageSelection } from './selection';
 import { describe, expect, it } from 'vitest';
 import { OUTLINE_COLORS, blankKeyframe, createDocument, createLayer, frameContentAt, timelineFrameCount, type Doc, type FrameElement, type Keyframe, type Layer } from './document';
 import { distributeEnabled, distributeToLayers, looseParts, planDistributeToLayers } from './distributeLayers';
@@ -180,16 +182,33 @@ describe('distributeToLayers', () => {
     expect(g.doc.timelines[0]!.layers.map((l) => [l.layerType, l.parentId])).toEqual([['guide', null], ['guided', 'G'], ['guided', 'G']]);
   });
 
-  it('desabilitado sem seleção, com Edit Multiple Frames e na edição de grupo', () => {
+  it('desabilitado sem seleção, noutro quadro e na edição de grupo', () => {
     const doc = docOf([layerOf('Layer 1', [key(0, 5, emptyShape(), [group(rect(0, 0, 10, 10))])])]);
     const s = stateAll(doc);
     expect(distributeEnabled(null, 0, null)).toBe(false);
     expect(distributeEnabled(s.selection, 0, null)).toBe(true);
     expect(distributeEnabled(s.selection, 1, null)).toBe(false);
-    expect(distributeEnabled({ ...s.selection!, keyFrame: 2 }, 0, null)).toBe(false);
+    expect(distributeEnabled({ ...s.selection!, keyFrame: 2 }, 0, null)).toBe(true);
     expect(distributeEnabled(s.selection, 0, { layer: 0, frame: 0, levels: [] })).toBe(false);
     expect(distributeToLayers({ ...s, selection: null })).toBeNull();
     expect(distributeToLayers({ ...s, scope: { layer: 0, frame: 0, levels: [] } })).toBeNull();
+  });
+
+  it('vários keyframes: a camada de cima primeiro, o último keyframe primeiro, uma camada por elemento do quadro 1 ao fim', () => {
+    const a = group(rect(0, 0, 10, 10));
+    const b = group(rect(20, 0, 30, 10));
+    const c = group(rect(40, 0, 50, 10));
+    const doc = docOf([layerOf('Top', [key(0, 2, emptyShape(), [a]), key(2, 3, emptyShape(), [b])]), layerOf('Bottom', [key(0, 5, emptyShape(), [c])])]);
+    const selection = placeStageSelection(2, [
+      { layer: 0, frame: 0, selection: groupsOnly(emptyShape(), [0]) },
+      { layer: 0, selection: groupsOnly(emptyShape(), [0]) },
+      { layer: 1, selection: groupsOnly(emptyShape(), [0]) },
+    ], 0)!;
+    const next = distributeToLayers({ ...stateAll(doc), selection, frame: 2 })!;
+    const layers = next.doc.timelines[0]!.layers;
+    expect(layers.slice(1, 4).map((l) => l.keyframes.map((k) => [k.start, k.duration, k.elements[0]]))).toEqual([[[0, 5, b]], [[0, 5, a]], [[0, 5, c]]]);
+    expect(layers[0]!.keyframes.map((k) => k.elements)).toEqual([[], []]);
+    expect(layers[4]!.keyframes[0]!.elements).toEqual([]);
   });
 
   it('planDistributeToLayers grava layer.distribute; null sem seleção; não muta o estado de antes', () => {

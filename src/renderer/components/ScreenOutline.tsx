@@ -1,5 +1,7 @@
 // O Screen Outline: a árvore das telas à esquerda do palco. A regra (linhas, teclado, lugar do arraste, menu) é de core/screens.ts e core/screenEdit.ts; aqui só se desenha e se ouve o mouse.
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { useVideoViewer, type VideoViewer } from '../videoCache';
+import { screenPressTiming, type ScreenClickKeys } from '../../core/screenChoice';
 import type { ScreenDrop, ScreenDropMark, ScreenDropPointer, ScreenInsertMode } from '../../core/screenEdit';
 import { SCREEN_OUTLINE_MAX_WIDTH, SCREEN_OUTLINE_MIN_WIDTH, type ScreenMenuItem, type ScreenMenuView, type ScreenOutlineKey, type ScreenOutlineRow } from '../../core/screens';
 import { PopupMenu } from './PopupMenu';
@@ -9,23 +11,26 @@ export interface ScreenOutlineProps {
   rows: readonly ScreenOutlineRow[];
   width: number;
   /** A tela de cada linha desenhada numa miniatura de 47x33, por quem tem o documento (o palco da tela, com a sombra das mães). */
-  drawThumbnail: (id: string, canvas: HTMLCanvasElement) => void;
-  onPick: (id: string) => void;
+  drawThumbnail: (id: string, canvas: HTMLCanvasElement, video: VideoViewer) => void;
+  /** O clique numa linha, com Shift e Ctrl, e o botão direito (antes de o menu abrir). */
+  onRowClick: (id: string, keys: ScreenClickKeys) => void;
+  onRowMenu: (id: string) => void;
   onToggle: (id: string) => void;
-  onKey: (key: ScreenOutlineKey) => void;
+  onKey: (key: ScreenOutlineKey, shift: boolean) => void;
   onResize: (width: number) => void;
   /** O + vale (só na apresentação) e o que ele e o − pedem. */
   canInsert: boolean;
   onInsert: (mode: ScreenInsertMode) => void;
+  canDelete: boolean;
   onDelete: () => void;
   /** O nome novo de uma tela; false = recusado (o aviso já foi mostrado e o campo fica aberto). */
   onRename: (id: string, name: string) => boolean;
-  /** Onde a linha arrastada cairia com o mouse ali (null = lugar nenhum) e a soltura. */
-  dropAt: (dragged: string, pointer: ScreenDropPointer) => { readonly drop: ScreenDrop; readonly mark: ScreenDropMark } | null;
-  onMove: (id: string, drop: ScreenDrop) => void;
-  /** O menu de contexto da linha e o que um item dele faz. */
-  menuFor: (id: string) => ScreenMenuView;
-  onMenu: (item: ScreenMenuItem, id: string) => void;
+  /** Onde as escolhidas arrastadas cairiam com o mouse ali (null = lugar nenhum) e a soltura. */
+  dropAt: (pointer: ScreenDropPointer) => { readonly drop: ScreenDrop; readonly mark: ScreenDropMark } | null;
+  onMove: (drop: ScreenDrop) => void;
+  /** O menu de contexto das escolhidas e o que um item dele faz. */
+  menu: ScreenMenuView;
+  onMenu: (item: ScreenMenuItem) => void;
   /** O painel tem o foco (a marca é do App: o Insert do menu a liga e o Edit > Clear fica cinza com ela). */
   active: boolean;
   onActiveChange: (active: boolean) => void;
@@ -47,14 +52,17 @@ const MARK_TOP = 1;
 const MARK_BOTTOM = 3;
 const MARK_BEFORE_NAME = 7;
 
-function Thumbnail({ id, draw }: { id: string; draw: ScreenOutlineProps['drawThumbnail'] }) {
+function Thumbnail({ id, shown, draw }: { id: string; shown: boolean; draw: ScreenOutlineProps['drawThumbnail'] }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  // `draw` muda quando muda a timeline de alguma tela ou a do fundo: só então a miniatura é refeita.
+  const video = useVideoViewer('preview');
+  // `draw` muda quando muda a timeline de alguma tela ou a do fundo: só então a miniatura é refeita (ou quando chega um quadro de vídeo dela).
   useLayoutEffect(() => {
-    if (ref.current) draw(id, ref.current);
-  }, [id, draw]);
-  return <canvas ref={ref} className="screen-thumb" />;
+    if (ref.current) draw(id, ref.current, video.viewer);
+  }, [id, draw, video.viewer, video.tick]);
+  return <canvas ref={ref} className={`screen-thumb${shown ? ' shown' : ''}`} />;
 }
+
+const PLAIN: ScreenClickKeys = { shift: false, ctrl: false };
 
 /** O arraste em curso: a linha apertada, onde o aperto começou e se já passou do limite. */
 interface Armed {
@@ -70,7 +78,7 @@ interface DragView {
 }
 
 export function ScreenOutline(props: ScreenOutlineProps) {
-  const { rows, width, drawThumbnail, onPick, onToggle, onResize, active, onActiveChange } = props;
+  const { rows, width, drawThumbnail, onRowClick, onRowMenu, onToggle, onResize, active, onActiveChange } = props;
   const latest = useRef(props);
   latest.current = props;
   const panelRef = useRef<HTMLDivElement>(null);
@@ -78,7 +86,7 @@ export function ScreenOutline(props: ScreenOutlineProps) {
   const armed = useRef<Armed | null>(null);
   const [dragView, setDragView] = useState<DragView | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ at: { x: number; y: number }; id: string } | null>(null);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   // O pedido de renomear que já estava no App ao montar (o painel escondido e mostrado) não abre campo nenhum.
   const seenRename = useRef(props.renameRequest?.seq ?? 0);
   useEffect(() => {
@@ -98,7 +106,7 @@ export function ScreenOutline(props: ScreenOutlineProps) {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       e.preventDefault();
       e.stopPropagation();
-      latest.current.onKey(e.key as ScreenOutlineKey);
+      latest.current.onKey(e.key as ScreenOutlineKey, e.shiftKey);
     };
     // O botão solto fora da lista (sem captura, antes de o arraste começar) desarma o aperto: o mouse que volta a andar sobre a lista não arrasta nada.
     const up = () => {
@@ -152,20 +160,19 @@ export function ScreenOutline(props: ScreenOutlineProps) {
     const name = els[mark.row]?.querySelector('.screen-name, .screen-name-edit')?.getBoundingClientRect().left ?? 0;
     return { top, left: name - list.getBoundingClientRect().left - MARK_BEFORE_NAME };
   };
-  const hit = (a: Armed, e: { clientX: number; clientY: number }) => (outsidePanel(e) ? null : props.dropAt(a.id, pointerOf(e)));
-  const atRoot = rows.find((r) => r.current)?.depth === 0;
-  const menuView = menu ? props.menuFor(menu.id) : null;
+  const hit = (e: { clientX: number; clientY: number }) => (outsidePanel(e) ? null : props.dropAt(pointerOf(e)));
   return (
     <>
       <div ref={panelRef} className={`screen-outline${active ? ' active' : ''}${dragView?.outside ? ' drag-outside' : ''}`} data-layout="screenOutline" style={{ width }}>
         <div className="screen-outline-bar">
           <button type="button" tabIndex={-1} title="Add Screen" data-screen-add disabled={!props.canInsert} onClick={() => props.canInsert && props.onInsert('screen')}>+</button>
-          <button type="button" tabIndex={-1} title="Delete Screen" data-screen-delete disabled={atRoot} onClick={() => !atRoot && props.onDelete()}>{'−'}</button>
+          <button type="button" tabIndex={-1} title="Delete Screen" data-screen-delete disabled={!props.canDelete} onClick={() => props.canDelete && props.onDelete()}>{'−'}</button>
         </div>
         <div
           ref={listRef}
           className="screen-outline-list"
           role="tree"
+          aria-multiselectable
           onContextMenu={(e) => e.preventDefault()}
           onPointerMove={(e) => {
             const a = armed.current;
@@ -174,16 +181,18 @@ export function ScreenOutline(props: ScreenOutlineProps) {
             // O mouse só fica preso à lista quando o arraste começa: preso desde o aperto, o clique e o duplo clique da linha mudariam de alvo.
             if (!a.moved) e.currentTarget.setPointerCapture(e.pointerId);
             a.moved = true;
-            const found = hit(a, e);
+            const found = hit(e);
             setDragView({ mark: found ? markPosition(found.mark) : null, outside: outsidePanel(e) });
           }}
           onPointerUp={(e) => {
             const a = armed.current;
             armed.current = null;
-            if (!a?.moved) return;
-            const found = hit(a, e);
+            if (!a) return;
+            // Solta sem arrastar: o clique na linha já escolhida vale agora.
+            if (!a.moved) return onRowClick(a.id, PLAIN);
+            const found = hit(e);
             setDragView(null);
-            if (found) props.onMove(a.id, found.drop);
+            if (found) props.onMove(found.drop);
           }}
           onPointerCancel={() => {
             armed.current = null;
@@ -194,22 +203,23 @@ export function ScreenOutline(props: ScreenOutlineProps) {
             <div
               key={row.id}
               role="treeitem"
-              aria-selected={row.current}
-              className={`screen-row${row.current ? ' current' : ''}`}
+              aria-selected={row.chosen}
+              className={`screen-row${row.chosen ? (row.current ? ' current' : ' chosen') : ''}`}
               data-screen={row.id}
               style={{ paddingLeft: ROW_PAD + row.depth * INDENT }}
               onPointerDown={(e) => {
                 if (e.button !== 0) return;
-                onPick(row.id);
+                const keys = { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey };
+                if (screenPressTiming(row, keys) === 'press') return onRowClick(row.id, keys);
                 armed.current = { id: row.id, x: e.clientX, y: e.clientY, moved: false };
               }}
               onContextMenu={(e) => {
-                // O botão direito escolhe a linha, dá o foco ao painel e abre o menu dela; no vazio da lista só o menu do sistema é barrado.
+                // O botão direito escolhe a linha (ou mantém a escolha), dá o foco ao painel e abre o menu; no vazio da lista só o menu do sistema é barrado.
                 e.preventDefault();
                 e.stopPropagation();
-                onPick(row.id);
+                onRowMenu(row.id);
                 onActiveChange(true);
-                setMenu({ at: { x: e.clientX, y: e.clientY }, id: row.id });
+                setMenuAt({ x: e.clientX, y: e.clientY });
               }}
             >
               {row.depth > 0 && <span className={`guide${row.last ? ' last' : ''}`} style={{ left: ROW_PAD + (row.depth - 1) * INDENT + 4 }} />}
@@ -224,11 +234,11 @@ export function ScreenOutline(props: ScreenOutlineProps) {
               >
                 {row.hasChildren ? (row.open ? '−' : '+') : ''}
               </span>
-              <Thumbnail id={row.id} draw={drawThumbnail} />
+              <Thumbnail id={row.id} shown={!row.hidden} draw={drawThumbnail} />
               {editing === row.id ? (
                 <ScreenNameInput className="screen-name-edit" label="Screen name" value={row.name} autoFocus onCommit={(name) => props.onRename(row.id, name)} onDone={() => setEditing(null)} />
               ) : (
-                <span className="screen-name" onDoubleClick={() => setEditing(row.id)}>
+                <span className="screen-name" onDoubleClick={(e) => !e.shiftKey && !e.ctrlKey && setEditing(row.id)}>
                   {row.name}
                 </span>
               )}
@@ -238,18 +248,18 @@ export function ScreenOutline(props: ScreenOutlineProps) {
         </div>
       </div>
       <div className="screen-divider" data-layout="screenOutline.divider" onPointerDown={drag} />
-      {menu && menuView && (
+      {menuAt && (
         <PopupMenu<ScreenMenuItem>
-          at={menu.at}
+          at={menuAt}
           className="screen-context-menu"
-          items={menuView.items}
-          enabled={menuView.enabled}
-          checked={menuView.checked}
+          items={props.menu.items}
+          enabled={props.menu.enabled}
+          checked={props.menu.checked}
           onPick={(item) => {
-            setMenu(null);
-            props.onMenu(item, menu.id);
+            setMenuAt(null);
+            props.onMenu(item);
           }}
-          onClose={() => setMenu(null)}
+          onClose={() => setMenuAt(null)}
         />
       )}
     </>

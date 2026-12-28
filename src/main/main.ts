@@ -21,8 +21,11 @@ import { IMPORT_FILTERS, MEDIA_SOURCE_FILTERS, parseImportDir, serializeImportDi
 import { gifFrameMeans, gifStructureDifferences, gifTimelineFrames, overBackground } from '../core/gifCompare';
 import { parseHex } from '../core/color';
 import { decodePng, type RgbaImage } from '../core/png';
-import { compareRecording, mixExpected, soundBursts, type ExpectedSound, type VisitSound, type WavSource, audibleFrom, slideVisitSounds } from '../core/soundCheck';
-import { PAGE_CONTEXT_COUNTER, PAGE_SOUND_PROBE } from './pageSoundProbe';
+import { compareRecording, mixExpected, soundBursts, type ExpectedSound, type VisitSound, type WavSource, audibleFrom, slideVisitSounds, arrivalCuts, fromFirstTurn, shiftLateStart, pageOpening, type OpeningTurn, type PageOpening } from '../core/soundCheck';
+import { HTML_MOVIE_SCRIPT_ID, scriptSafeJson } from '../core/htmlCanvas/page';
+import { SOUND_LEAD } from '../core/soundClock';
+import { mcpExpectation } from '../core/mcp/expectation';
+import { PAGE_CONTEXT_COUNTER, PAGE_OPENING_LOG, PAGE_SOUND_PROBE } from './pageSoundProbe';
 import { parseWav, soundRateCode } from '../core/soundImport';
 import { SOUND_RATE_HZ } from '../core/sound';
 import { measureStageRings, stageBorderProblems, stageCornerSheet, type PixelBox } from '../core/stageBorder';
@@ -244,10 +247,38 @@ interface PrintAnswer {
 }
 const printAnswers: PrintAnswer[] = [];
 let e2eFailed = false;
+/** O que o roteiro reprovou e as fontes do Windows que faltaram aqui: vão no arquivo de resultado (FLUSH_E2E_RESULT) que o runner lê. */
+const e2eFailures: string[] = [];
+const e2eMissingFonts = new Set<string>();
 const e2eFail = (message: string) => {
   e2eFailed = true;
+  e2eFailures.push(message);
   console.log(`e2e: ${message}`);
 };
+/** O roteiro para aqui sem reprovar: o que vem depois não se mede nesta máquina (saída 77, a não ser que já tenha falhado). */
+class E2eSkip extends Error {}
+/** O motivo do pulo; null = o roteiro foi até o fim. */
+let e2eSkipped: string | null = null;
+/** O programa não abriu a janela Font Mapping (missingFontsProbe.ts): a saída do roteiro diz que fontes faltaram. */
+function noteMissingFonts(message: string): void {
+  const found = /^e2e-missing-fonts (.*)$/.exec(message);
+  if (!found) return;
+  const { fileName, missing } = JSON.parse(found[1]!) as { fileName: string; missing: string[] };
+  for (const name of missing) e2eMissingFonts.add(name);
+  console.log(`e2e: faltam nesta máquina ${missing.join(', ')} (${fileName}): a janela Font Mapping não abriu`);
+}
+/** As famílias de `families` que o catálogo de fontes (o do sistema e as carregadas) não tem. */
+async function absentFontFamilies(families: readonly string[]): Promise<string[]> {
+  const have = new Set((await listAllFonts()).map((f) => f.family.toLowerCase()));
+  return families.filter((f) => !have.has(f.toLowerCase()));
+}
+/** true quando um AudioContext da página do documento não anda em 2 s: a máquina não tem saída de som. */
+async function noSoundOutput(main: WebContents): Promise<boolean> {
+  return (await main.executeJavaScript(
+    `(async () => { const c = new AudioContext(); const t = performance.now(); void c.resume(); while (c.currentTime === 0 && performance.now() - t < 2000) await new Promise((r) => setTimeout(r, 50)); const still = c.currentTime === 0; void c.close(); return still; })()`,
+    true,
+  )) as boolean;
+}
 /** `dir`: a pasta com que a janela abriria (null = o sistema escolhe; undefined = a janela não informa); `name`: o nome sugerido. */
 function nextAnswer(kind: DialogKind, dir?: string | null, name?: string, filters?: readonly string[]): string | null {
   const answer = dialogAnswers[kind].shift();
@@ -1826,6 +1857,7 @@ async function createWindow() {
     webPreferences: { contextIsolation: true, sandbox: true, zoomFactor: zoomFactorOf(appliedScale), preload: join(import.meta.dirname, 'preload.cjs'), additionalArguments: [launchArgument({ automation: automationLaunch(), totalMemory: totalmem(), theme: appliedTheme, ...(originalInterfaceLaunch() ? { originalInterface: true as const } : {}) })] },
   });
   mainWindow = win;
+  if (e2eMode()) win.webContents.on('console-message', (event) => noteMissingFonts(event.message));
   win.webContents.on('render-process-gone', () => {
     rendererGone = true;
   });
@@ -1838,13 +1870,15 @@ async function createWindow() {
   win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(zoomFactorOf(appliedScale)));
   // O ouvinte do renderer some a cada carga da página (o `reload` do e2e): os pedidos esperam o próximo `app:open-ready`.
   win.webContents.on('did-start-loading', () => {
+    // O iframe escondido do decodificador de vídeo também dispara o evento: só a carga da página principal tira os ouvintes.
+    if (!win.webContents.isLoadingMainFrame()) return;
     rendererReady = false;
     mcpRendererReady = false;
     mcpFailPending(`${APP_NAME} is not ready.`);
   });
   // Fechar a janela passa pela pergunta de alterações não salvas, que é do renderer.
   win.on('close', (e) => {
-    if (allowClose || win.webContents.isLoading() || win.webContents.isCrashed()) return;
+    if (allowClose || win.webContents.isLoadingMainFrame() || win.webContents.isCrashed()) return;
     e.preventDefault();
     win.webContents.send('window:close-requested');
   });
@@ -1877,19 +1911,25 @@ async function createWindow() {
       try {
         await playActions(win, JSON.parse(process.env.FLUSH_ACTIONS));
       } catch (error) {
-        e2eFail(error instanceof Error ? error.message : String(error));
+        if (error instanceof E2eSkip) {
+          e2eSkipped = error.message;
+          console.log(`e2e: pulado daqui em diante: ${e2eSkipped}`);
+        } else e2eFail(error instanceof Error ? error.message : String(error));
       }
     }
     const image = await win.webContents.capturePage();
     await mkdir(dirname(screenshotPath), { recursive: true });
     await writeAtomic(screenshotPath, image.toPNG());
     const leftover = dialogAnswers.open.length + dialogAnswers.save.length + dialogAnswers.folder.length + importAnswers.length + colorAnswers.length + printAnswers.length;
-    if (leftover > 0) e2eFail(`sobraram ${leftover} respostas de diálogo na fila`);
+    // Num roteiro pulado no meio sobram as respostas do que não rodou.
+    if (leftover > 0 && e2eSkipped === null) e2eFail(`sobraram ${leftover} respostas de diálogo na fila`);
     // O adiantamento para antes de a janela fechar: um quadro no meio da leitura de pixel (síncrona) quando a GPU é desligada vira o erro "GPU state invalid" na saída.
     // O script roda entre duas tarefas da página, então depois dele nenhum quadro está em andamento.
     await win.webContents.executeJavaScript('window.probeFrameCache?.prefetch(false)').catch(() => undefined);
     allowClose = true;
+    if (process.env.FLUSH_E2E_RESULT) await writeAtomic(process.env.FLUSH_E2E_RESULT, Buffer.from(`${JSON.stringify({ failures: e2eFailures, missingFonts: [...e2eMissingFonts], skipped: e2eSkipped }, null, 2)}\n`));
     if (e2eFailed) app.exit(1);
+    else if (e2eSkipped !== null) app.exit(77);
     else app.quit();
   }
 }
@@ -1934,9 +1974,10 @@ type Action =
   // para o mesmo passo rodar com o Worker desligado ("hoje") e ligado e o roteiro comparar os arquivos.
   // 'hostile' (pedidos que têm de dar erro, pelo HTTP de verdade: o documento não muda) e 'hostile-limit' (no limite de 10.000 caracteres, tem de dar certo e responder rápido).
   // 'svg' (import_svg pelo caminho e pelo texto, no palco e na Library, e as recusas).
+  // 'images' (import_image: um PNG e um JPEG num slide, a captura logo depois, a mesma imagem em outro slide, as recusas e a página exportada).
   // 'fonts' (list_fonts e load_font com a fonte de teste, add_text, exportações e o .nfl e o .fla gravados e reabertos; `tag` 'carrega' para no load_font e 'usa' continua dele num documento novo) e
   // 'fonts-user' (um .fla aberto, load_font, add_text e export_image).
-  | { mcpClient: 'all' | 'selection' | 'draw' | 'rect-radius' | 'oval-arcs' | 'recovery' | 'timeline' | 'files' | 'files-save' | 'files-long' | 'mid-edit' | 'mid-drag' | 'worker-export' | 'worker-long' | 'worker-queue' | 'bench-export' | 'hostile' | 'hostile-limit' | 'svg' | 'html' | 'html-silent' | 'fonts' | 'fonts-user' | 'close-setup' | 'close-back' | 'close-front' | 'close-dirty' | 'close-last'; port: number; out: string; timeout?: number; background?: true; layer?: number; tag?: string }
+  | { mcpClient: 'all' | 'selection' | 'draw' | 'rect-radius' | 'oval-arcs' | 'recovery' | 'timeline' | 'files' | 'files-save' | 'files-long' | 'mid-edit' | 'mid-drag' | 'worker-export' | 'worker-long' | 'worker-queue' | 'bench-export' | 'hostile' | 'hostile-limit' | 'svg' | 'html' | 'html-silent' | 'fonts' | 'fonts-user' | 'close-setup' | 'close-back' | 'close-front' | 'close-dirty' | 'close-last' | 'slides' | 'slides-reopen' | 'images' | 'video' | 'video-back'; port: number; out: string; timeout?: number; background?: true; layer?: number; tag?: string }
   | { mcpClientWait: string; timeout?: number }
   // Os dois arquivos têm os mesmos bytes; senão falha com o primeiro índice diferente (ou os tamanhos).
   | { expectSameBytes: [string, string] }
@@ -2022,7 +2063,7 @@ type Action =
   // tamanho do Export Image não abre nenhuma); `origin` ('ui' ou 'mcp') e `kind` ('gif', 'mp4', 'webm', 'swf', 'png', 'jpeg', 'svg' ou 'dxf') da última exportação; `queued` = a última só começou
   // (marks.begun) depois de a penúltima terminar (marks.done): a fila de uma exportação de cada vez; `workerSpawned` = a última criou (true) ou não (false) o Worker (marks.spawned): o Yes dado
   // na fila passa pela vez dele sem fontes e sem Worker.
-  | { expectExport: { path?: 'worker' | 'main'; complete?: boolean; frames?: number | [number, number]; sameFramesAs?: number; workersAlive?: number; runs?: number; timeout?: number; window?: string; windows?: number; origin?: 'ui' | 'mcp'; kind?: string; queued?: boolean; workerSpawned?: boolean } }
+  | { expectExport: { path?: 'worker' | 'main'; complete?: boolean; frames?: number | [number, number]; sameFramesAs?: number; workersAlive?: number; runs?: number; timeout?: number; window?: string; windows?: number; origin?: 'ui' | 'mcp'; kind?: string; queued?: boolean; workerSpawned?: boolean; videoDecodes?: number | [number, number] } }
   // Apaga um arquivo: o arquivo que sumiu por fora.
   | { deleteFile: string }
   // Cria uma pasta: a "pasta nova" do Save As, que o diálogo do e2e não cria.
@@ -2085,6 +2126,10 @@ type Action =
   // Esconde as famílias de fonte dadas do catálogo (e dos arquivos que o renderer pode ler) até o próximo pedido; com o `reload` a página lê o catálogo de novo.
   // É a máquina sem a fonte das fontes embutidas. `[]` volta tudo.
   | { hideFonts: string[] }
+  // Se alguma família não está no catálogo, o roteiro para aqui: imprime `why` e as que faltam e sai com 77 (com 1 se já tinha falhado). Pode vir no meio: o que vem antes é conferido.
+  | { needsFonts: string[]; why: string }
+  // Roda `do` só quando a família falta (a troca de uma fonte que a máquina não tem por outra); com ela instalada, nada.
+  | { ifMissingFont: string; do: Action[] }
   // Muda o tamanho da janela (px de conteúdo) e espera 300 ms.
   | { windowSize: [number, number] }
   // O cursor no ponto `at` (fração x, y; padrão o centro) da caixa do primeiro elemento do seletor: diferente de `cursor`, o roteiro falha.
@@ -2132,6 +2177,15 @@ type Action =
   // Liga (true) ou desliga (false) o caminho guardado e o pulo fora da vista pela sonda do palco (window.probeDrawCache) e espera o palco desenhar de novo
   // (dois requestAnimationFrame). Ligar com ele já ligado só redesenha.
   | { stageCache: boolean }
+  // Os vídeos embutidos (window.probeVideo): `videoHold` segura (true) e solta os pedidos ao decodificador; `videoReset` zera a contagem de desenhos sem o quadro certo;
+  // `videoFail` faz o quadro [mídia, índice a partir de 0] falhar; `waitVideo` espera não haver quadro pedido (até 30 s); `expectVideo` confere os desenhos sem o quadro certo e os bytes guardados.
+  | { videoHold: boolean }
+  | { videoReset: true }
+  | { videoFail: readonly [string, number] }
+  | { waitVideo: true }
+  | { expectVideo: { maxStale?: number; maxBytes?: number; maxDecodes?: number } }
+  // Troca o teto de memória das imagens de vídeo da janela (o do Worker das exportações é dele).
+  | { videoBudget: number }
   // Troca o teto de memória do Desfazer (bytes do modelo de undoMemory.ts) pela sonda window.probeUndoCeiling; null volta ao de fábrica. Espera o palco assentar (dois requestAnimationFrame).
   | { undoCeiling: number | null }
   // Confere a sonda: removed (linhas tiradas pelo teto) número ou [mínimo, máximo], warnings (avisos no Output) exato, withinCeiling (a soma cabe no teto ou só sobram passos atuais) e stepMaxFraction (todo passo medido <= f vezes o Snapshot inteiro).
@@ -2250,19 +2304,24 @@ type Action =
   // Compara o arquivo `a` (o que o Flush gravou: PNG, JPEG ou SVG) com a referência `b` (PNG ou JPEG) pela página de compare, numa janela escondida; grava o composto
   // (referência | arquivo | diferenças) em `screenshot` e falha o roteiro se os tamanhos diferem, se há mais de `max` pixels (padrão 0) fora de `tolerance` (só miolo), de `all`
   // (todos) ou de `smooth` (só lisos), ou se a diferença média por canal passa de `maxMean`.
-  | { compareImages: [string, string]; screenshot: string; tolerance?: number; all?: number; smooth?: number; max?: number; maxMean?: number }
+  | { compareImages: [string, string]; screenshot: string; tolerance?: number; all?: number; smooth?: number; max?: number; maxMean?: number; gifFrame?: number }
   // Toca o .swf que o Flush gravou (um arquivo de <pasta do roteiro>/files) no Ruffle numa janela de `size` px de conteúdo sobre `background` ('#rrggbb') e grava em `screenshot` a captura da página
   // depois do primeiro quadro (o mesmo desenho do Test Movie), para o `compareImages` contra o palco ou contra a captura do Export Image. Falha o roteiro se o Ruffle não desenha o primeiro quadro em 30 s.
   | { swfShot: string; size: [number, number]; background: string; screenshot: string }
   // A página do Export HTML Canvas numa janela à parte. `htmlCanvas`: o arquivo ("http:<nome>" serve a pasta files em http://127.0.0.1) ou "close". `size` = o tamanho
   // da área útil (px CSS), `dpr` = a densidade da tela (enableDeviceEmulation), `screenshot` grava a captura da página. Espera `CanvasPlayer.ready`.
   | { htmlCanvas: string; size?: [number, number]; dpr?: number; screenshot?: string; timeout?: number; files?: string; show?: boolean }
+  // Abre `count` vezes a página `file` (de <pasta do roteiro>/files), uma janela nova à mostra, muda e com exigência de gesto por vez, sem gravador: espera de 0,3 a 0,4 s, manda a tecla `key`
+  // (ou, com `auto`, abre sem gesto uma cópia com `auto` nos dados de som, como o Test Movie), olha por `look` ms e mede a abertura do som (soundCheck.ts, pageOpening). Grava cada uma em `report`,
+  // imprime o resumo e falha o roteiro se o som ficou mais de `maxOff` ms fora em alguma ou se alguma não abriu.
+  | { htmlCanvasOpenings: { file: string; count: number; key?: string; auto?: boolean; look: number; maxOff: number; report: string } }
   // Confere o layout da página aberta: a caixa do canvas (Fit to window = o palco inteiro com a proporção, centrado; senão 100%), o tamanho da tela de desenho = CSS × devicePixelRatio e o fundo do body = `background`.
   | { expectHtmlLayout: { fit: boolean; background: string; stage: [number, number] } }
   // O quadro da página (renderFrame) contra o do Export Image do documento da frente (sonda probeHtmlCanvas), quadro a quadro e em cada escala; falha se algum canal passa de `maxChannel`
   // (padrão 2) ou a média passa de `maxMean` (padrão 0,01). `report` (na pasta do roteiro) guarda a diferença por quadro; `side` grava (página | Export Image | diferença ×16) dos quadros pedidos.
-  // `in: 'testMovie'` compara a página da janela (ou da aba) do Test Movie, que tem de ser uma apresentação, no lugar da aberta por `htmlCanvas`.
-  | { htmlCanvasCompare: { scales: number[]; frames?: number[]; slides?: { ticks: number[] }; report: string; maxChannel?: number; maxMean?: number; side?: { frames: number[]; name: string }; dir: string; in?: 'page' | 'testMovie' } }
+  // `in: 'testMovie'` compara a página da janela (ou da aba) do Test Movie, que tem de ser uma apresentação, no lugar da aberta por `htmlCanvas`. `slides.captures` é a pasta (em files) com um PNG
+  // por nome de slide, comparado com o canvas da página.
+  | { htmlCanvasCompare: { scales: number[]; frames?: number[]; slides?: { ticks: number[]; captures?: string }; report: string; maxChannel?: number; maxMean?: number; side?: { frames: number[]; name: string }; dir: string; in?: 'page' | 'testMovie' } }
   // Uma apresentação aberta por `htmlCanvas` com `show: true` (a janela visível e com foco: o teclado de sendInputEvent e a tela cheia pedem foco): manda a tecla (`key`, no nome do Electron: Right, Left, Space, Home, End, Down, Enter,
   // Escape, F) ou o clique (`click`, num ponto do palco em px), espera o próximo desenho (a parada desenhada = a parada atual e ao menos um tique, no máximo 3 s) e confere o nome da tela parada (`expect`), o texto do canto
   // (`number`; null = a página não tem o canto) e a tela cheia (`fullscreen`); `screenshot` grava a captura da página. `in: 'testMovie'` age na página da janela (ou da aba) do Test Movie, que tem de ser uma
@@ -2290,7 +2349,7 @@ type Action =
   // `sound`: false = o arquivo não pode ter faixa de som; um objeto = decodifica o arquivo inteiro e compara com a mistura do documento até o último quadro do arquivo:
   // canais, comprimento (± 2 amostras), atraso (até `maxLag` amostras de 44,1 kHz) e erro RMS dividido pelo RMS da mistura (até `maxError`). Com `sync`, toca o arquivo
   // (ganho 0) e a hora em que o segundo som começa tem de estar a até `maxMs` da apresentação do quadro `frame`.
-  | { compareVideo: string; nfl: string; format: 'mp4' | 'webm'; size: [number, number]; fps: number; frames?: number; minFrames?: number; maxFrames?: number; sample?: number[]; maxMean: number; screenshot: string; frame?: number; sound?: false | { channels: 1 | 2; maxError: number; maxLag: number; sync?: { frame: number; maxMs: number } } };
+  | { compareVideo: string; nfl: string; format: 'mp4' | 'webm'; size: [number, number]; fps: number; frames?: number; minFrames?: number; maxFrames?: number; sample?: number[]; maxMean: number; screenshot: string; frame?: number; secondsPerSlide?: number; sound?: false | { channels: 1 | 2; maxError: number; maxLag: number; sync?: { frame: number; maxMs: number } } };
 
 /** A ação compareGif (ver Action). */
 async function compareGifAction(a: Extract<Action, { compareGif: [string, string] }>) {
@@ -2331,7 +2390,7 @@ async function compareVideoAction(a: Extract<Action, { compareVideo: string }>) 
     const bytes = await readFile(a.compareVideo);
     await loadPage(win, 'compare');
     const frame = a.frame ?? 1;
-    const input = { video: bytes.toString('base64'), nfl: await readFile(a.nfl, 'utf8'), nflName: a.nfl, format: a.format, size: a.size, sample: a.sample ?? null, frame, ...(a.sound ? { sound: a.sound } : {}) };
+    const input = { video: bytes.toString('base64'), nfl: await readFile(a.nfl, 'utf8'), nflName: a.nfl, format: a.format, size: a.size, sample: a.sample ?? null, frame, ...(a.secondsPerSlide !== undefined ? { secondsPerSlide: a.secondsPerSlide } : {}), ...(a.sound ? { sound: a.sound } : {}) };
     const r = await win.webContents.executeJavaScript(`window.runVideoCompare(${JSON.stringify(input)})`);
     await mkdir(dirname(a.screenshot), { recursive: true });
     await writeAtomic(a.screenshot, Buffer.from(r.composite.split(',')[1], 'base64'));
@@ -2500,6 +2559,7 @@ async function mcpClientAction(a: Extract<Action, { mcpClient: string }>) {
   const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
   delete env.FLUSH_ACTIONS;
   delete env.FLUSH_SCREENSHOT;
+  env.FLUSH_MCP_EXPECT = JSON.stringify(mcpExpectation(app.getVersion()));
   // `layer` (mid-edit e mid-drag): o índice da camada em que o retângulo do MCP entra (FLUSH_MCP_LAYER); sem ele, a atual.
   if (a.layer !== undefined) env.FLUSH_MCP_LAYER = String(a.layer);
   else delete env.FLUSH_MCP_LAYER;
@@ -2558,6 +2618,39 @@ async function drawCacheProbeAction(wc: WebContents, script: string, name: strin
   return wc.executeJavaScript(script);
 }
 
+/** As ações dos vídeos embutidos (ver Action), pela sonda window.probeVideo. */
+async function videoProbeAction(wc: WebContents, a: Extract<Action, { videoHold: boolean } | { videoReset: true } | { videoFail: readonly [string, number] } | { videoBudget: number } | { waitVideo: true } | { expectVideo: object }>) {
+  const run = async (script: string): Promise<unknown> => {
+    if (!(await wc.executeJavaScript('!!window.probeVideo'))) {
+      e2eFail('vídeo: a página não tem window.probeVideo (só existe em modo e2e, com ?e2e na URL)');
+      return null;
+    }
+    return wc.executeJavaScript(script);
+  };
+  const stats = async () => (await run('window.probeVideo.stats()')) as { stale: number; bytes: number; pending: number; decodes: number } | null;
+  if ('videoHold' in a) await run(`window.probeVideo.hold(${a.videoHold ? 'true' : 'false'})`);
+  else if ('videoReset' in a) await run('window.probeVideo.reset()');
+  else if ('videoFail' in a) await run(`window.probeVideo.fail(${JSON.stringify(a.videoFail[0])}, ${Number(a.videoFail[1])})`);
+  else if ('videoBudget' in a) await run(`window.probeVideo.budget(${Number(a.videoBudget)})`);
+  else if ('waitVideo' in a) {
+    const until = Date.now() + 30000;
+    for (;;) {
+      await sleep(100);
+      const got = await stats();
+      if (!got || got.pending === 0) return;
+      if (Date.now() > until) return e2eFail(`waitVideo: ${got.pending} quadro(s) ainda pedidos depois de 30 s`);
+    }
+  } else {
+    const got = await stats();
+    if (!got) return;
+    const { maxStale, maxBytes, maxDecodes } = a.expectVideo as { maxStale?: number; maxBytes?: number; maxDecodes?: number };
+    if (maxStale !== undefined && got.stale > maxStale) e2eFail(`expectVideo: ${got.stale} desenho(s) sem o quadro certo, máximo ${maxStale}`);
+    if (maxBytes !== undefined && got.bytes > maxBytes) e2eFail(`expectVideo: ${got.bytes} bytes guardados, máximo ${maxBytes}`);
+    if (maxDecodes !== undefined && got.decodes > maxDecodes) e2eFail(`expectVideo: ${got.decodes} imagem(ns) decodificada(s), máximo ${maxDecodes}`);
+    console.log(`expectVideo: ${JSON.stringify(got)}`);
+  }
+}
+
 /** Roda `script` na página; sem window.probeUndoCeiling (página sem `?e2e`) falha o roteiro com mensagem clara e devolve null. */
 async function undoCeilingProbeAction(wc: WebContents, script: string, name: string): Promise<unknown> {
   const has = await wc.executeJavaScript('!!window.probeUndoCeiling');
@@ -2605,7 +2698,7 @@ async function exportProbeAction(wc: WebContents, script: string, name: string):
 }
 
 interface ExportProbeRead {
-  runs: { path: string; kind: string; origin: 'ui' | 'mcp'; frames: number; complete: boolean; bytes: number; frameHashes: string[]; marks?: Record<string, number> }[];
+  runs: { path: string; kind: string; origin: 'ui' | 'mcp'; frames: number; complete: boolean; bytes: number; frameHashes: string[]; marks?: Record<string, number>; videoDecodes?: number }[];
   workersStarted: number;
   workersTerminated: number;
   workersAlive: number;
@@ -2624,7 +2717,7 @@ async function expectExportAction(wc: WebContents, want: Extract<Action, { expec
     await new Promise((r) => setTimeout(r, 100));
   }
   const last = got.runs.at(-1);
-  const summary = `${got.runs.length} exportação(ões); última: ${last ? `${last.kind} (${last.origin}) pelo ${last.path}, ${last.frames} quadros, completa ${last.complete}, ${last.bytes} bytes, ${last.frameHashes.length} hashes` : 'nenhuma'}; Workers: ${got.workersStarted} criados, ${got.workersTerminated} terminados, ${got.workersAlive} vivos; janelas de progresso: ${got.windows.length ? got.windows.map((w) => `"${w}"`).join(', ') : 'nenhuma'}`;
+  const summary = `${got.runs.length} exportação(ões); última: ${last ? `${last.kind} (${last.origin}) pelo ${last.path}, ${last.frames} quadros, completa ${last.complete}, ${last.bytes} bytes, ${last.frameHashes.length} hashes` : 'nenhuma'}; Workers: ${got.workersStarted} criados, ${got.workersTerminated} terminados, ${got.workersAlive} vivos; janelas de progresso: ${got.windows.length ? got.windows.map((w) => `"${w}"`).join(', ') : 'nenhuma'}${last?.videoDecodes === undefined ? '' : `; ${last.videoDecodes} imagens de vídeo decodificadas`}`;
   console.log(`expectExport: ${summary}`);
   // Os instantes da última exportação, em ms desde o começo dela (o custo fixo do Worker).
   const t0 = last?.marks?.start;
@@ -2650,6 +2743,11 @@ async function expectExportAction(wc: WebContents, want: Extract<Action, { expec
   if (want.frames !== undefined) {
     const [lo, hi] = Array.isArray(want.frames) ? want.frames : [want.frames, want.frames];
     if (!(last.frames >= lo && last.frames <= hi)) e2eFail(`expectExport: ${last.frames} quadros, esperado ${Array.isArray(want.frames) ? `de ${lo} a ${hi}` : lo} (${summary})`);
+  }
+  if (want.videoDecodes !== undefined) {
+    const [lo, hi] = Array.isArray(want.videoDecodes) ? want.videoDecodes : [want.videoDecodes, want.videoDecodes];
+    const n = last.videoDecodes;
+    if (n === undefined || n < lo || n > hi) e2eFail(`expectExport: ${n ?? 'nenhuma'} imagem(ns) de vídeo decodificada(s), esperado de ${lo} a ${hi} (${summary})`);
   }
   if (want.workersAlive !== undefined && got.workersAlive !== want.workersAlive) e2eFail(`expectExport: ${got.workersAlive} Workers vivos, esperado ${want.workersAlive} (${summary})`);
   if (want.sameFramesAs !== undefined) {
@@ -2756,41 +2854,56 @@ async function onHtmlPage<T>(code: string, where: 'page' | 'testMovie' = 'page')
   return target ? ((await target.wc.executeJavaScript(code)) as T) : null;
 }
 
+/**
+ * Uma janela nova para a página exportada `file` ("http:<caminho>" serve a pasta `files` em http://127.0.0.1), muda, com os `scripts` antes do código da página. `gesture`: a saída de som só abre
+ * depois de um gesto, como num navegador (o padrão do Electron não tem a exigência).
+ */
+async function openPageWindow(file: string, o: { size: [number, number]; show?: boolean; gesture: boolean; scripts: readonly string[]; files?: string; ready: (win: BrowserWindow) => void }): Promise<BrowserWindow> {
+  const [width, height] = o.size;
+  const win = new BrowserWindow({ show: false, useContentSize: true, width, height, webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false, autoplayPolicy: o.gesture ? 'document-user-activation-required' : 'no-user-gesture-required' } });
+  o.ready(win);
+  // A janela muda para nada sair no alto-falante: a gravação é tirada antes da saída.
+  win.webContents.setAudioMuted(true);
+  await win.loadURL('about:blank');
+  win.webContents.debugger.attach();
+  await win.webContents.debugger.sendCommand('Page.enable');
+  for (const source of o.scripts) await win.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source });
+  if (o.show) {
+    win.show();
+    win.focus();
+  }
+  if (file.startsWith('http:')) {
+    const { port } = await htmlServer(o.files ?? dirname(file.slice(5)));
+    await win.loadURL(`http://127.0.0.1:${port}/${encodeURIComponent(file.slice(5).split(/[\\/]/).pop()!)}`);
+  } else await win.loadFile(file);
+  return win;
+}
+
+/** Espera `CanvasPlayer.ready`. */
+async function pageReady(win: BrowserWindow, timeout: number): Promise<void> {
+  const limit = Date.now() + timeout;
+  for (;;) {
+    const status = (await win.webContents.executeJavaScript('window.CanvasPlayer ? (window.CanvasPlayer.ready ? "ready" : "error:" + window.CanvasPlayer.error) : "wait"')) as string;
+    if (status === 'ready') return;
+    if (status.startsWith('error:')) throw new Error(`a página não abriu o filme: ${status.slice(6)}`);
+    if (Date.now() > limit) throw new Error('CanvasPlayer.ready não veio no prazo');
+    await sleep(50);
+  }
+}
+
 async function htmlCanvasAction(a: Extract<Action, { htmlCanvas: string }>) {
   if (htmlPage && !htmlPage.isDestroyed()) htmlPage.destroy();
   htmlPage = null;
   if (a.htmlCanvas === 'close') return;
   const [w, h] = a.size ?? [800, 600];
-  // Com a exigência de gesto do navegador (o padrão do Electron não a tem) e a janela muda: a gravação é tirada antes da saída.
-  const win = new BrowserWindow({ show: false, useContentSize: true, width: w, height: h, webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false, autoplayPolicy: 'document-user-activation-required' } });
-  htmlPage = win;
   try {
-    win.webContents.setAudioMuted(true);
     // O contador entra antes do código da página.
-    await win.loadURL('about:blank');
-    win.webContents.debugger.attach();
-    await win.webContents.debugger.sendCommand('Page.enable');
-    await win.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_CONTEXT_COUNTER });
-    if (a.show) {
-      win.show();
-      win.focus();
-    }
-    if (a.htmlCanvas.startsWith('http:')) {
-      const { port } = await htmlServer(a.files ?? dirname(a.htmlCanvas.slice(5)));
-      await win.loadURL(`http://127.0.0.1:${port}/${encodeURIComponent(a.htmlCanvas.slice(5).split(/[\\/]/).pop()!)}`);
-    } else await win.loadFile(a.htmlCanvas);
+    const win = await openPageWindow(a.htmlCanvas, { size: [w, h], show: a.show, gesture: true, scripts: [PAGE_CONTEXT_COUNTER], files: a.files, ready: (created) => (htmlPage = created) });
     if (a.dpr !== undefined) {
       win.webContents.enableDeviceEmulation({ screenPosition: 'desktop', screenSize: { width: w, height: h }, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: a.dpr, viewSize: { width: w, height: h }, scale: 1 });
       await win.webContents.executeJavaScript("window.dispatchEvent(new Event('resize'))");
     }
-    const limit = Date.now() + (a.timeout ?? 30000);
-    for (;;) {
-      const status = (await win.webContents.executeJavaScript('window.CanvasPlayer ? (window.CanvasPlayer.ready ? "ready" : "error:" + window.CanvasPlayer.error) : "wait"')) as string;
-      if (status === 'ready') break;
-      if (status.startsWith('error:')) throw new Error(`a página não abriu o filme: ${status.slice(6)}`);
-      if (Date.now() > limit) throw new Error('CanvasPlayer.ready não veio no prazo');
-      await sleep(50);
-    }
+    await pageReady(win, a.timeout ?? 30000);
     await sleep(150);
     console.log(`htmlCanvas ${a.htmlCanvas}: pronta, ${await win.webContents.executeJavaScript('JSON.stringify(window.CanvasPlayer.layout())')}`);
     if (a.screenshot) {
@@ -2802,6 +2915,68 @@ async function htmlCanvasAction(a: Extract<Action, { htmlCanvas: string }>) {
   } catch (err) {
     e2eFail(`htmlCanvas: ${(err as Error).message}`);
   }
+}
+
+/** A cópia da página que abre a saída de som sem esperar um gesto, como a do Test Movie. */
+async function autoSoundCopy(file: string): Promise<string> {
+  const html = await readFile(file, 'utf8');
+  const data = new RegExp(`(<script type="application/json" id="${HTML_MOVIE_SCRIPT_ID}">)(.*?)(</script>)`, 's');
+  if (!data.test(html)) throw new Error(`${file} não tem os dados do filme`);
+  const copy = file.replace(/\.html$/, '-auto.html');
+  await writeAtomic(
+    copy,
+    html.replace(data, (_, open: string, json: string, close: string) => {
+      const movie = JSON.parse(json) as { sound?: { auto?: true } };
+      if (!movie.sound) throw new Error(`${file} não tem som`);
+      movie.sound.auto = true;
+      return `${open}${scriptSafeJson(movie)}${close}`;
+    }),
+  );
+  return copy;
+}
+
+async function htmlCanvasOpeningsAction(main: WebContents, a: Extract<Action, { htmlCanvasOpenings: unknown }>['htmlCanvasOpenings']) {
+  const file = a.auto ? await autoSoundCopy(a.file) : a.file;
+  const openings: (PageOpening | null)[] = [];
+  for (let n = 0; n < a.count; n++) {
+    let win: BrowserWindow | null = null;
+    try {
+      win = await openPageWindow(file, { size: [800, 600], show: true, gesture: !a.auto, scripts: [PAGE_OPENING_LOG], ready: (created) => (win = created) });
+      await pageReady(win, 30000);
+      if (!a.auto) {
+        // Uma espera sorteada: o gesto cai em pontos diferentes do passo da saída.
+        await sleep(300 + Math.random() * 100);
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: a.key ?? 'A' });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: a.key ?? 'A' });
+      }
+      await sleep(a.look);
+      const log = (await win.webContents.executeJavaScript('window.__nfOpening')) as { key: number | null; created: number | null; turns: OpeningTurn[] };
+      const gesture = a.auto ? log.created : log.key;
+      openings.push(gesture === null ? null : pageOpening(gesture, log.turns));
+    } catch (err) {
+      e2eFail(`htmlCanvasOpenings: ${(err as Error).message}`);
+      return;
+    } finally {
+      win?.destroy();
+    }
+  }
+  await mkdir(dirname(a.report), { recursive: true });
+  await writeAtomic(a.report, JSON.stringify(openings, null, 1));
+  const measured = openings.filter((o): o is PageOpening => o !== null);
+  const failed = openings.length - measured.length;
+  if (failed > 0 && (await noSoundOutput(main))) throw new E2eSkip('sem saída de som');
+  if (failed > 0) e2eFail(`htmlCanvasOpenings: ${failed} abertura(s) sem som aberto ou sem leitura firme`);
+  if (measured.length === 0) return;
+  const sorted = (values: number[]) => values.sort((x, y) => x - y);
+  const at = (values: readonly number[], share: number) => values[Math.min(values.length - 1, Math.floor(values.length * share))]!;
+  const off = sorted(measured.map((o) => o.off));
+  const wait = sorted(measured.map((o) => o.wait));
+  const out = off.filter((v) => Math.abs(v) > a.maxOff).length;
+  console.log(
+    `htmlCanvasOpenings: ${openings.length} aberturas: fora mín/p50/máx ${[off[0]!, at(off, 0.5), at(off, 1)].map((v) => v.toFixed(2)).join('/')} ms; ${out} acima de ${a.maxOff} ms; ` +
+      `gesto ao som mín/p50/p95/máx ${[wait[0]!, at(wait, 0.5), at(wait, 0.95), at(wait, 1)].map((v) => v.toFixed(0)).join('/')} ms; ${measured.reduce((n, o) => n + o.redone, 0)} refeitas`,
+  );
+  if (out > 0) e2eFail(`htmlCanvasOpenings: ${out} abertura(s) com o som mais de ${a.maxOff} ms fora`);
 }
 
 /** O layout da página contra a regra: a caixa do canvas, a tela de desenho em px do dispositivo e o fundo do corpo. */
@@ -2879,7 +3054,8 @@ async function htmlCanvasCompareAction(main: WebContents, a: Extract<Action, { h
   const total = await onHtmlPage<number>('window.CanvasPlayer.state().total', where);
   if (total === null) return;
   // Numa apresentação (`slides`): cada parada × tique (a página renderSlide, a sonda slide); senão cada quadro do filme.
-  const stops = a.slides ? await main.executeJavaScript('window.probeHtmlCanvas.slides().stops.length') as number : 0;
+  const stopNames = a.slides ? await main.executeJavaScript('window.probeHtmlCanvas.slides().stops') as string[] : [];
+  const stops = stopNames.length;
   const frames = a.slides ? a.slides.ticks : a.frames ?? Array.from({ length: total }, (_, k) => k);
   const maxChannel = a.maxChannel ?? 2;
   const maxMean = a.maxMean ?? 0.01;
@@ -2902,6 +3078,17 @@ async function htmlCanvasCompareAction(main: WebContents, a: Extract<Action, { h
           const d = diffImages(page, refFrame);
           rows.push({ frame: k, ...(a.slides ? { stop } : {}), scale, width: page.width, height: page.height, differing: d.differing, maxChannel: d.maxChannel, mean: d.mean });
           if (d.maxChannel > maxChannel || d.mean > maxMean) e2eFail(`htmlCanvasCompare: ${what} a ${scale}x: ${d.differing} pixels diferentes, canal até ${d.maxChannel} (máximo ${maxChannel}), média ${d.mean.toFixed(4)} (máximo ${maxMean})`);
+          // `captures`: o PNG que o MCP deu para o slide desta parada é o canvas da página, na escala 1: `<slide>.png` no tique 0 e, se existir, `<slide>-f<quadro>.png` no tique quadro − 1.
+          const captured = a.slides?.captures && scale === 1 ? join(a.slides.captures, k === 0 ? `${stopNames[stop]}.png` : `${stopNames[stop]}-f${k + 1}.png`) : null;
+          if (captured && (k === 0 || existsSync(captured))) {
+            const shot = decodePng(new Uint8Array(await readFile(captured)), (b) => new Uint8Array(inflateSync(b)));
+            if (shot.width !== page.width || shot.height !== page.height) e2eFail(`htmlCanvasCompare: ${what}: a captura tem ${shot.width}x${shot.height} e a página ${page.width}x${page.height}`);
+            else {
+              const c = diffImages(page, shot);
+              if (c.maxChannel > maxChannel || c.mean > maxMean) e2eFail(`htmlCanvasCompare: ${what}: a captura de ${stopNames[stop]} tem ${c.differing} pixels diferentes da página, canal até ${c.maxChannel}`);
+              else console.log(`htmlCanvasCompare: captura de ${stopNames[stop]} contra a página, pior canal ${c.maxChannel}`);
+            }
+          }
           if (a.side && a.side.frames.includes(k)) {
             const part = a.slides ? `-p${stop + 1}-t${String(k).padStart(2, '0')}` : `-f${String(k + 1).padStart(2, '0')}`;
             const file = join(a.dir, `${a.side.name}${part}${scale === 1 ? '' : `-x${scale}`}.png`);
@@ -2938,6 +3125,11 @@ async function htmlSlideAction(a: Extract<Action, { htmlSlide: unknown }>['htmlS
     e2eFail('htmlSlide: a página aberta não é uma apresentação');
     return;
   }
+  // A entrada chega à página depois de alguns ms: ela conta o que recebeu, e o passo só lê o desenho seguinte quando a contagem sobe.
+  const COUNT = "(() => { if (window.__nfInput === undefined) { window.__nfInput = 0; for (const t of ['keydown', 'mousedown']) window.addEventListener(t, () => void window.__nfInput++, true); } return window.__nfInput; })()";
+  // Em tela cheia o Esc fica com o navegador: a página não recebe a tecla.
+  const counted = (a.key !== undefined && !(a.key === 'Escape' && before.slides.fullscreen)) || a.click !== undefined;
+  const received = counted ? ((await wc.executeJavaScript(COUNT)) as number) : 0;
   if (a.key !== undefined) {
     wc.sendInputEvent({ type: 'keyDown', keyCode: a.key });
     wc.sendInputEvent({ type: 'keyUp', keyCode: a.key });
@@ -2956,6 +3148,17 @@ async function htmlSlideAction(a: Extract<Action, { htmlSlide: unknown }>['htmlS
     await sendHtmlPointer(wc, 'mouseUp', x, y);
   }
   // O próximo desenho: a parada desenhada é a atual e passou ao menos um tique (a página repinta no tique seguinte à tecla), no máximo 3 s.
+  if (counted) {
+    const arrive = Date.now() + 1000;
+    while (((await wc.executeJavaScript(COUNT)) as number) === received) {
+      if (Date.now() > arrive) {
+        e2eFail(`htmlSlide: ${a.key !== undefined ? `a tecla ${a.key}` : 'o clique'} não chegou à página`);
+        break;
+      }
+      await sleep(5);
+    }
+    before.slides = (await onHtmlPage<SlideState>('window.CanvasPlayer.state()', where))!.slides!;
+  }
   const limit = Date.now() + 3000;
   let now = before.slides;
   for (;;) {
@@ -3082,7 +3285,15 @@ async function swfShotAction(a: Extract<Action, { swfShot: string }>) {
 
 /** A ação compareImages (ver Action). */
 async function compareImagesAction(a: Extract<Action, { compareImages: [string, string] }>) {
-  const [ours, refImage] = a.compareImages;
+  const [given, refImage] = a.compareImages;
+  let ours = given;
+  // `gifFrame`: o quadro (de 1) do GIF gravado, composto como um tocador o mostra, vai para <gif>.fNNN.png e é ele que se compara.
+  if (a.gifFrame !== undefined) {
+    const composed = composeGifFrames(readGif(new Uint8Array(await readFile(given))))[a.gifFrame - 1];
+    if (!composed) return e2eFail(`compareImages: ${given} não tem o quadro ${a.gifFrame}`);
+    ours = `${given}.f${String(a.gifFrame).padStart(3, '0')}.png`;
+    await writeAtomic(ours, pngOf(overBackground(composed, '#ffffff')));
+  }
   const url = async (path: string) => `data:${mimeOf(path)};base64,${(await readFile(path)).toString('base64')}`;
   const win = new BrowserWindow({ show: false, webPreferences: { contextIsolation: true, sandbox: true } });
   try {
@@ -3135,9 +3346,12 @@ async function expectDialogLayoutAction(wc: Electron.WebContents, a: Extract<Act
 interface PageSoundTimes {
   origin: number;
   since: number;
+  lead: number;
   fps: number;
   total: number;
   visits?: { at: number; from: number }[];
+  /** A diferença em vigor entre os relógios (s). */
+  offset?: number;
 }
 
 interface ExpectSound {
@@ -3198,13 +3412,16 @@ async function expectSoundAction(wc: Electron.WebContents, want: ExpectSound) {
   let source = wc;
   let page: PageSoundTimes | null = null;
   const PAGE_SOUND_STATE =
-    "(() => { const s = window.CanvasPlayer.state(); return s.sound && s.sound.on ? { origin: s.sound.origin, since: s.sound.since, visits: s.sound.visits, total: s.total, fps: JSON.parse(document.getElementById('nf-movie').textContent).frameRate } : null; })()";
+    "(() => { const s = window.CanvasPlayer.state(); return s.sound && s.sound.on ? { origin: s.sound.origin, since: s.sound.since, lead: s.sound.lead, offset: s.sound.offset, visits: s.sound.visits, total: s.total, fps: JSON.parse(document.getElementById('nf-movie').textContent).frameRate } : null; })()";
   if (want.in === 'page') {
     if (want.playhead || want.minSkipped !== undefined) return e2eFail('expectSound: playhead e minSkipped não valem com in: page');
     if (!htmlPage || htmlPage.isDestroyed()) return e2eFail('expectSound: a página do Export HTML Canvas não está aberta');
     source = htmlPage.webContents;
     page = (await source.executeJavaScript(PAGE_SOUND_STATE)) as PageSoundTimes | null;
-    if (!page) return e2eFail('expectSound: o som da página não abriu');
+    if (!page) {
+      if (await noSoundOutput(wc)) throw new E2eSkip('sem saída de som');
+      return e2eFail('expectSound: o som da página não abriu');
+    }
   }
   if (want.in === 'testMovie') {
     recordMovieSound = false;
@@ -3215,15 +3432,22 @@ async function expectSoundAction(wc: Electron.WebContents, want: ExpectSound) {
     // Uma apresentação é a página do player: os instantes saem dela.
     if (testMovie.slidesId !== null) {
       page = (await source.executeJavaScript(PAGE_SOUND_STATE)) as PageSoundTimes | null;
-      if (!page) return e2eFail('expectSound: o som da apresentação não abriu');
+      if (!page) {
+        if (await noSoundOutput(wc)) throw new E2eSkip('sem saída de som');
+        return e2eFail('expectSound: o som da apresentação não abriu');
+      }
     }
   }
-  const rec = (await source.executeJavaScript('window.probeSound.stop()')) as { rateHz: number; startTime: number; left: string; right: string; lost: [number, number][]; shown: [number, number][] };
+  const rec = (await source.executeJavaScript('window.probeSound.stop()').catch(async (error: unknown) => {
+    if (await noSoundOutput(wc)) throw new E2eSkip('sem saída de som');
+    throw error;
+  })) as { rateHz: number; startTime: number; left: string; right: string; lost: [number, number][]; shown: [number, number][]; latency?: number; difference?: number | null; marked?: number | null; firstTurn?: number | null; slack?: number | null; step?: number };
   const floats = (text: string) => {
     const bytes = new Uint8Array(Buffer.from(text, 'base64'));
     return new Float32Array(bytes.buffer, 0, bytes.length / 4);
   };
   const recorded = [floats(rec.left), floats(rec.right)] as const;
+  if ((want.sounds?.length || want.bursts) && soundBursts(recorded, rec.rateHz) === 0 && (await noSoundOutput(wc))) throw new E2eSkip('sem saída de som');
   if (rec.lost.length) console.log(`expectSound: ${rec.lost.reduce((n, [a, b]) => n + b - a, 0)} amostra(s) perdida(s) na gravação`);
   if (want.save) await writeAtomic(want.save, wavBytes(recorded[0], recorded[1], rec.rateHz));
   if (want.bursts) {
@@ -3238,27 +3462,70 @@ async function expectSoundAction(wc: Electron.WebContents, want: ExpectSound) {
     if (!wav) return e2eFail(`expectSound: ${path} não é um WAV`);
     files.set(name, wav);
   }
+  if (page?.offset !== undefined && rec.difference != null) {
+    // A da abertura também: os sons marcados com ela não mudam quando a página a troca.
+    for (const offset of [rec.marked ?? page.offset, page.offset]) {
+      const off = (offset - rec.difference) * 1000;
+      console.log(`expectSound: a diferença dos relógios na página está a ${off.toFixed(2)} ms da medida na gravação`);
+      if (Math.abs(off) > 5) e2eFail(`expectSound: a página ligou os relógios ${off.toFixed(1)} ms fora`);
+    }
+  }
   const lap = want.lap;
   const origin0 = page?.origin ?? 0;
   const visits = page?.visits?.map((v) => ({ at: v.at - origin0, from: v.from - origin0 }));
   if (visits) console.log(`expectSound: chegadas (imagem/som, s) ${visits.map((v) => `${v.at.toFixed(3)}/${v.from.toFixed(3)}`).join(' ')}`);
-  let sounds: readonly ExpectedSound[] = lap
-    ? Array.from({ length: lap.count }, (_, k) => want.sounds!.map((s) => ({ ...s, at: s.at + k * lap.seconds }))).flat()
-    : slideVisitSounds(want.sounds, visits ?? []);
-  // A saída só abre no gesto: o que já tinha passado não se ouve.
-  if (page) {
-    const since = page.since - page.origin;
-    // O motor começa o som que entra no meio numa amostra inteira do arquivo: a agenda esperada arredonda o ponto do mesmo jeito.
-    sounds = audibleFrom(sounds, since).map((s) => {
-      if (s.at !== since) return s;
-      const rate = SOUND_RATE_HZ[soundRateCode(files.get(s.file)!.rateHz)];
-      return { ...s, from: Math.round(s.from * rate) / rate };
-    });
+  const since = page ? page.since - page.origin : 0;
+  let cuts: readonly (readonly [number, number])[] = [];
+  if (visits) {
+    const arrivals = arrivalCuts(visits, since, { latency: rec.latency ?? 0, lead: page!.lead });
+    console.log(`expectSound: atraso da saída ${(rec.latency ?? 0).toFixed(3)} s, corte até ${arrivals.limit.toFixed(3)} s depois da imagem`);
+    if (arrivals.slow) throw new E2eSkip(`a saída de som é lenta demais para medir (atraso de ${(rec.latency ?? 0).toFixed(3)} s)`);
+    if (arrivals.problem) e2eFail(`expectSound: ${arrivals.problem}`);
+    cuts = arrivals.cuts;
   }
-  const expected = mixExpected(sounds, files, rec.rateHz);
-  // O corte pedido por um avanço só sai entre a imagem da chegada e o primeiro instante que a saída ainda aceita.
-  const cuts = (visits ?? []).filter((v) => v.from - v.at < 0.2).map((v) => [v.at, v.from] as const);
-  const result = compareRecording(recorded, expected, rec.rateHz, sounds.flatMap((s) => [s.at, s.at + s.seconds]), [...(want.ignore ?? []), ...cuts], rec.lost, visits && page ? Math.round((page.origin - rec.startTime) * rec.rateHz) : undefined);
+  if (page && rec.slack != null) {
+    const ms = (s: number): string => (s * 1000).toFixed(1);
+    console.log(`expectSound: antecedência ${ms(page.lead)} ms; menor folga ${ms(rec.slack)} ms; passo ${ms(rec.step ?? 0)} ms`);
+    // Numa saída lenta, um som de slide pedido a menos de um passo do instante marcado pode perder o começo.
+    if (visits && page.lead > SOUND_LEAD && rec.slack < (rec.step ?? 0) - 0.0001) e2eFail(`expectSound: um som foi pedido ${ms(rec.slack)} ms antes do instante marcado, menos que o passo de ${ms(rec.step ?? 0)} ms da saída`);
+  }
+  const fileRate = (file: string): number => SOUND_RATE_HZ[soundRateCode(files.get(file)!.rateHz)];
+  /** O que se espera ouvir, com o som da primeira imagem começando `delay` s depois da origem. */
+  const soundsAt = (delay: number): readonly ExpectedSound[] => {
+    const list: readonly ExpectedSound[] = lap
+      ? Array.from({ length: lap.count }, (_, k) => want.sounds!.map((s) => ({ ...s, at: s.at + k * lap.seconds }))).flat()
+      : slideVisitSounds(visits ? fromFirstTurn(want.sounds!, delay) : want.sounds!, visits ?? [], page?.lead);
+    if (!page) return list;
+    // A saída só abre no gesto: o que já tinha passado não se ouve. O motor começa o som que entra no meio numa amostra inteira do arquivo: a
+    // agenda esperada arredonda o ponto do mesmo jeito.
+    return audibleFrom(list, since).map((s) => (s.at !== since ? s : { ...s, from: Math.round(s.from * fileRate(s.file)) / fileRate(s.file) }));
+  };
+  const near = visits && page ? Math.round((page.origin - rec.startTime) * rec.rateHz) : undefined;
+  const compare = (delay: number, shift: number) => {
+    const list = soundsAt(delay);
+    const expected = mixExpected(shiftLateStart(list, shift, rec.rateHz), files, rec.rateHz);
+    // Os começos e fins são os do som inteiro: a emenda do trecho deslocado não ganha a folga deles.
+    return { sounds: list, result: compareRecording(recorded, expected, rec.rateHz, list.flatMap((s) => [s.at, s.at + s.seconds]), [...(want.ignore ?? []), ...cuts], rec.lost, near) };
+  };
+  let found = compare(0, 0);
+  if (!found.result.ok && visits && page) {
+    // O atraso que a medida explica, e só ele: a amostra inteira do som que entrou atrasado e a primeira volta da página (±12 amostras: o relógio oscila).
+    const most = Math.max(0, ...found.sounds.filter((s) => s.late).map((s) => Math.ceil(rec.rateHz / (2 * fileRate(s.file)))));
+    const shifts = [0, ...Array.from({ length: most }, (_, k) => [k + 1, -(k + 1)]).flat()];
+    const first = rec.firstTurn == null ? 0 : rec.firstTurn - page.origin;
+    const delays = [0, ...(first > 0 && first <= 0.02 ? [0, ...Array.from({ length: 12 }, (_, k) => [k + 1, -(k + 1)]).flat()].map((k) => first + k / rec.rateHz) : [])];
+    search: for (const delay of delays) {
+      for (const shift of shifts) {
+        if (delay === 0 && shift === 0) continue;
+        const tried = compare(delay, shift);
+        if (!tried.result.ok) continue;
+        found = tried;
+        console.log(`expectSound: casa com o som da primeira imagem ${(delay * 1000).toFixed(2)} ms depois da origem e o som atrasado deslocado de ${shift} amostra(s)`);
+        break search;
+      }
+    }
+  }
+  const { sounds, result } = found;
   console.log(`expectSound: ${want.sounds.length} som(ns), ${(recorded[0].length / rec.rateHz).toFixed(2)} s gravados, deslocamento ${result.offsetSamples}, pior janela ${(result.worstWindowError * 100).toFixed(2)}% aos ${result.worstWindowAt.toFixed(3)} s`);
   if (!result.ok) e2eFail(`expectSound: ${result.problem}`);
   const origin = rec.startTime + result.offsetSamples / rec.rateHz;
@@ -3782,7 +4049,10 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
   const perfPhases: PerfPhase[] = [];
   // As variáveis de edição do documento de estresse gerado ({midLayer}, {bucketPoint}, {editStroke}) só se conhecem depois de gerá-lo: trocam-se nas ações seguintes.
   let editVars: Record<string, unknown> | null = null;
-  for (const original of actions) {
+  // O `ifMissingFont` põe as ações dele logo depois de si.
+  const queue = [...actions];
+  for (let next = 0; next < queue.length; next++) {
+    const original = queue[next]!;
     const action: Action = editVars ? substituteVars<Action>(original, editVars) : original;
     if ('comment' in action) {
       continue;
@@ -3835,6 +4105,8 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
         await writeAtomic(action.stageCanvas, png);
         await writeAtomic(action.copyTo, png);
       }
+    } else if ('videoHold' in action || 'videoReset' in action || 'videoFail' in action || 'videoBudget' in action || 'waitVideo' in action || 'expectVideo' in action) {
+      await videoProbeAction(wc, action);
     } else if ('drawCacheReset' in action) {
       await drawCacheProbeAction(wc, 'window.probeDrawCache.reset()', 'drawCacheReset');
     } else if ('expectDrawCache' in action) {
@@ -4034,6 +4306,8 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       await swfShotAction(action);
     } else if ('htmlCanvas' in action) {
       await htmlCanvasAction(action);
+    } else if ('htmlCanvasOpenings' in action) {
+      await htmlCanvasOpeningsAction(wc, action.htmlCanvasOpenings);
     } else if ('expectHtmlLayout' in action) {
       await expectHtmlLayoutAction(action.expectHtmlLayout);
     } else if ('htmlCanvasCompare' in action) {
@@ -4083,7 +4357,10 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       recordMovieSound = action.recordSound === 'testMovie';
       if (!recordMovieSound) {
         wc.setAudioMuted(true);
-        await wc.executeJavaScript('window.probeSound.start()');
+        await wc.executeJavaScript('window.probeSound.start()').catch(async (error: unknown) => {
+          if (await noSoundOutput(wc)) throw new E2eSkip('sem saída de som');
+          throw error;
+        });
       }
     } else if ('expectSound' in action) {
       await expectSoundAction(wc, action.expectSound);
@@ -4719,6 +4996,13 @@ async function playActions(win: BrowserWindow, actions: Action[]) {
       else sendView(wc, { type: 'mouseUp', ...to, button: 'left', clickCount: 1, modifiers });
     } else if ('hideFonts' in action) {
       setHiddenFontFamilies(action.hideFonts);
+      // A página também sabe, para a janela Font Mapping abrir pelas escondidas de propósito (vale depois do `reload`).
+      await wc.executeJavaScript(`window.sessionStorage.setItem('e2e.hiddenFonts', ${JSON.stringify(JSON.stringify(action.hideFonts))})`);
+    } else if ('needsFonts' in action) {
+      const absent = await absentFontFamilies(action.needsFonts);
+      if (absent.length) throw new E2eSkip(`${action.why} (faltam ${absent.join(', ')})`);
+    } else if ('ifMissingFont' in action) {
+      if ((await absentFontFamilies([action.ifMissingFont])).length) queue.splice(next + 1, 0, ...action.do);
     } else if ('reload' in action) {
       const loaded = new Promise<void>((r) => wc.once('did-finish-load', () => r()));
       wc.reload();

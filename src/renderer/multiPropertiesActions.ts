@@ -26,7 +26,7 @@ export interface MultiPropertiesDeps {
   /** Mostra um documento sem passo e sem asterisco (Stage Preview e Cancel). */
   readonly show: (doc: Doc) => void;
   readonly commit: (action: StepAction, doc: Doc, before: CheckpointBefore) => void;
-  /** Aplica `f` ao documento de todos os passos do Desfazer. */
+  /** Aplica `f` ao documento de todos os passos do Desfazer: o que o Cancel deixa dos Stage Previews não é um passo e não volta. */
   readonly rewriteHistory: (f: (doc: Doc) => Doc) => void;
   readonly close: () => void;
 }
@@ -45,15 +45,15 @@ export function multiPropertiesDialog(
     let next = deps.doc();
     let from = next;
     let anyFieldOn = false;
-    let keptWriter: ((doc: Doc) => Doc) | null = null;
     if (answer.kind === 'bitmaps') {
       const invalid = multiBitmapInvalid(answer.form);
       if (invalid) return invalid === 'range' ? QUALITY_RANGE_TEXT : QUALITY_INTEGER_TEXT;
       const forms = keptBitmapForms(previews, answer.form);
       anyFieldOn = forms.some((f) => f.smoothingOn || f.compressionOn);
-      keptWriter = bitmapFormsWriter(target.ids, forms);
+      // O passo parte da abertura da janela: o Desfazer devolve os N bitmaps, também os que um Stage Preview já tinha mudado. No original
+      // eles não voltam; aqui é como na janela de um bitmap só.
       from = opening();
-      next = keptWriter(from);
+      next = bitmapFormsWriter(target.ids, forms)(from);
     } else if (answer.kind === 'sounds') {
       anyFieldOn = answer.form.compressionOn;
       next = applyMultiSound(from, target.ids, answer.form);
@@ -64,8 +64,6 @@ export function multiPropertiesDialog(
     deps.close();
     // Todo OK grava a linha, mesmo sem mudança; o asterisco, só em alguns.
     deps.commit('library.multiProperties', next, { doc: from, ...(multiMarksDocument(target, anyFieldOn) ? {} : { keepsFile: true as const }) });
-    // Depois do passo, para pegar também ele: o Desfazer não devolve os bitmaps.
-    if (keptWriter) deps.rewriteHistory(keptWriter);
     return null;
   };
 

@@ -37,6 +37,8 @@ import {
 } from './stageClipboard';
 import { createLibraryFolder, moveLibraryItem } from './library';
 import { buildSymbolScene } from './symbolScenario';
+import type { ScreenClipboard } from './screenClipboard';
+import { afterFramesCopied } from './stageClipboard';
 
 /** Congela o documento por inteiro: qualquer escrita lança (módulos ES rodam em modo estrito). */
 function deepFreeze<T>(o: T, seen = new Set<unknown>()): T {
@@ -114,12 +116,12 @@ describe('pasteTargetOk e stageClipboardEnabled', () => {
     expect(all({ selection: null, clipboard: null })).toEqual([]);
   });
 
-  it('Duplicate fica desabilitado com seleção em várias camadas', () => {
+  it('Duplicate vale também com a seleção em várias camadas', () => {
     const scene = buildSymbolScene([['oval', [20, 20, 100, 80], '#ff0000', null], ['layer'], ['rect', [150, 20, 230, 80], '#00ff00', null], ['all']]);
     expect(stageParts(scene.selection)).toHaveLength(2);
     const on = stageClipboardEnabled({ selection: scene.selection, frame: 0, subselection: false, clipboard: null, pasteTarget: true });
     expect(on.has('Copy')).toBe(true);
-    expect(on.has('Duplicate')).toBe(false);
+    expect(on.has('Duplicate')).toBe(true);
   });
 });
 
@@ -211,9 +213,11 @@ describe('duplicateStage', () => {
     expect(content(two.doc).shape.edges.length).toBeGreaterThan(content(one.doc).shape.edges.length);
   });
 
-  it('várias camadas: null', () => {
+  it('Duplicate com várias camadas põe cada cópia na sua', () => {
     const scene = buildSymbolScene([['oval', [20, 20, 100, 80], '#ff0000', null], ['layer'], ['rect', [150, 20, 230, 80], '#00ff00', null], ['all']]);
-    expect(duplicateStage(scene.doc, scene.selection!)).toBeNull();
+    const out = duplicateStage(scene.doc, scene.selection!)!;
+    expect(stageParts(out.selection).map((p) => p.layer)).toEqual([0, 1]);
+    expect(out.current).toBe(1);
   });
 });
 
@@ -322,14 +326,12 @@ describe('planStageClipboard', () => {
     expect(planStageClipboard({ ...stateOf(scene), frame: 7 }, 'pasteInPlace', clip, OPTS)).toBeNull();
   });
 
-  it('item desabilitado não faz nada: sem seleção, Subselection (menu) e Duplicate com várias camadas', () => {
+  it('item desabilitado não faz nada: sem seleção e Subselection (menu)', () => {
     const scene = ovalScene();
     const none = { ...stateOf(scene), selection: null };
     for (const c of ['cut', 'copy', 'clear', 'duplicate'] as const) expect(planStageClipboard(none, c, null, OPTS), c).toBeNull();
     for (const c of ['cut', 'clear', 'duplicate'] as const) expect(planStageClipboard(stateOf(scene), c, null, { ...OPTS, subselection: true }), c).toBeNull();
     expect(planStageClipboard(stateOf(scene), 'copy', null, { ...OPTS, subselection: true, via: 'menu' })).toBeNull();
-    const multi = buildSymbolScene([['oval', [20, 20, 100, 80], '#ff0000', null], ['layer'], ['rect', [150, 20, 230, 80], '#00ff00', null], ['all']]);
-    expect(planStageClipboard(stateOf(multi), 'duplicate', null, OPTS)).toBeNull();
   });
 
   it('Ctrl+C com a Subselection grava Copy e deixa uma cópia vazia: o Paste seguinte não cola nada', () => {
@@ -643,5 +645,30 @@ describe('traço com bitmap', () => {
     expect(media.map((m) => m.name)).toEqual(['a.png']);
     const pasted = commitStageSelection(out.doc, out.selection).timelines[0]!.layers[0]!.keyframes[0]!.shape;
     expect(pasted.edges.every((e) => e.stroke!.bitmap!.mediaId === media[0]!.id)).toBe(true);
+  });
+});
+
+describe('uma tela na área de transferência', () => {
+  const screen: ScreenClipboard = { screens: [], stageMatrices: [IDENTITY], items: { shape: null, elements: [], symbols: [], media: [], source: 1 }, source: 1 };
+  const base = { selection: null, frame: 0, subselection: false, clipboard: screen, pasteTarget: false };
+  const state: StageClipboardState = { view: createDocument('x'), selection: null, layer: 0, frame: 0, inScope: false };
+  const locked: StageClipboardState = { ...state, view: { ...state.view, timelines: [{ ...state.view.timelines[0]!, layers: [{ ...state.view.timelines[0]!.layers[0]!, locked: true }] }] } };
+
+  it('com uma tela copiada Paste in Center e Paste in Place habilitam sem seleção e com a camada travada e pedem para colar a tela', () => {
+    expect([...stageClipboardEnabled(base)].sort()).toEqual(['Paste in Center', 'Paste in Place']);
+    for (const command of ['pasteInCenter', 'pasteInPlace'] as const) expect(planStageClipboard(locked, command, screen, OPTS)).toEqual({ kind: 'pasteScreens', clip: screen });
+  });
+  it('os outros comandos não mudam com uma tela na área de transferência', () => {
+    for (const command of ['cut', 'copy', 'clear', 'duplicate'] as const) expect(planStageClipboard(state, command, screen, OPTS)).toBeNull();
+  });
+  it('a imagem de fora é mais nova que a tela copiada', () => {
+    expect([...stageClipboardEnabled({ ...base, systemImage: true })]).toEqual([]);
+    expect(planStageClipboard(state, 'pasteInCenter', screen, { ...OPTS, systemImage: true })).toBeNull();
+  });
+  it('copiar quadros tira a tela da área de transferência, não um desenho', () => {
+    const drawing = emptyClipboard(1);
+    expect(afterFramesCopied(screen)).toBeNull();
+    expect(afterFramesCopied(drawing)).toBe(drawing);
+    expect(afterFramesCopied(null)).toBeNull();
   });
 });

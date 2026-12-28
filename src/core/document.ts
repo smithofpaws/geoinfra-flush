@@ -51,6 +51,9 @@ export type BitmapData =
   | { readonly format: 'jpeg'; readonly bytes: Uint8Array } // o arquivo JPEG como veio (começa com ff d8)
   | { readonly format: 'lossless'; readonly hasAlpha: boolean; readonly zlib: Uint8Array }; // A,R,G,B pré-multiplicado, de cima para baixo, num stream zlib só
 
+/** O maior lado de um bitmap, em pixels: o documento gravado não abre com um lado maior. Quem aceita imagem de fora recusa acima disto. */
+export const BITMAP_SIDE_MAX = 65535;
+
 /** Bitmap da Library, só para exibir (vem do .fla; sem Import, sem edição). */
 export interface BitmapItem {
   readonly kind: 'bitmap';
@@ -66,7 +69,7 @@ export interface BitmapItem {
   readonly quality?: number;
   /** Allow smoothing ligado. Ausente = desligado (o que a importação deixa). */
   readonly smoothing?: true;
-  /** Enable deblocking marcado. Ausente = desmarcado; nunca false nem undefined explícito. Só muda o SWF com Custom (`quality` definida). */
+  /** Enable deblocking marcado. Ausente = desmarcado; nunca false nem undefined explícito. Só muda o palco e o SWF com Custom (`quality` definida). */
   readonly deblocking?: true;
   readonly data: BitmapData;
   /** Onde a imagem fica no espaço da matriz (a caixa do cabeçalho do .fla), quando não é a de sempre (20 twips por pixel a partir de 0, 0): o colado de outro programa no CS3. Só o gravador do .fla lê; a instância já leva a escala na matriz. */
@@ -147,6 +150,10 @@ export interface VideoRef {
   readonly height: number;
   /** Nome da instância. Ausente = vazio (nunca ''). */
   readonly name?: string;
+  /** Só para desenhar (loopKeyframe): a posição no keyframe, a partir de 0. Ausente = 0. Nunca no documento, no Desfazer nem no .nfl. */
+  readonly at?: number;
+  /** Só para desenhar (applyColorEffects, fadeContent), como BitmapRef.recolor. */
+  readonly recolor?: BitmapRecolor;
 }
 
 /** Só para desenhar (applyColorEffects, fadeContent): nunca no documento, no Desfazer nem no .nfl (como InstanceRef.post). */
@@ -591,6 +598,11 @@ export interface Screen {
   readonly componentXml?: string;
   /** O script da tela, como dado. Ausente = sem script. */
   readonly script?: string;
+  /**
+   * Hide Screen: a tela não aparece no palco das outras. Só da edição: o filme de teste, a página, a imagem e o som não olham para ela.
+   * Ausente = a marca com que o tipo nasce (Slide marcada; sem tipo e Form desmarcadas). Só existe quando difere dela.
+   */
+  readonly hidden?: boolean;
   /** AUSENTE exatamente na tela atual: a timeline dela é doc.timelines[0]. Nas outras, a timeline guardada. */
   readonly timeline?: Timeline;
 }

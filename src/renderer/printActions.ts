@@ -2,6 +2,7 @@
 // imprimir só marcam o asterisco (pelas dependências do App); a regra de cada janela e o que sai em cada folha são do core.
 
 import { useRef, useState } from 'react';
+import { printVideoPictures } from './printVideo';
 import type { Doc } from '../core/document';
 import { confirmFileInfo, fileInfoOf, openFileInfoDialog, type FileInfo, type FileInfoDialog } from '../core/fileInfo';
 import { confirmPageSetup, openPageSetupDialog, pageSetupOf, paperOf, type PageSetup, type PageSetupDialog } from '../core/pageSetup';
@@ -85,7 +86,8 @@ export function usePrintActions(deps: PrintActionsDeps): PrintActions {
       const setup = pageSetupOf(doc);
       const pages = printPlan(doc, setup);
       const title = latest.current.docName();
-      const result = await api.print({ html: printHtml(doc, pages, title), paper: paperOf(setup), pageCount: pages.length, title });
+      const video = await printVideoPictures(doc, pages);
+      const result = await api.print({ html: printHtml(doc, pages, title, video), paper: paperOf(setup), pageCount: pages.length, title });
       if (result.printed) latest.current.printed();
       else if (result.message) await latest.current.tell(result.message);
     } finally {

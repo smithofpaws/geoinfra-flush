@@ -1,6 +1,7 @@
 // O que ficou de fora ao abrir um .fla: contagem por tipo e o texto do aviso.
 import type { XflExtraKind } from '../xfl/elements';
 import { videoStreamInfo } from '../embeddedVideo';
+import { videoProblem } from '../videoFrames';
 import type { FlaElement } from './elements';
 import { NO_PRIMITIVES, type PrimitiveCounts } from './primitives';
 import { primitiveFromFla } from './shapes';
@@ -14,8 +15,10 @@ export type OmittedKind =
   | 'sound'
   // O clipe compilado (componente de antes do CS3) é ActionScript: um por item da Library.
   | 'compiledClip'
-  // O vídeo embutido: a caixa aparece no palco e a imagem não (um por item de vídeo da Library); o de cabeçalho ilegível fica na Library sem imagem.
-  | 'embeddedVideo'
+  // O vídeo embutido sem imagem (um por item da Library, pelo motivo): a caixa aparece no palco; o de cabeçalho ilegível fica na Library sem imagem.
+  | 'videoCodec'
+  | 'videoNoPicture'
+  | 'videoTooLarge'
   | 'unreadableVideo'
   | 'instanceName'
   | 'missingItem'
@@ -141,7 +144,10 @@ export function omittedCounts(tree: FlaTree): OmittedCounts {
   }
   add('compiledClip', tree.compiledClips ?? 0);
   const videoItems = tree.media.filter((m) => m.entry.info?.kind === 'video');
-  add('embeddedVideo', videoItems.length);
+  const problems = videoItems.map((m) => videoProblem(m.video ?? new Uint8Array(0)));
+  add('videoCodec', problems.filter((p) => p === 'codec').length);
+  add('videoNoPicture', problems.filter((p) => p === 'noPicture').length);
+  add('videoTooLarge', problems.filter((p) => p === 'tooLarge').length);
   add('unreadableVideo', videoItems.filter((m) => videoStreamInfo(m.video ?? new Uint8Array(0)) === null).length);
   const listed = new Set(tree.symbols.map((s) => s.entry.stream));
   add('unreadableSymbol', tree.symbols.filter((s) => !s.ok).length + tree.unreadable.filter((u) => u.kind === 'symbol' && !listed.has(u.stream)).length);
@@ -171,7 +177,9 @@ const PHRASES: Readonly<Record<OmittedKind, (n: number) => string>> = {
   instanceName: (n) => plural(n, 'instance name', 'instance names'),
   missingItem: (n) => `${plural(n, 'instance', 'instances')} of items missing from the Library`,
   compiledClip: (n) => plural(n, 'compiled clip', 'compiled clips'),
-  embeddedVideo: (n) => plural(n, 'embedded video (shown as an empty box)', 'embedded videos (shown as empty boxes)'),
+  videoCodec: (n) => plural(n, 'embedded video in a codec that is not decoded (shown as an empty box)', 'embedded videos in a codec that is not decoded (shown as empty boxes)'),
+  videoNoPicture: (n) => plural(n, 'embedded video without any picture (shown as an empty box)', 'embedded videos without any picture (shown as empty boxes)'),
+  videoTooLarge: (n) => plural(n, 'embedded video too large to decode (shown as an empty box)', 'embedded videos too large to decode (shown as empty boxes)'),
   unreadableVideo: (n) => plural(n, 'embedded video whose data could not be read', 'embedded videos whose data could not be read'),
   unreadableSymbol: (n) => plural(n, 'symbol that could not be read', 'symbols that could not be read'),
   unreadableMedia: (n) => plural(n, 'bitmap or sound that could not be read', 'bitmaps or sounds that could not be read'),
@@ -202,7 +210,7 @@ const PHRASES: Readonly<Record<OmittedKind, (n: number) => string>> = {
 export const omittedPhrase = (kind: OmittedKind, n: number): string => PHRASES[kind](n);
 
 const GROUPS: readonly { readonly heading: string; readonly kinds: readonly OmittedKind[] }[] = [
-  { heading: `Not supported by ${APP_NAME}:`, kinds: ['script', 'otherTween', 'sound', 'instanceName', 'compiledClip', 'embeddedVideo', 'screenScenes', 'variableWidth', 'laterFeature', 'stageClamped', 'frameRateClamped'] },
+  { heading: `Not supported by ${APP_NAME}:`, kinds: ['script', 'otherTween', 'sound', 'instanceName', 'compiledClip', 'videoCodec', 'videoNoPicture', 'videoTooLarge', 'screenScenes', 'variableWidth', 'laterFeature', 'stageClamped', 'frameRateClamped'] },
   { heading: 'Could not be read:', kinds: ['missingItem', 'unreadableSymbol', 'unreadableMedia', 'unreadableVideo', 'unreadable', 'instance', 'bitmap', 'text', 'tween', 'filters', 'libraryItem', 'bitmapFill', 'edgeNotation'] },
 ];
 

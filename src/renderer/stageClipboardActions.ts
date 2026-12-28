@@ -8,7 +8,10 @@ import type { ReplayOp } from '../core/replayOp';
 import type { Doc } from '../core/document';
 import { IMPORT_UNKNOWN_ERROR } from '../core/importMedia';
 import { classifyPastedImage, PASTED_PNG_NAME, pastedImageOrigin, planPasteImage } from '../core/pasteImage';
+import type { ScreenClipboard, ScreenPasteMode } from '../core/screenClipboard';
 import {
+  afterFramesCopied,
+  isScreenClipboard,
   isStepsClipboard,
   planLibraryClipboard,
   pasteTargetOk,
@@ -52,6 +55,8 @@ interface Args {
   endNudge: () => void;
   /** Ctrl+V com passos copiados (Copy Steps): o App grava a linha Paste e repete `steps` na seleção. */
   replaySteps: (steps: readonly ReplayOp[]) => void;
+  /** Paste com uma tela copiada: cola no Screen Outline; com conflito ou ciclo nada muda e o aviso sai daqui. */
+  pasteScreens: (clip: ScreenClipboard, mode: ScreenPasteMode, choice?: LibraryConflictChoice) => 'done' | 'conflict' | 'cycle';
   /** O aviso com OK (a imagem de fora que o Import também recusaria). */
   warn: (text: string) => void;
 }
@@ -74,7 +79,11 @@ export interface StageClipboardActions {
   /** Cut, Copy e Paste da Library (menu do botão direito e Ctrl+X, C e V na lista): a área de transferência é a mesma do palco. */
   library: (command: LibraryClipboardCommand, input: LibraryClipboardInput, choice?: LibraryConflictChoice) => void;
   /** O comando de menu ou de atalho ('key': com a Subselection o Ctrl+C ainda grava a cópia vazia). */
-  run: (command: StageClipboardCommand, via: 'menu' | 'key') => void;
+  run: (command: StageClipboardCommand, via: 'menu' | 'key', opts?: { choice?: LibraryConflictChoice; screens?: ScreenPasteMode }) => void;
+  /** Cut e Copy de uma tela: ela passa a ser a área de transferência. */
+  copyScreens: (clip: ScreenClipboard) => void;
+  /** Quadros copiados: a tela copiada sai da área de transferência. */
+  dropScreens: () => void;
   /** O que foi copiado (null = nada; os três Paste habilitam). */
   clipboard: AnyClipboard | null;
   /** Copy Steps do painel History: os passos passam a ser a área de transferência (a cópia de objetos sai) e o texto do sistema é limpo. */
@@ -109,31 +118,41 @@ export function useStageClipboard(args: Args): StageClipboardActions {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const run = (command: StageClipboardCommand, via: 'menu' | 'key', choice?: LibraryConflictChoice): void => {
+  const run = (command: StageClipboardCommand, via: 'menu' | 'key', opts: { choice?: LibraryConflictChoice; screens?: ScreenPasteMode } = {}): void => {
     const a = latest.current;
+    const { choice } = opts;
     const plan = planStageClipboard(a.state, command, clip.current, {
       source: a.source,
-      center: command === 'pasteInCenter' ? a.viewCenter() : null,
+      center: command === 'pasteInCenter' || command === 'pasteSpecial' ? a.viewCenter() : null,
       subselection: a.subselection,
       via,
       host: a.host,
       ...(choice ? { choice } : {}),
     });
     if (!plan) return;
-    if (plan.kind === 'conflict') {
-      // Nada muda e nenhum passo é gravado até o OK; o Cancel não cola nada.
+    // Nada muda e nenhum passo é gravado até o OK; o Cancel não cola nada.
+    const askConflict = (retry: (picked: LibraryConflictChoice) => void) =>
       a.showDialog({
         kind: 'conflict',
         ok: (picked) => {
           a.showDialog(null);
-          run(command, via, picked);
+          retry(picked);
         },
         cancel: () => a.showDialog(null),
       });
+    const warnCycle = () => a.showDialog({ kind: 'warning', text: CYCLE_TEXT, ok: () => a.showDialog(null) });
+    if (plan.kind === 'pasteScreens') {
+      const out = a.pasteScreens(plan.clip, opts.screens ?? 'sibling', choice);
+      if (out === 'conflict') askConflict((picked) => run(command, via, { ...opts, choice: picked }));
+      else if (out === 'cycle') warnCycle();
+      return;
+    }
+    if (plan.kind === 'conflict') {
+      askConflict((picked) => run(command, via, { ...opts, choice: picked }));
       return;
     }
     if (plan.kind === 'cycle') {
-      a.showDialog({ kind: 'warning', text: CYCLE_TEXT, ok: () => a.showDialog(null) });
+      warnCycle();
       return;
     }
     if (plan.kind === 'replaySteps') {
@@ -154,7 +173,7 @@ export function useStageClipboard(args: Args): StageClipboardActions {
 
   const library = (command: LibraryClipboardCommand, input: LibraryClipboardInput, choice?: LibraryConflictChoice): void => {
     const a = latest.current;
-    const plan = planLibraryClipboard(command, input.doc, input.selected, isStepsClipboard(clip.current) ? null : clip.current, {
+    const plan = planLibraryClipboard(command, input.doc, input.selected, isStepsClipboard(clip.current) || isScreenClipboard(clip.current) ? null : clip.current, {
       target: input.target,
       host: a.host,
       stage: input.stage,
@@ -211,6 +230,19 @@ export function useStageClipboard(args: Args): StageClipboardActions {
       setSystemImage(false);
   };
 
+  const copyScreens = (next: ScreenClipboard): void => {
+    clip.current = next;
+    setClipboard(next);
+    window.host?.writeClipboardText?.('');
+    setSystemImage(false);
+  };
+
+  const dropScreens = (): void => {
+    const next = afterFramesCopied(clip.current);
+    clip.current = next;
+    setClipboard(next);
+  };
+
   const pasteExternal = async (_via: 'menu' | 'key'): Promise<boolean> => {
     if (pasting.current) return true;
     if (!window.host?.readClipboardImage) return false;
@@ -253,5 +285,5 @@ export function useStageClipboard(args: Args): StageClipboardActions {
     }
   };
 
-  return { run, library, clipboard, copySteps, pasteExternal, systemImage, refreshSystemImage };
+  return { run, library, clipboard, copyScreens, dropScreens, copySteps, pasteExternal, systemImage, refreshSystemImage };
 }

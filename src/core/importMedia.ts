@@ -4,9 +4,10 @@
 // o nome repetido, o que habilita o Import to Stage e o plano inteiro de uma importação. O renderer só lê o arquivo, decodifica pelo Chromium
 // e entrega pixels; a regra é toda daqui. Como o original. Código puro e imutável: nenhuma
 // função muda o que recebe; `null` quer dizer "nada muda, sem passo de Desfazer".
-import { translation } from './affine';
-import { bitmapElement, jpegSize, nextMediaId } from './bitmap';
-import { blankKeyframe, createLayer, frameContentAt, keyframeAt, layerFrameCount, setFrameContent, type BitmapData, type BitmapItem, type Doc, type FrameElement, type GroupElement, type MediaItem, type SoundItem, type SymbolItem, type Timeline } from './document';
+import { translation, type Matrix } from './affine';
+import { bitmapElement, nextMediaId } from './bitmap';
+import { imageHeader, type ImageFormat } from './imageFile';
+import { BITMAP_SIDE_MAX, blankKeyframe, createLayer, frameContentAt, keyframeAt, layerFrameCount, setFrameContent, type BitmapData, type BitmapItem, type Doc, type FrameElement, type GroupElement, type MediaItem, type SoundItem, type SymbolItem, type Timeline } from './document';
 import { convertToKeyframes, extendTo, rebuild, selectionOfEntries, slotsOf, withLayers } from './frames';
 import type { Point } from './geometry';
 import { groupBounds, groupsOnly, placeFrameSelection, translateGroup } from './group';
@@ -27,7 +28,7 @@ import { svgPlacement, symbolAllocator, type SvgPlacement } from './svg/svgPlace
 import { placeSvgTexts } from './svg/svgTextPlacement';
 import type { FontEnvironment } from './text/fonts';
 
-export type ImageFormat = 'png' | 'jpeg' | 'gif' | 'bmp';
+export type { ImageFormat };
 
 /** o primeiro é o proposto. */
 export const IMPORT_FILTERS: readonly { readonly name: string; readonly extensions: readonly string[] }[] = [
@@ -70,7 +71,7 @@ export type ImportClass =
   | { readonly kind: 'dxf' }
   /** Extensão fora da lista: IMPORT_READ_PROBLEMS, o arquivo é pulado. */
   | { readonly kind: 'unsupported' }
-  /** Cabeçalho inválido, 0 bytes ou pixels demais: IMPORT_UNKNOWN_ERROR, cancela tudo. */
+  /** Cabeçalho inválido, 0 bytes, lado acima de BITMAP_SIDE_MAX ou pixels demais: IMPORT_UNKNOWN_ERROR, cancela tudo. */
   | { readonly kind: 'unreadable' };
 
 const ACCEPTED = new Set(IMPORT_FILTERS[0]!.extensions);
@@ -80,30 +81,16 @@ const extensionOf = (name: string): string => {
 };
 const startsWith = (b: Uint8Array, text: string, at = 0): boolean => b.length >= at + text.length && [...text].every((c, i) => b[at + i] === c.charCodeAt(0));
 
-/** Largura e altura de um BMP (BITMAPCOREHEADER ou BITMAPINFOHEADER e seguintes; a altura de baixo para cima vem negativa). */
-function bmpSize(b: Uint8Array): { width: number; height: number } | null {
-  if (b.length < 26 || !startsWith(b, 'BM')) return null;
-  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  const header = v.getUint32(14, true);
-  if (header === 12) return { width: v.getUint16(18, true), height: v.getUint16(20, true) };
-  if (header < 40 || b.length < 26) return null;
-  return { width: Math.abs(v.getInt32(18, true)), height: Math.abs(v.getInt32(22, true)) };
-}
-
-/** Pela extensão (aceita ou não; o .svg e o .dxf ficam por aqui) e depois pelo conteúdo: assinatura PNG (IHDR), JPEG (jpegSize), GIF (tela lógica), BMP, RIFF/WAVE e MP3. */
+/** Pela extensão (aceita ou não; o .svg e o .dxf ficam por aqui) e depois pelo conteúdo: assinatura PNG (IHDR), JPEG (jpegSize), GIF (tela lógica e primeiro quadro), BMP, RIFF/WAVE e MP3. */
 export function classifyImportFile(name: string, bytes: Uint8Array): ImportClass {
   if (!ACCEPTED.has(extensionOf(name))) return { kind: 'unsupported' };
   if (extensionOf(name) === 'svg') return { kind: 'svg' };
   if (extensionOf(name) === 'dxf') return { kind: 'dxf' };
   if (bytes.length === 0) return { kind: 'unreadable' };
-  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let image: { format: ImageFormat; width: number; height: number } | null = null;
-  if (bytes.length >= 24 && bytes[0] === 0x89 && startsWith(bytes, 'PNG', 1) && startsWith(bytes, 'IHDR', 12)) image = { format: 'png', width: v.getUint32(16), height: v.getUint32(20) };
-  else if (jpegSize(bytes)) image = { format: 'jpeg', ...jpegSize(bytes)! };
-  else if (bytes.length >= 10 && (startsWith(bytes, 'GIF87a') || startsWith(bytes, 'GIF89a'))) image = { format: 'gif', width: v.getUint16(6, true), height: v.getUint16(8, true) };
-  else if (bmpSize(bytes)) image = { format: 'bmp', ...bmpSize(bytes)! };
+  const image = imageHeader(bytes);
   if (image) {
-    if (image.width < 1 || image.height < 1 || image.width * image.height > MAX_IMPORT_PIXELS) return { kind: 'unreadable' };
+    const { width, height } = image;
+    if (width < 1 || height < 1 || width > BITMAP_SIDE_MAX || height > BITMAP_SIDE_MAX || width * height > MAX_IMPORT_PIXELS) return { kind: 'unreadable' };
     return { kind: 'image', ...image };
   }
   if (startsWith(bytes, 'RIFF') && startsWith(bytes, 'WAVE', 8)) return { kind: 'sound', format: 'wav' };
@@ -328,7 +315,10 @@ export interface ImportOptions {
   readonly drop?: boolean;
   /** Soltar sem documento: todo bitmap com o canto em (0, 0), também JPEG, GIF e BMP; `center` pode ser null. */
   readonly origin?: boolean;
+  /** Import to Stage: a matriz de toda instância de bitmap nova (cada quadro do GIF animado também). Ausente = o lugar do original. */
+  readonly place?: Matrix;
 }
+export type ImportedImage = Extract<ImportedFile, { kind: 'image' }>;
 export type ImportPlan =
   /** Grave `action` (estado de ANTES), ponha doc e selection; `frame` = quadro atual novo (null = fica). */
   | { readonly kind: 'step'; readonly action: 'import.stage' | 'import.library'; readonly doc: Doc; readonly selection: PlacedSelection | null; readonly frame: number | null }
@@ -467,7 +457,7 @@ export function planImport(state: ImportState, given: readonly ImportedFile[], o
         id,
         name,
         ...(file.modified !== undefined ? { modified: file.modified } : {}),
-        sourcePath: file.path,
+        ...(file.path !== '' ? { sourcePath: file.path } : {}),
         width: fr.width,
         height: fr.height,
         compression: importCompression(file.format, fr.width, fr.height, zlibLength),
@@ -503,6 +493,9 @@ export function planImport(state: ImportState, given: readonly ImportedFile[], o
 
   // ---- O palco ----
   const itemOf = (id: string): BitmapItem => media.find((m) => m.id === id) as BitmapItem;
+  const { place } = opts;
+  // A identidade não vira chave `matrix` no elemento.
+  const placed = place && (place.a !== 1 || place.b !== 0 || place.c !== 0 || place.d !== 1 || place.tx !== 0 || place.ty !== 0) ? place : undefined;
   // Os grupos dos arquivos .svg (o de um arquivo só com `symbol` não existe): sem imagem e sem grupo, só a Library muda e o palco e a seleção ficam (como o som).
   const groups = files.flatMap((f): GroupElement[] => {
     if (f.kind === 'dxf') {
@@ -545,7 +538,7 @@ export function planImport(state: ImportState, given: readonly ImportedFile[], o
       at0 += runs[k] ?? 1;
     }
     let d = withTimeline(placeKeyframes(timeline, state.layer, starts, at0, libraryOf(doc)));
-    ids.get(only)!.forEach((id, k) => (d = putAt(d, starts[k]!, bitmapElement(itemOf(id)))));
+    ids.get(only)!.forEach((id, k) => (d = putAt(d, starts[k]!, bitmapElement(itemOf(id), placed))));
     // Os SVG vão para o quadro atual, depois do bitmap dele.
     groups.forEach((g) => (d = putAt(d, state.frame, g)));
     return finish(d, null, null);
@@ -555,7 +548,7 @@ export function planImport(state: ImportState, given: readonly ImportedFile[], o
   if (opts.sequence && images.length > 1 && !state.inScope) {
     const starts = images.map((_, i) => state.frame + i);
     let d = withTimeline(placeKeyframes(timeline, state.layer, starts, state.frame + images.length, libraryOf(doc)));
-    images.forEach((f, i) => (d = putAt(d, starts[i]!, bitmapElement(itemOf(ids.get(f)![0]!)))));
+    images.forEach((f, i) => (d = putAt(d, starts[i]!, bitmapElement(itemOf(ids.get(f)![0]!), placed))));
     groups.forEach((g) => (d = putAt(d, state.frame, g)));
     const last = starts.at(-1)!;
     const content = frameContentAt(d, state.layer, last)!;
@@ -569,7 +562,7 @@ export function planImport(state: ImportState, given: readonly ImportedFile[], o
     const box = { minX: 0, minY: 0, maxX: Math.max(...images.map((f) => f.frames[0]!.width)), maxY: Math.max(...images.map((f) => f.frames[0]!.height)) };
     offset = pasteOffset(box, opts.center!);
   }
-  const matrix = offset[0] === 0 && offset[1] === 0 ? undefined : translation(offset[0], offset[1]);
+  const matrix = place ? placed : offset[0] === 0 && offset[1] === 0 ? undefined : translation(offset[0], offset[1]);
   const content = frameContentAt(doc, at.layer, at.frame)!;
   const instances = images.map((f) => bitmapElement(itemOf(ids.get(f)![0]!), matrix));
   const elements = [...content.elements, ...instances, ...groups];

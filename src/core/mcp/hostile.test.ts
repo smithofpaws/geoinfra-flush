@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { MAX_NESTING_DEPTH } from '../checkDocument';
 import { documentDifference } from '../documentDiff';
 import { geometryStats } from '../geometry';
+import type { Doc } from '../document';
 import { savedDocumentOf, type DocumentEditorState } from '../openDocuments';
 import { seededRandom } from '../stress';
 import { fakeEnvironment } from '../text/fixtures';
@@ -12,7 +13,8 @@ import { MCP_TEXT_LIMIT } from './tools';
 import { MCP_TOOLS, type McpToolName } from './editTools';
 import { fuzzReplayText, type McpFuzzArgs } from './fuzzArgs';
 import { createMcpHarness, savedDocumentProblem, type McpHarness, type McpHarnessCall } from './harness';
-import { MCP_VALID_ARGS, MCP_VALID_SETUP, REFERENCE_CASES, START_IDS, hostileCases, hostileStart, randomCall, type RandomCall } from './hostile';
+import { MCP_VALID_ARGS, MCP_VALID_SETUP, REFERENCE_CASES, START_IDS, hostileCases, hostileSlidesStart, hostileStart, randomCall, startFor, type RandomCall } from './hostile';
+import { currentScreen, switchScreen } from '../screenTree';
 
 const fonts = fakeEnvironment();
 const MAX_CALL_MS = 1000;
@@ -54,6 +56,12 @@ const textOf = (call: McpHarnessCall): string => {
  * editor mudado, o documento passa no checkDocument e grava e reabre igual; sem passo o desenho não muda e com passo o estado gravado tem o desenho de antes (decisão 8).
  * null = tudo certo; senão o problema.
  */
+/** O documento com o slide atual de `like`: escolher um slide gira as timelines sem gravar passo, e a comparação é do desenho. */
+const sameSlide = (doc: Doc, like: Doc): Doc => {
+  const screen = currentScreen(like);
+  return screen ? switchScreen(doc, screen.id) : doc;
+};
+
 function problemOf(h: McpHarness, before: DocumentEditorState, call: McpHarnessCall, ms: number, givenUp = 0): string | null {
   if (ms >= HANG_MS) return `demorou ${Math.round(ms)} ms (o teto, mesmo com a fusão pesada, é ${HANG_MS})`;
   if (ms >= MAX_CALL_MS && givenUp === 0 && Math.max(heaviestShape(before), heaviestShape(h.editor())) <= FUSION_EDGES) return `demorou ${Math.round(ms)} ms (o teto é ${MAX_CALL_MS})`;
@@ -72,7 +80,7 @@ function problemOf(h: McpHarness, before: DocumentEditorState, call: McpHarnessC
   if (invalid !== null) return invalid;
   const old = savedDocumentOf(before);
   if (call.step === null) {
-    const moved = documentDifference(h.saved(), old, 'drawing');
+    const moved = documentDifference(sameSlide(h.saved(), old), old, 'drawing');
     return moved === null ? null : `a chamada sem passo mudou o desenho: ${moved}`;
   }
   if (call.recorded === null) return 'o passo não gravou o estado de antes';
@@ -99,7 +107,7 @@ function runCall(
 
 /** O harness sobre o começo, com a seleção preparada para as ferramentas que só agem sobre uma camada. */
 function harnessFor(tool: McpToolName): { h: McpHarness; before: DocumentEditorState } {
-  const h = createMcpHarness(hostileStart(fonts), { fonts });
+  const h = createMcpHarness(startFor(tool, fonts), { fonts });
   for (const s of MCP_VALID_SETUP[tool] ?? []) {
     const { result } = h.call(s.name, s.args);
     if (result.isError) throw new Error(`o preparo de ${tool} falhou: ${s.name}: ${result.content[0]?.type === 'text' ? result.content[0].text : ''}`);
@@ -123,8 +131,8 @@ describe('close_document no fuzz', () => {
 });
 
 describe('a base da matriz e as recusas de referência', () => {
-  it('MCP_VALID_ARGS cobre as 54 ferramentas e cada chamada dá certo no começo', () => {
-    expect(MCP_TOOLS).toHaveLength(54);
+  it('MCP_VALID_ARGS cobre as 61 ferramentas e cada chamada dá certo no começo', () => {
+    expect(MCP_TOOLS).toHaveLength(61);
     expect(Object.keys(MCP_VALID_ARGS).sort()).toEqual(MCP_TOOLS.map((t) => t.name).sort());
     for (const def of MCP_TOOLS) {
       const { h, before } = harnessFor(def.name as McpToolName);
@@ -195,12 +203,35 @@ describe('export_image em DXF', () => {
   });
 });
 
+describe('captura e exportação de uma apresentação', () => {
+  it.each([
+    ['capture_stage', { slide: 'second' }],
+    ['export_image', { slide: 'second' }],
+    ['export_movie', { secondsPerSlide: 1 }],
+  ] as const)('%s sobre a apresentação: cada argumento hostil dá resultado ou erro estruturado', (tool, given) => {
+    const def = MCP_TOOLS.find((t) => t.name === tool)!;
+    const cases = hostileCases(def, given);
+    const failures: string[] = [];
+    for (const c of cases) {
+      const h = createMcpHarness(hostileSlidesStart(fonts), { fonts });
+      const before = h.editor();
+      const { call, ms, thrown } = runCall(h, c.tool, c.args);
+      const problem = thrown !== null ? `lançou ${thrown}` : problemOf(h, before, call!, ms);
+      if (problem !== null) failures.push(`${c.label} ${describeArgs(c.args)}: ${problem}`);
+    }
+    expect(failures.slice(0, 10)).toEqual([]);
+  });
+});
+
 // ---- As sequências ----
+
+const COMMON_SEEDS: ReadonlySet<number> = new Set([1012]);
 
 /** Uma sequência de `length` chamadas sorteadas pela semente; null = tudo certo, senão o texto da falha (semente, índice, ferramenta, argumentos e o comando para repetir). */
 function runSequence(seed: number, length: number): string | null {
   const rand = seededRandom(seed);
-  const start = hostileStart(fonts);
+  // As sementes pares começam na apresentação (a linha de repetir continua valendo: o começo vem da semente); as das regressões ficam no comum.
+  const start = seed % 2 === 0 && !COMMON_SEEDS.has(seed) ? hostileSlidesStart(fonts) : hostileStart(fonts);
   const h = createMcpHarness(start, { fonts });
   const replay = fuzzReplayText({ seed, runs: 1, length });
   const fail = (i: number, what: string, problem: string): string => `semente ${seed}, chamada ${i} (${what}): ${problem}\n  repetir: ${replay}`;
@@ -230,11 +261,11 @@ function runSequence(seed: number, length: number): string | null {
   } catch (e) {
     return fail(length, 'desfazer tudo', `lançou ${e instanceof Error ? `${e.name}: ${e.message}` : String(e)}`);
   }
-  const difference = documentDifference(undone.restored, undone.start, 'drawing');
+  const difference = documentDifference(sameSlide(undone.restored, undone.start), undone.start, 'drawing');
   return difference === null ? null : fail(length, `desfazer ${undone.steps} passos`, `o Desfazer não voltou ao começo: ${difference}`);
 }
 
-const SEEDS = Array.from({ length: 40 }, (_, i) => i + 1);
+const SEEDS = Array.from({ length: 60 }, (_, i) => i + 1);
 
 describe('sequências aleatórias com semente', () => {
   it.each(SEEDS)('semente %i: 30 chamadas válidas e hostis; depois de cada uma o documento passa no checkDocument e grava e reabre igual; sem passo o desenho não muda; o passo grava o estado de antes; desfazer tudo volta ao começo', (seed) => {

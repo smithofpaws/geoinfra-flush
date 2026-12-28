@@ -25,6 +25,7 @@ import { commitStageSelection } from './multiLayer';
 import { stageParts } from './selection';
 import { shapeBounds } from './shape';
 import { buildSymbolScene } from './symbolScenario';
+import { multiFrameScene } from './multiFrameScenario';
 
 /** Monta a cena pelos passos do original e devolve o que o Align lê no passo 'p'. */
 function scene(steps: unknown[]) {
@@ -341,5 +342,22 @@ describe('passo, seleção e camadas', () => {
       expect(() => alignParts(p.parts, cmd, STAGE)).not.toThrow();
     }
     expect(JSON.stringify(p.parts.map((x) => [x.content, x.selection.groups]))).toBe(snapshot);
+  });
+});
+
+describe('Align com vários keyframes', () => {
+  const two = () => multiFrameScene([['rect', [100, 100, 140, 140], '#ff0000', null], ['keyframe', 2], ['selectall'], ['delete'], ['rect', [200, 160, 260, 220], '#00ff00', null], ['frame', 1]]);
+  const left = (doc: ReturnType<typeof two>['doc'], at: number) => shapeBounds(frameContentAt(doc, 0, at)!.shape)!.minX;
+  it('elementos de keyframes diferentes são uma lista só e cada um anda no próprio keyframe', () => {
+    const { doc, sel } = two();
+    const edit = alignStageSelection(doc, sel, 'al-left', null, { library: [] })!;
+    const done = commitStageSelection(edit.doc, edit.selection);
+    expect([left(done, 0), left(done, 1)]).toEqual([100, 100]);
+    expect(done.timelines[0]!.layers[0]!.keyframes).toHaveLength(2);
+  });
+  it('a parte noutro keyframe sai do Align com o mesmo keyframe', () => {
+    const { doc, sel } = two();
+    const edit = alignStageSelection(doc, sel, 'al-right', null, { library: [] })!;
+    expect(stageParts(edit.selection!).map((p) => p.frame ?? edit.selection!.frame).sort()).toEqual([0, 1]);
   });
 });

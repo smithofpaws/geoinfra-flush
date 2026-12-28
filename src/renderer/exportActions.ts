@@ -10,7 +10,9 @@ import {
   folderOf,
   HTML_EXPORT_FILTERS,
   htmlTitleOf,
+  imageFormatsFor,
   parseExportPrefs,
+  proposedImageFormat,
   proposedExportPath,
   proposedHtmlPath,
   rememberHtml,
@@ -20,6 +22,7 @@ import {
   resolveExportPath,
   resolveHtmlPath,
   serializeExportPrefs,
+  slideDxfAlert,
   type ExportPrefs,
   type GifExportOptions,
   type JpegExportOptions,
@@ -28,6 +31,7 @@ import type { Doc } from '../core/document';
 import { exportAreaSizes, exportPlan, exportTooLarge, type ExportRequest, type ExportSource } from '../core/exportImage';
 import { IMAGE_PROGRESS_TITLE, imageStepsTotal } from '../core/exportImageFile';
 import { hatchOutputLines } from '../core/hatchConvert';
+import { videoLeftOutLines } from '../core/embeddedVideo';
 import { HTML_PROGRESS_TITLE, htmlOutputLines, htmlStepsTotal } from '../core/htmlCanvas/exportHtml';
 import { htmlHasSound } from '../core/htmlCanvas/sounds';
 import { fileNameOf, type DocumentFile } from '../core/session';
@@ -43,9 +47,11 @@ export interface ExportOptionsRequest {
   readonly jpeg: JpegExportOptions;
   /** As opções da Export GIF (só valem com format 'gif'). */
   readonly gif: GifExportOptions;
+  /** Só no Export Movie de uma apresentação: o tempo por slide proposto e o fps (o campo "Seconds per slide:"). */
+  readonly slides?: { readonly seconds: number; readonly fps: number };
   /** O aviso de texto da janela (o mesmo dos avisos de arquivo): a janela fica aberta atrás dele. */
   tell(text: string): Promise<void>;
-  answer(result: { png: PngExportOptions } | { jpeg: JpegExportOptions } | { gif: GifExportOptions } | null): void;
+  answer(result: { png: PngExportOptions } | { jpeg: JpegExportOptions } | { gif: GifExportOptions; slideSeconds?: number } | null): void;
 }
 
 /** A janela Export HTML Canvas aberta: o Title proposto (o nome do arquivo escolhido), o Fit to window lembrado e a resposta (null = Cancel). */
@@ -128,12 +134,21 @@ export function useExportActions(deps: ExportActionsDeps): ExportActions {
       const dir = prefs.dir ?? (file.path ? folderOf(file.path) : null);
       const folder = latest.current.exportFolder?.() ?? null;
       const dirs = folderStartDirs(folder, dir);
+      // Um slide não sai em DXF: fora da lista, o lembrado cai para PNG e o .dxf digitado só dá o aviso, sem gravar nem lembrar nada.
+      const slide = source.slide !== undefined;
+      const available = imageFormatsFor(slide);
+      const proposed = proposedImageFormat(prefs.format, available);
       const chosen = dirs === null
-        ? await api.showExportDialog(proposedExportPath(file.name, dir, prefs.format), exportDialogFilters(prefs.format))
-        : await api.showExportDialog(proposedExportPath(file.name, null, prefs.format), exportDialogFilters(prefs.format), undefined, dirs);
+        ? await api.showExportDialog(proposedExportPath(file.name, dir, proposed), exportDialogFilters(proposed, available))
+        : await api.showExportDialog(proposedExportPath(file.name, null, proposed), exportDialogFilters(proposed, available), undefined, dirs);
       if (chosen === null) return;
-      const resolved = resolveExportPath(chosen, prefs.format);
+      const resolved = resolveExportPath(chosen, proposed);
       target = resolved.path;
+      const refused = slide ? slideDxfAlert(chosen) : null;
+      if (refused !== null) {
+        await tell(refused);
+        return;
+      }
       // Pasta e formato ficam lembrados no Save, mesmo que a janela de opções seja cancelada.
       store(rememberTarget(prefs, resolved.format, folderOf(resolved.path)));
       let request: ExportRequest;
@@ -159,6 +174,7 @@ export function useExportActions(deps: ExportActionsDeps): ExportActions {
         if (!written.ok) throw new Error(written.message);
         // A hachura que passou do teto de densidade ficou vazia no arquivo: o Output diz (SVG e DXF).
         if (out.hatch) latest.current.output?.(hatchOutputLines(fileNameOf(target), out.hatch));
+        if (out.videoLeftOut) latest.current.output?.(videoLeftOutLines(fileNameOf(target), out.videoLeftOut));
       });
     } catch (err) {
       await tell(`Could not export "${fileNameOf(target || file.name)}". ${(err as Error).message}`);
@@ -219,7 +235,7 @@ export function useExportActions(deps: ExportActionsDeps): ExportActions {
         if (!out?.bytes || !out.html) return;
         const written = await api.writeBinaryFile(target, out.bytes);
         if (!written.ok) throw new Error(written.message);
-        latest.current.output?.([...htmlOutputLines(fileNameOf(target), out.html), ...(out.hatch ? hatchOutputLines(fileNameOf(target), out.hatch) : [])]);
+        latest.current.output?.([...htmlOutputLines(fileNameOf(target), out.html), ...(out.hatch ? hatchOutputLines(fileNameOf(target), out.hatch) : []), ...videoLeftOutLines(fileNameOf(target), out.videoLeftOut ?? 0)]);
       });
     } catch (err) {
       await tell(`Could not export "${fileNameOf(target || file.name)}". ${(err as Error).message}`);

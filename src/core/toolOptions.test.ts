@@ -307,3 +307,16 @@ describe('modos da Free Transform', () => {
     expect(checkedTransformItem('selection', 'envelope')).toBeNull();
   });
 });
+
+describe('Distort e Envelope com vários keyframes', () => {
+  it('Distort e Envelope têm habilitação própria, Smooth e Straighten seguem a forma', () => {
+    for (const id of ['distort', 'envelope'] as const) {
+      expect(optionEnabled(id, true, true, false)).toBe(false);
+      expect(optionEnabled(id, false, true, true)).toBe(true);
+    }
+    for (const id of ['smooth', 'straighten'] as const) {
+      expect(optionEnabled(id, true, true, false)).toBe(true);
+      expect(optionEnabled(id, false, true, true)).toBe(false);
+    }
+  });
+});

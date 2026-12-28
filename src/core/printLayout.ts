@@ -2,11 +2,12 @@
 // o SVG de cada folha e o HTML da impressão. Puro (só lê o documento).
 
 import type { Matrix } from './affine';
+import { documentHasVideo } from './embeddedVideo';
 import type { Box, Point } from './geometry';
 import { timelineFrameCount, type Doc, type Timeline } from './document';
 import type { ExportSource } from './exportImage';
 import { paperOf, printableArea, type PageSetup, type PrintFrames } from './pageSetup';
-import { frameSvgParts, svgNumber } from './svgExport';
+import { frameSvgParts, svgNumber, type SvgVideoPicture } from './svgExport';
 
 /** Um quadro impresso: índice da cena em doc.timelines e quadro (0-based). */
 export interface PrintFrame {
@@ -142,18 +143,26 @@ const num = (v: number): string => svgNumber(v, 3);
 const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const matrixAttr = (m: Matrix): string => `matrix(${[m.a, m.b, m.c, m.d].map((v) => svgNumber(v, 6)).join(' ')} ${num(m.tx)} ${num(m.ty)})`;
 
+/** O quadro que cada célula das folhas imprime, como fonte de exportação. */
+export function printSources(doc: Doc, pages: readonly PrintPage[]): readonly ExportSource[] {
+  return pages.flatMap((page) => page.cells.map((cell) => cellSource(doc, cell)));
+}
+
+function cellSource(doc: Doc, cell: PrintPage['cells'][number]): ExportSource {
+  const timeline = printTimeline(doc.timelines[cell.scene] ?? doc.timelines[0]!, cell.showHidden);
+  return { timeline, frame: cell.frame, library: doc.library ?? [], width: doc.width, height: doc.height, background: doc.backgroundColor, ...(documentHasVideo(doc) ? { media: doc.media! } : {}) };
+}
+
 /**
  * O <svg> de uma folha (width/height em pt, viewBox em pt): cada célula como <g clip-path><g transform> com frameSvgParts(…, `p${i}c${j}-`), depois molduras
  * (#000000, 0.24), linhas (#555555, 0.24) e legendas (sans-serif 10). Sem fundo: o fundo do documento não é pintado (nenhum retângulo branco nos PDFs do original).
  */
-export function printPageSvg(doc: Doc, page: PrintPage, index: number): string {
+export function printPageSvg(doc: Doc, page: PrintPage, index: number, video?: SvgVideoPicture): string {
   let defs = '';
   let body = '';
   page.cells.forEach((cell, j) => {
     const id = `p${index}c${j}-`;
-    const timeline = printTimeline(doc.timelines[cell.scene] ?? doc.timelines[0]!, cell.showHidden);
-    const source: ExportSource = { timeline, frame: cell.frame, library: doc.library ?? [], width: doc.width, height: doc.height, background: doc.backgroundColor };
-    const parts = frameSvgParts(source, id);
+    const parts = frameSvgParts(cellSource(doc, cell), id, undefined, video);
     const c = cell.clip;
     defs += `<clipPath id="${id}clip"><rect x="${num(c.minX)}" y="${num(c.minY)}" width="${num(c.maxX - c.minX)}" height="${num(c.maxY - c.minY)}"/></clipPath>${parts.defs}`;
     body += `<g clip-path="url(#${id}clip)"><g transform="${matrixAttr(cell.matrix)}">${parts.body}</g></g>`;
@@ -170,10 +179,10 @@ export function printPageSvg(doc: Doc, page: PrintPage, index: number): string {
 }
 
 /** O documento HTML da impressão: @page do tamanho da 1ª folha, margem 0, uma `.sheet` por folha com quebra de página. */
-export function printHtml(doc: Doc, pages: readonly PrintPage[], title: string): string {
+export function printHtml(doc: Doc, pages: readonly PrintPage[], title: string, video?: SvgVideoPicture): string {
   const first = pages[0];
   const [W, H] = first ? [num(first.width), num(first.height)] : ['595.32', '841.92'];
-  const sheets = pages.map((p, i) => `<div class="sheet">${printPageSvg(doc, p, i)}</div>`).join('\n');
+  const sheets = pages.map((p, i) => `<div class="sheet">${printPageSvg(doc, p, i, video)}</div>`).join('\n');
   return `<!DOCTYPE html>
 <html>
 <head>

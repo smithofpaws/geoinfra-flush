@@ -22,12 +22,12 @@ import {
   type Timeline,
 } from './document';
 import { quantize, type Box, type Point } from './geometry';
-import { contentBounds, groupBounds, instanceRegistration, hasShapeParts, isEmptyInstance, localBounds, stageSelectionBox, translateGroup } from './group';
+import { bottomLooseLayer, placeFrameSelection, contentBounds, groupBounds, instanceRegistration, hasShapeParts, isEmptyInstance, localBounds, stageSelectionBox, translateGroup } from './group';
 import { isFolder } from './layers';
 import { mapScreenTimelines } from './screenTree';
 import { symbolFrameContent } from './looping';
 import { elementPivot } from './groupTransform';
-import { floatingAtOffset, isMultiFrame, lift, noParts, placeStageSelection, stageParts, type PlacedSelection, type Quad } from './selection';
+import { floatingAtOffset, lift, noParts, placeStageSelection, stagePartFrame, stageParts, stagePartsBottomUp, type PlacedSelection, type Quad } from './selection';
 import { renameLibraryItem } from './library';
 import { cleanupShape, emptyShape, mergeShapes, shapeBounds, translateShape, type Shape } from './shape';
 
@@ -227,8 +227,7 @@ export const nameTakenText = (name: string): string => `The name "${name}" is al
 
 /** Convert to Symbol habilitado: há seleção no quadro `frame` com parte solta ou elemento em alguma camada. */
 export function convertEnabled(sel: PlacedSelection | null, frame: number): boolean {
-  // Com a seleção de vários quadros fica desabilitado.
-  return !!sel && sel.frame === frame && !isMultiFrame(sel) && stageParts(sel).some((p) => hasShapeParts(p.selection) || p.selection.groups.length > 0);
+  return !!sel && sel.frame === frame && stageParts(sel).some((p) => hasShapeParts(p.selection) || p.selection.groups.length > 0);
 }
 
 // ---- Registro e conversão ----
@@ -255,8 +254,8 @@ export interface ConvertResult {
   doc: Doc;
   /** A instância nova selecionada, numa camada só. */
   selection: PlacedSelection;
-  /** A camada atual depois: a mais de baixo que tinha seleção. */
-  currentLayer: number;
+  /** A camada atual depois: a da parte, se há uma só; senão a mais de baixo com forma solta. null = não muda. */
+  currentLayer: number | null;
   symbolId: string;
 }
 
@@ -267,12 +266,11 @@ export function nextSymbolId(library: readonly SymbolItem[]): string {
 }
 
 /**
- * Modify > Convert to Symbol num documento (o `view` na edição no lugar). Para cada parte de stageParts(sel), de baixo para cima: o que
- * estava levantado sai (fica `lifted.rest`, como groupSelection) e os elementos selecionados saem da pilha. O símbolo novo recebe as
- * formas soltas (cleanupShape(floatingAtOffset)) fundidas de baixo para cima e os elementos na ordem das camadas e da pilha, tudo
- * deslocado por −registro; a caixa é a da seleção, sem traço. A instância (matriz = translação no registro, ponto = centro − registro)
- * vai para o topo da pilha da camada mais de cima com seleção; a camada atual passa a ser a mais de baixo. null = nada a converter.
- * Não muta nada.
+ * Modify > Convert to Symbol num documento (o `view` na edição no lugar). Para cada parte, na ordem da pilha (stagePartsBottomUp) e no keyframe
+ * dela: o que estava levantado sai (fica `lifted.rest`, como groupSelection) e os elementos selecionados saem da pilha. O símbolo novo, de um
+ * quadro, recebe as formas soltas (cleanupShape(floatingAtOffset)) fundidas nessa ordem e os elementos, tudo deslocado por −registro; a caixa é
+ * a da seleção, sem traço. A instância (matriz = translação no registro, ponto = centro − registro) vai para o topo da pilha do último keyframe
+ * com seleção da camada mais de cima com seleção. null = nada a converter. Não muta nada.
  */
 export function convertToSymbol(doc: Doc, sel: PlacedSelection, opts: ConvertOptions, now?: number): ConvertResult | null {
   if (!convertEnabled(sel, sel.frame)) return null;
@@ -281,12 +279,13 @@ export function convertToSymbol(doc: Doc, sel: PlacedSelection, opts: ConvertOpt
   const [rx, ry] = registrationPoint(box, opts.registration);
   const center = centerPivot(box);
 
-  const parts = stageParts(sel);
+  const parts = stagePartsBottomUp(sel);
   let loose: Shape | null = null;
   const inside: FrameElement[] = [];
-  const rests = new Map<number, FrameContent>();
-  for (const part of [...parts].reverse()) {
-    const content = frameContentAt(doc, part.layer, sel.frame);
+  const rests: { layer: number; at: number; content: FrameContent }[] = [];
+  for (const part of parts) {
+    const at = stagePartFrame(sel, part);
+    const content = frameContentAt(doc, part.layer, at);
     if (!content) continue;
     const f = part.selection;
     const has = hasShapeParts(f);
@@ -295,7 +294,7 @@ export function convertToSymbol(doc: Doc, sel: PlacedSelection, opts: ConvertOpt
       loose = loose ? mergeShapes(loose, floating) : floating;
     }
     for (const i of f.groups) if (content.elements[i]) inside.push(content.elements[i]!);
-    rests.set(part.layer, { shape: has ? f.lifted.rest : content.shape, elements: content.elements.filter((_, i) => !f.groups.includes(i)) });
+    rests.push({ layer: part.layer, at, content: { shape: has ? f.lifted.rest : content.shape, elements: content.elements.filter((_, i) => !f.groups.includes(i)) } });
   }
 
   const shape = translateShape(loose ?? emptyShape(), -rx, -ry);
@@ -316,7 +315,8 @@ export function convertToSymbol(doc: Doc, sel: PlacedSelection, opts: ConvertOpt
     opts.type,
   );
 
-  const topLayer = parts[0]!.layer;
+  // O último keyframe da camada de cima é o último da pilha.
+  const target = rests.at(-1)!;
   const instance: FrameElement = {
     kind: 'group',
     shape,
@@ -329,16 +329,17 @@ export function convertToSymbol(doc: Doc, sel: PlacedSelection, opts: ConvertOpt
   let next: Doc = { ...doc, library: [...library, item] };
   let selectionShape = emptyShape();
   let index = 0;
-  for (const [layer, content] of rests) {
-    const placed = layer === topLayer ? { shape: content.shape, elements: [...content.elements, instance] } : content;
-    if (layer === topLayer) {
-      selectionShape = content.shape;
+  for (const rest of rests) {
+    const placed = rest === target ? { shape: rest.content.shape, elements: [...rest.content.elements, instance] } : rest.content;
+    if (rest === target) {
+      selectionShape = rest.content.shape;
       index = placed.elements.length - 1;
     }
-    next = setFrameContent(next, layer, sel.frame, placed);
+    next = setFrameContent(next, rest.layer, rest.at, placed);
   }
-  const selection: PlacedSelection = { layer: topLayer, frame: sel.frame, lifted: lift(selectionShape, noParts()), groups: [index] };
-  return { doc: next, selection, currentLayer: parts.at(-1)!.layer, symbolId };
+  const selection: PlacedSelection = placeFrameSelection({ layer: target.layer, frame: sel.frame, keyFrame: target.at }, { lifted: lift(selectionShape, noParts()), groups: [index] });
+  const currentLayer = parts.length === 1 ? parts[0]!.layer : bottomLooseLayer(sel);
+  return { doc: next, selection, currentLayer, symbolId };
 }
 
 // ---- Resolver, apagar e renomear ----

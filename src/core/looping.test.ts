@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { firstRangeFrame } from './looping';
 import { IDENTITY } from './affine';
-import { FACTORY_CLASSIC, blankKeyframe, createLayer, keyframeAt, withTweenPart, type ClassicTweenOptions, type Doc, type FrameElement, type InstanceRef, type Keyframe, type Layer, type SymbolItem } from './document';
+import { FACTORY_CLASSIC, blankKeyframe, createLayer, keyframeAt, withTweenPart, type ClassicTweenOptions, type Doc, type FrameContent, type FrameElement, type InstanceRef, type Keyframe, type Layer, type SymbolItem } from './document';
 import { hitsGroup, groupBounds, groupTouchesRect, instanceBounds, isLoopBlank, placedElement } from './group';
 import {
   continueLooping,
@@ -17,7 +18,10 @@ import {
   buttonStateFrame,
 } from './looping';
 import { loopingSceneOf } from './loopingScenario';
-import { rectangleShape } from './shape';
+import { emptyShape, rectangleShape, type Shape } from './shape';
+import { curveSeg } from './geometry';
+import type { Matrix } from './affine';
+import { tweenedShapeAt } from './shapeTween';
 import { symbolContent } from './symbol';
 
 const COLORS = ['#ff0000', '#ff8000', '#e0e000', '#00c000', '#00c0c0', '#0000ff', '#8000ff', '#ff00ff', '#804000', '#000000'];
@@ -308,5 +312,130 @@ describe('máscara dentro de símbolo no quadro mostrado', () => {
     const shown = loopElement({ kind: 'group', shape: first.shape, elements: [...first.elements], instance: { symbolId: 'sym-1', type: 'graphic' } }, 4, library);
     expect(shown.elements[0]!.masking).toBe(true);
     expect(shown.elements[0]!.elements[0]!.shape).toBe(masked.keyframes[1]!.shape);
+  });
+});
+
+describe('o símbolo com tween dentro mostra o quadro interpolado', () => {
+  const box = (x: number, y = 0): Shape => rectangleShape({ left: x, top: y, right: x + 10, bottom: y + 10 }, { color: '#ff0000' }, null);
+  const place = (tx: number): Matrix => ({ ...IDENTITY, tx });
+  const at = (start: number, duration: number, shape: Shape, elements: readonly FrameElement[] = [], extra: Partial<Keyframe> = {}): Keyframe => ({ ...blankKeyframe(start, duration), shape, elements: [...elements], ...extra });
+  const layerWith = (id: number, keyframes: readonly Keyframe[], extra: Partial<Layer> = {}): Layer => ({ ...createLayer(id), keyframes: [...keyframes], ...extra });
+  const item = (id: string, symbolType: 'graphic' | 'movieClip' | 'button', ...layers: Layer[]): SymbolItem => ({ id, name: id, symbolType, timeline: { name: id, layers } });
+  const grouped = (tx: number): FrameElement => ({ kind: 'group', shape: box(0), elements: [], drawingObject: true, matrix: place(tx), pivot: [5, 5] });
+  const inst = (symbolId: string, tx = 0, ref: Partial<InstanceRef> = {}): FrameElement => ({ kind: 'group', shape: emptyShape(), elements: [], instance: { symbolId, type: 'graphic', ...ref }, matrix: place(tx), pivot: [0, 0] });
+  /** Um quadrado que vai de x = 0 a x = `to` em `n` quadros (chegada no último). */
+  const walk = (n: number, to: number, extra: Partial<Keyframe> = {}): Layer => layerWith(1, [at(0, n - 1, emptyShape(), [grouped(0)], { tween: 'classic', ...extra }), at(n - 1, 1, emptyShape(), [grouped(to)])]);
+  const xOf = (content: FrameContent): number => Math.round(groupBounds({ kind: 'group', ...content })!.minX * 100) / 100;
+  const shownAt = (s: SymbolItem, i: number, library: readonly SymbolItem[] = [s]) => symbolFrameContent(s, i, library);
+
+  it('Classic Tween com Ease', () => {
+    const s = item('s', 'graphic', walk(5, 80));
+    expect([0, 1, 2, 3, 4].map((i) => xOf(shownAt(s, i)))).toEqual([0, 20, 40, 60, 80]);
+    const eased = item('e', 'graphic', walk(5, 80, { ease: 100 }));
+    expect(xOf(shownAt(eased, 2))).toBe(60);
+  });
+
+  it('Classic Tween com guia: o quadro do meio sai da reta', () => {
+    const guideShape: Shape = { edges: [{ seg: curveSeg([5, 5], [45, 85], [85, 5]), left: null, right: null, stroke: { color: '#000000', thickness: 1 } }] };
+    const guide = layerWith(2, [at(0, 5, guideShape)], { layerType: 'guide' });
+    const guided = { ...walk(5, 80), layerType: 'guided' as const, parentId: guide.id };
+    const s = item('g', 'graphic', guide, guided);
+    const free = item('f', 'graphic', walk(5, 80));
+    // A camada guiada é a de baixo: o primeiro grupo do conteúdo (a guia continua desenhada na instância).
+    const middle = groupBounds(shownAt(s, 2).elements[0]!)!.minY;
+    expect(middle).toBeCloseTo(groupBounds({ kind: 'group', ...shownAt(free, 2) })!.minY + 40, 0);
+  });
+
+  it('Graphic aninhado com tween nos dois: o de dentro mostra o quadro dele e depois é interpolado', () => {
+    const inner = item('in', 'graphic', walk(5, 80));
+    const outer = item('out', 'graphic', layerWith(1, [at(0, 4, emptyShape(), [inst('in', 0)], { tween: 'classic' }), at(4, 1, emptyShape(), [inst('in', 100)])]));
+    expect(xOf(shownAt(outer, 2, [inner, outer]))).toBe(50 + 40);
+  });
+
+  it('cadeia de Classic Tweens', () => {
+    const s = item('c', 'graphic', layerWith(1, [at(0, 2, emptyShape(), [grouped(0)], { tween: 'classic' }), at(2, 2, emptyShape(), [grouped(40)], { tween: 'classic' }), at(4, 1, emptyShape(), [grouped(20)])]));
+    expect([0, 1, 2, 3, 4].map((i) => xOf(shownAt(s, i)))).toEqual([0, 20, 40, 30, 20]);
+  });
+
+  it('mascarada com tween dentro do grupo da máscara', () => {
+    const mask = layerWith(2, [at(0, 5, box(0))], { layerType: 'mask' });
+    const s = item('m', 'graphic', mask, { ...walk(5, 80), layerType: 'masked', parentId: mask.id });
+    const content = shownAt(s, 2);
+    expect(content.elements[0]!.masking).toBe(true);
+    expect(xOf(content.elements[0]!.elements[0]!)).toBe(40);
+  });
+
+  it('tween quebrado fica parado na partida', () => {
+    const s = item('q', 'graphic', layerWith(1, [at(0, 5, emptyShape(), [grouped(7)], { tween: 'classic' })]));
+    expect(xOf(shownAt(s, 3))).toBe(7);
+    const shape = item('qs', 'graphic', layerWith(1, [at(0, 5, box(3), [], { tween: 'shape' })]));
+    expect(shownAt(shape, 3).shape).toBe(shape.timeline.layers[0]!.keyframes[0]!.shape);
+  });
+
+  it('Shape Tween: a forma do quadro do meio, sem elementos', () => {
+    const s = item('sh', 'graphic', layerWith(1, [at(0, 4, box(0), [], { tween: 'shape' }), at(4, 1, box(80))]));
+    const content = shownAt(s, 2);
+    expect(content.elements).toEqual([]);
+    expect(xOf(content)).toBe(40);
+    expect(content.shape).toBe(tweenedShapeAt(s.timeline.layers[0]!, 2));
+  });
+
+  it('Single Frame num quadro do meio; Movie Clip e Button no quadro 1', () => {
+    const s = item('s', 'graphic', walk(5, 80));
+    expect(xOf({ shape: emptyShape(), elements: [loopElement(inst('s', 0, { loop: 'singleFrame', firstFrame: 3 }), 9, [s])] })).toBe(60);
+    for (const type of ['movieClip', 'button'] as const) {
+      const clip = item(type, type, walk(5, 80));
+      const e = { ...inst(type, 0, { type }), ...shownAt(clip, 0) };
+      expect(loopElement(e, 3, [clip])).toBe(e);
+    }
+  });
+
+  it('quadro 0 é o mesmo objeto de symbolContent, chamadas repetidas devolvem o mesmo objeto e o documento não muda', () => {
+    const s = item('s', 'graphic', walk(5, 80));
+    const library = [s];
+    const before = JSON.stringify(s);
+    expect(shownAt(s, 0, library)).toBe(symbolContent(s));
+    expect(shownAt(s, 2, library)).toBe(shownAt(s, 2, library));
+    expect(instanceSizeBox(inst('s'), library)).toMatchObject({ minX: 0, maxX: 90 });
+    expect(instanceSizeBox(inst('s', 0, { loop: 'singleFrame', firstFrame: 2 }), library)).toMatchObject({ minX: 40, maxX: 50 });
+    expect(JSON.stringify(s)).toBe(before);
+  });
+
+  it('desempenho: Shape Tween de 2000 arestas em 100 quadros e Classic Tween com alfa de 500 arestas em 500 quadros', () => {
+    const many = (n: number, x: number): Shape => {
+      const edges = Array.from({ length: n / 4 }, (_, i) => rectangleShape({ left: x + (i % 25) * 12, top: Math.floor(i / 25) * 12, right: x + (i % 25) * 12 + 10, bottom: Math.floor(i / 25) * 12 + 10 }, { color: '#ff0000' }, null).edges).flat();
+      return { edges };
+    };
+    const shape = item('big', 'graphic', layerWith(1, [at(0, 99, many(2000, 0), [], { tween: 'shape' }), at(99, 1, many(2000, 40))]));
+    let start = performance.now();
+    for (let i = 0; i < 100; i++) symbolFrameContent(shape, i, [shape]);
+    instanceSizeBox(inst('big'), [shape]);
+    expect(performance.now() - start).toBeLessThan(3000);
+    const faded: FrameElement = { kind: 'group', shape: many(500, 0), elements: [], instance: { symbolId: 'x', type: 'graphic' }, matrix: IDENTITY, pivot: [0, 0] };
+    const tween = item('fade', 'graphic', layerWith(1, [at(0, 499, emptyShape(), [faded], { tween: 'classic' }), at(499, 1, emptyShape(), [{ ...faded, colorEffect: { kind: 'alpha', alpha: 0 } } as FrameElement])]));
+    start = performance.now();
+    for (let i = 0; i < 500; i++) symbolFrameContent(tween, i, [tween]);
+    instanceSizeBox(inst('fade'), [tween]);
+    expect(performance.now() - start).toBeLessThan(3000);
+  });
+});
+
+const keyframe0 = (start: number, duration: number): Keyframe => ({ ...blankKeyframe(start), duration });
+
+describe('o quadro mostrado num intervalo de vários quadros', () => {
+  it('firstRangeFrame e o intervalo do quadro mostrado: cada keyframe com o símbolo no primeiro quadro dele no intervalo, em Loop, Play Once e Single Frame', () => {
+    const range = { start: 3, end: 30 };
+    expect(firstRangeFrame(keyframe0(0, 6), range)).toBe(3);
+    expect(firstRangeFrame(keyframe0(6, 6), range)).toBe(6);
+    // First = 2: [modo, bloco no keyframe de 0 (primeiro quadro no intervalo: 3), bloco no de 6]
+    for (const [loop, first, second] of [['loop', 4, 1], ['play once', 4, 1], ['single frame', 1, 1]] as const) {
+      const base = sceneOf({ loop }, 5, 6);
+      const t = base.timelines[0]!;
+      const k = t.layers[0]!.keyframes[0]!;
+      const doc: Doc = { ...base, timelines: [{ ...t, layers: [{ ...t.layers[0]!, keyframes: [k, { ...k, start: 6 }, { ...k, start: 12 }] }] }] };
+      // Cursor no keyframe de 12: os outros dois seguem o intervalo.
+      const shown = stageShownDoc(doc, 12, { range }).timelines[0]!.layers[0]!.keyframes;
+      expect([blockOf(shown[0]!.elements[0]!), blockOf(shown[1]!.elements[0]!)], loop).toEqual([first, second]);
+    }
   });
 });

@@ -1,6 +1,7 @@
 // Só do e2e: a mistura esperada, feita direto dos arquivos WAV, e a comparação com o que foi gravado da saída. De propósito não usa a agenda nem o
 // PCM do programa: um erro neles não pode passar nos dois lados. Puro.
 
+import { SOUND_LEAD } from './soundClock';
 import { SOUND_RATE_HZ } from './sound';
 import { soundRateCode, type parseWav } from './soundImport';
 
@@ -14,6 +15,8 @@ export interface ExpectedSound {
   readonly clip?: readonly [number, number];
   /** Volume [t, esquerdo, direito] (t em s desde o começo do trecho, 1 = 100%), reta entre eles, sem recomeçar nas repetições. */
   readonly envelope?: readonly (readonly [number, number, number])[];
+  /** Numa saída rápida, o quadro dele cai antes de a saída aceitar som: o motor o começa atrasado, numa amostra inteira do arquivo. */
+  readonly late?: true;
 }
 
 /** O volume de um canal (1 ou 2 na lista) no instante `t`: antes do primeiro ponto e depois do último o nível fica. */
@@ -29,21 +32,82 @@ function volumeAt(points: NonNullable<ExpectedSound['envelope']>, t: number, ch:
 /** Um som esperado numa apresentação: `visit` (a partir de 1) = a chegada a um slide de cujo começo `at` é contado; `until` = a chegada que o corta (ausente = a seguinte; false = não corta). */
 export interface VisitSound extends ExpectedSound {
   readonly visit?: number;
-  /** Com `visit`: `at` conta da imagem da chegada (um quadro que a timeline da tela alcança depois), não do primeiro som. */
+  /** Com `visit`: `at` conta da imagem da chegada (um quadro que a timeline da tela alcança depois), não do primeiro som. Antes de uma saída lenta aceitar som, o dele espera por ela e guarda a distância da chegada. */
   readonly image?: true;
   readonly until?: number | false;
 }
 
 /** Os sons de uma apresentação no relógio da gravação, com as chegadas dela (`at` = a imagem, `from` = o primeiro instante em que um som pôde começar). Sem `visit` o som vai como veio. */
-export function slideVisitSounds(sounds: readonly VisitSound[], visits: readonly { readonly at: number; readonly from: number }[]): readonly ExpectedSound[] {
+export function slideVisitSounds(sounds: readonly VisitSound[], visits: readonly { readonly at: number; readonly from: number }[], lead = 0): readonly ExpectedSound[] {
   return sounds.flatMap(({ visit, until, image, ...s }) => {
     if (visit === undefined) return [s];
     const arrival = visits[visit - 1];
     if (!arrival) throw new Error(`sem a visita ${visit}`);
-    const at = (image ? arrival.at : arrival.from) + s.at;
+    // Até FIRST_TURN_LIMIT é o quadro da própria chegada (fromFirstTurn o empurra até aí): ele só espera a saída.
+    const early = !!image && arrival.at + s.at < arrival.from;
+    const own = !!image && s.at <= FIRST_TURN_LIMIT;
+    // Na saída rápida o quadro seguinte sai no instante dele, sem o começo que já passou.
+    const waits = !image || (early && (own || lead > SOUND_LEAD));
+    const at = waits ? arrival.from + (own ? 0 : s.at) : arrival.at + s.at;
+    const late = early && !waits ? { late: true as const } : {};
     const leave = until === false ? Infinity : (visits[(until ?? visit + 1) - 1]?.at ?? Infinity);
     const seconds = Math.min(s.seconds, leave - at);
-    return seconds > 0 ? [{ ...s, at, seconds }] : [];
+    return seconds > 0 ? [{ ...s, at, seconds, ...late }] : [];
+  });
+}
+
+/** O piso e o teto (s) do trecho entre a imagem de uma chegada e o som que fica fora da comparação. */
+export const CUT_FLOOR = 0.2;
+export const CUT_CEILING = 0.3;
+
+export interface ArrivalCuts {
+  readonly cuts: readonly (readonly [number, number])[];
+  readonly limit: number;
+  /** O limite passa do teto: a saída é lenta demais para a gravação servir de medida. */
+  readonly slow: boolean;
+  readonly problem: string | null;
+}
+
+/**
+ * O corte pedido por um avanço só sai entre a imagem da chegada e o primeiro instante que a saída ainda aceita: esse trecho não conta. O tamanho dele
+ * acompanha o atraso medido da saída (`latency`), mais a antecedência do motor (`lead`) e dois quadros da tela. Uma chegada de antes de a saída abrir
+ * (`since`) não se ouve.
+ */
+export function arrivalCuts(arrivals: readonly { readonly at: number; readonly from: number }[], since: number, output: { readonly latency: number; readonly lead: number }): ArrivalCuts {
+  const limit = Math.max(CUT_FLOOR, output.latency + output.lead + 2 / 60);
+  const cuts: [number, number][] = [];
+  let problem: string | null = null;
+  arrivals.forEach(({ at, from }, k) => {
+    if (at < since) return;
+    if (from - at <= limit) cuts.push([at, from]);
+    else problem ??= `o som da chegada ${k + 1} saiu ${(from - at).toFixed(3)} s depois da imagem (limite ${limit.toFixed(3)} s)`;
+  });
+  return { cuts, limit, slow: limit > CUT_CEILING, problem };
+}
+
+/** A maior volta de animação (s) em que o som da primeira imagem ainda pode começar; além dela o relógio do começo está errado. */
+const FIRST_TURN_LIMIT = 0.02;
+
+/**
+ * O som da primeira imagem começa na primeira volta de animação da página, até uma volta depois da origem: os que começariam antes dela (`delay`, s
+ * desde a origem) começam nela. Vai antes de slideVisitSounds, para o corte pela saída do slide ficar onde está.
+ */
+export function fromFirstTurn(sounds: readonly VisitSound[], delay: number): readonly VisitSound[] {
+  if (!(delay > 0 && delay <= FIRST_TURN_LIMIT)) return sounds;
+  return sounds.map((s) => ((s.visit === undefined || (s.image && s.visit === 1)) && s.at < delay ? { ...s, at: delay } : s));
+}
+
+/**
+ * O esperado com o primeiro trecho (1 s) de cada som atrasado começando `samples` amostras antes. O trecho termina no fim nominal, e o que vem depois
+ * fica no lugar: deslocar o fim junto deixaria uma amostra errada na emenda.
+ */
+export function shiftLateStart(sounds: readonly ExpectedSound[], samples: number, rateHz: number): readonly ExpectedSound[] {
+  if (samples === 0) return sounds;
+  const by = samples / rateHz;
+  return sounds.flatMap((s) => {
+    if (!s.late) return [s];
+    const first = { ...s, at: s.at - by, seconds: Math.min(1, s.seconds) + by };
+    return s.seconds > 1 ? [first, { ...s, at: s.at + 1, from: s.from + 1, seconds: s.seconds - 1 }] : [first];
   });
 }
 
@@ -143,7 +207,7 @@ const ERROR_LIMIT = 0.02;
 const EDGE_LIMIT = 0.1;
 const SEARCH = 256;
 const NEAR_SEARCH = 4;
-/** Acima disto de amostras perdidas a gravação não serve de medida. */
+/** Acima disto de amostras perdidas (do primeiro som esperado em diante) a gravação não serve de medida. */
 const LOST_LIMIT = 0.02;
 /** Abaixo disto a amostra é silêncio. */
 const NOISE = 1e-4;
@@ -174,7 +238,9 @@ export function compareRecording(
   const fail = (problem: string, offsetSamples = 0): SoundComparison => ({ ok: false, offsetSamples, worstWindowError: 1, worstWindowAt: 0, problem });
   if (e0 < 0) return r0 < 0 ? { ok: true, offsetSamples: 0, worstWindowError: 0, worstWindowAt: 0, problem: null } : fail('esperado silêncio e há som gravado');
   if (r0 < 0) return fail('nada foi gravado');
-  const lostSamples = lost.reduce((n, [a, b]) => n + b - a, 0);
+  // O que se perdeu antes do lugar do primeiro som não muda o que se compara.
+  const opens = (near ?? r0 - e0) + e0 - size;
+  const lostSamples = lost.reduce((n, [a, b]) => (b <= opens ? n : n + b - a), 0);
   const lostShare = lostSamples / recorded[0].length;
   if (lostShare > LOST_LIMIT) return fail(`a gravação perdeu ${(lostShare * 100).toFixed(1)}% das amostras`);
   const missing = (from: number, to: number): boolean => lost.some(([a, b]) => from < b && to > a);
@@ -231,4 +297,52 @@ export function compareRecording(
     }
   }
   return { ok: problem === null, offsetSamples: offset, worstWindowError: worst, worstWindowAt: worstAt, problem };
+}
+
+/** Uma volta da tela durante uma abertura: performance.now (ms), a leitura do relógio da saída e, com o som aberto, a diferença em vigor e o começo dele (s). */
+export interface OpeningTurn {
+  readonly now: number;
+  readonly contextTime: number;
+  readonly performanceTime: number;
+  readonly offset: number | null;
+  readonly since: number | null;
+}
+
+export interface PageOpening {
+  /** ms: a diferença menos a firme, a pior entre a com que os sons da abertura foram marcados e as em vigor desde que o primeiro se ouve. */
+  readonly off: number;
+  /** ms do gesto ao primeiro som ouvido. */
+  readonly wait: number;
+  /** Quantas aberturas foram desfeitas. */
+  readonly redone: number;
+}
+
+/** Desta distância do gesto (ms) em diante a saída já se encheu: a mediana das leituras daí é a firme. */
+const FIRM_AFTER_MS = 1000;
+
+/** `gesture` em ms. null = o som não abriu, ou não há leitura de 1 s depois do gesto em diante. */
+export function pageOpening(gesture: number, turns: readonly OpeningTurn[]): PageOpening | null {
+  const readings = turns
+    .filter((t) => t.now >= gesture + FIRM_AFTER_MS && t.contextTime > 0)
+    .map((t) => t.contextTime - t.performanceTime / 1000)
+    .sort((a, b) => a - b);
+  const firm = readings[readings.length >> 1];
+  if (firm === undefined) return null;
+  let off: number | null = null;
+  let since: number | null = null;
+  let redone = 0;
+  // A diferença da primeira volta de um começo é a dos sons marcados na abertura: trocada depois, eles continuam onde estavam.
+  let marked = 0;
+  for (const t of turns) {
+    if (t.offset === null || t.since === null) continue;
+    // Refeita na mesma volta, a abertura só se vê pelo começo, que muda.
+    if (since !== null && t.since !== since) redone++;
+    if (t.since !== since) marked = (t.offset - firm) * 1000;
+    since = t.since;
+    if (t.now / 1000 + firm < t.since) continue;
+    const by = (t.offset - firm) * 1000;
+    if (off === null || Math.abs(by) > Math.abs(off)) off = by;
+  }
+  if (off !== null && Math.abs(marked) > Math.abs(off)) off = marked;
+  return off === null || since === null ? null : { off, wait: (since - firm) * 1000 - gesture, redone };
 }

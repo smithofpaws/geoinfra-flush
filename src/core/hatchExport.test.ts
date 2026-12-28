@@ -19,6 +19,9 @@ import { hatchFill, rectangleShape, shapeFaces, type Shape } from './shape';
 import { exportSwf, type SwfExportDeps } from './swfExport';
 import { readSwf, type ReadShape } from './swfRead';
 import type { FontEnvironment } from './text/fonts';
+import { screensDocument } from './screensScenario';
+import { slideSource } from './slideshow';
+import { exportSvg } from './svgExport';
 
 const NO_FONTS: FontEnvironment = { catalog: [], files: new Map(), mapping: [], defaultFont: '_sans' };
 const inflate = (d: Uint8Array): Uint8Array => new Uint8Array(inflateSync(d));
@@ -201,5 +204,30 @@ describe('a hachura densa no Output', () => {
     const again = await exportSwf(d, FACTORY_PUBLISH, swfDeps({ built: first.bytes!, onHatch: (r) => seen.push(r) }));
     expect(again.bytes).toBe(first.bytes);
     expect(seen).toEqual([]);
+  });
+});
+
+describe('a hachura num slide', () => {
+  it('o SVG de um slide leva os pedaços das telas e o aviso conta cada hachura uma vez', async () => {
+    const art = hatchSymbol('h-1', rectangleShape({ left: 0, top: 0, right: 10, bottom: 10 }, { color: RED }, null));
+    const layered = (shape: Shape) => ({ name: 't', layers: [{ ...createLayer(1), keyframes: [{ ...createLayer(1).keyframes[0]!, shape }] }] });
+    const base = screensDocument(2);
+    const doc: Doc = {
+      ...base,
+      library: [art],
+      timelines: [layered(hatched('horizontal', -50, -50, 50, 50))],
+      screens: { ...base.screens!, screens: base.screens!.screens.map((s, i) => (i === 0 ? { ...s, timeline: layered(symbolHatched('h-1', -100, -100, -80, -80)) } : s)) },
+    };
+    const source = slideSource(doc, base.screens!.screens[1]!.id, 0)!;
+    const made = convertHatchSource(source);
+    expect(made.report.converted).toBe(2);
+    expect(convertHatchSource(source)).toBe(made);
+    expect(made.source.slide).toHaveLength(2);
+    expect(exportSvg(source)).toContain(RED);
+    const reports: HatchConversionReport[] = [];
+    await exportImageFile(source, { format: 'svg' }, { render: () => { throw new Error('sem tela'); }, deflate, fonts: NO_FONTS, gate: () => 'go', progress: () => undefined, onHatch: (r) => reports.push(r) });
+    expect(reports).toEqual([made.report]);
+    const plain = slideSource(screensDocument(), 'screen-2', 0)!;
+    expect(convertHatchSource(plain).source).toBe(plain);
   });
 });

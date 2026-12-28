@@ -1,7 +1,7 @@
 // O conferidor do documento. Puro e iterativo (pilha própria: 5.000 níveis encaixados não estouram), linear no tamanho do documento.
 // Quem lê um arquivo (.nfl, .fla, cópia de recuperação) passa o documento por aqui antes de abri-lo: o que não passa nunca vira aba.
 // As regras são as propriedades que o motor e o desenho assumem; regra nova do modelo entra na tabela RULES.
-import { SOUND_REPEAT_MAX, type Doc, type GroupElement, type Keyframe, type Layer, type Timeline } from './document';
+import { BITMAP_SIDE_MAX, SOUND_REPEAT_MAX, type Doc, type GroupElement, type Keyframe, type Layer, type Timeline } from './document';
 import { FRAME_RATE_RANGE, STAGE_SIZE_RANGE, isOnTwip } from './documentProperties';
 import type { Point } from './geometry';
 import { HATCH_PRESETS } from './hatch';
@@ -234,6 +234,7 @@ function screensRule({ doc, c }: Context): void {
     if (!s.timeline) current++;
     const m = s.matrix;
     if (!m || ![m.a, m.b, m.c, m.d, m.tx, m.ty].every(Number.isFinite)) c.add('screens', `${w}.matrix`, 'must be finite numbers');
+    if (s.hidden !== undefined && typeof s.hidden !== 'boolean') c.add('screens', `${w}.hidden`, 'must be true or false');
   }
   if (roots > 1) c.add('screens', 'screens.screens', 'must have a single root');
   if (current !== 1) c.add('screens', 'screens.screens', current === 0 ? 'must have a current screen (one without a stored timeline)' : 'must have only one current screen (the others keep a timeline)');
@@ -482,7 +483,7 @@ function rangeRule({ doc, c, roots }: Context): void {
   (doc.media ?? []).forEach((m, i) => {
     if (m.kind !== 'bitmap') return;
     for (const side of ['width', 'height'] as const) {
-      if (!isWhole(m[side], 1) || m[side] > 65535) c.add('range', `media[${i}].${side}`, 'must be a whole number from 1 to 65535');
+      if (!isWhole(m[side], 1) || m[side] > BITMAP_SIDE_MAX) c.add('range', `media[${i}].${side}`, `must be a whole number from 1 to ${BITMAP_SIDE_MAX}`);
     }
   });
   for (const root of roots) {

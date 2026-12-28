@@ -1,18 +1,20 @@
-// A miniatura de uma linha do Screen Outline: o palco da tela (as mães esmaecidas e a tela) num retângulo de 47 x 33 com borda, no fundo do documento.
-// A regra de o que entra é de core/screens.ts (screenStage, screenOwnContent); aqui só se desenha.
+// A miniatura de uma linha do Screen Outline: a tela e as descendentes que o palco dela mostra, num retângulo de 47 x 33 com borda, no fundo do
+// documento. A regra de o que entra é de core/screens.ts (screenThumbnail); aqui só se desenha.
 import type { Doc } from '../core/document';
+import { documentHasVideo } from '../core/embeddedVideo';
+import { drawPreviewWithVideo, type VideoViewer } from './videoCache';
 import { fadeContent, type BackdropContent } from '../core/editInPlace';
-import { screenOwnContent, screenStage } from '../core/screens';
+import { screenThumbnail } from '../core/screens';
 import { thumbnailPlacement } from '../core/timelineView';
 import { drawElements, drawShape } from './drawShape';
 
 /** O miolo do canvas em px CSS: 47 x 33 menos a borda de 1 px de cada lado. */
 const INNER = { width: 45, height: 31 } as const;
 
-export function drawScreenThumbnail(doc: Doc, id: string, canvas: HTMLCanvasElement): void {
+export function drawScreenThumbnail(doc: Doc, id: string, canvas: HTMLCanvasElement, video: VideoViewer): void {
   const ctx = canvas.getContext('2d');
-  const stage = screenStage(doc, id);
-  if (!ctx || !stage) return;
+  const content = screenThumbnail(doc, id);
+  if (!ctx || !content) return video.clear();
   const dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(INNER.width * dpr);
   canvas.height = Math.round(INNER.height * dpr);
@@ -21,7 +23,7 @@ export function drawScreenThumbnail(doc: Doc, id: string, canvas: HTMLCanvasElem
   ctx.fillRect(0, 0, INNER.width, INNER.height);
   const box = { minX: 0, minY: 0, maxX: doc.width, maxY: doc.height };
   const place = thumbnailPlacement('previewInContext', box, doc, INNER);
-  if (!place) return;
+  if (!place) return video.clear();
   ctx.save();
   ctx.translate(place.tx, place.ty);
   ctx.scale(place.scale, place.scale);
@@ -35,11 +37,15 @@ export function drawScreenThumbnail(doc: Doc, id: string, canvas: HTMLCanvasElem
     drawShape(ctx, f.shape, pixel);
     drawElements(ctx, f.elements, pixel);
   };
-  stage.backdrop.below.forEach(faded);
-  for (const c of screenOwnContent(doc, id)) {
-    drawShape(ctx, c.shape, pixel);
-    drawElements(ctx, c.elements, pixel);
-  }
-  stage.backdrop.above.forEach(faded);
+  drawPreviewWithVideo(video, documentHasVideo(doc) ? doc.media : undefined, () => {
+    for (const c of content.own) {
+      if (content.faded) faded(c);
+      else {
+        drawShape(ctx, c.shape, pixel);
+        drawElements(ctx, c.elements, pixel);
+      }
+    }
+    content.children.forEach(faded);
+  });
   ctx.restore();
 }

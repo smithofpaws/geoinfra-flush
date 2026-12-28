@@ -5,8 +5,11 @@
 // chegada. O Worker de cada pedido é o de reserva, criado em ocioso depois de cada exportação (o módulo já carregado sai do caminho da exportação), ou nasce na vez do
 // pedido. O SWF que o Worker já montou de um documento fica guardado aqui (createSwfMemo): o Publish e o Test Movie logo depois do Export Movie não o montam de novo.
 
-import { createExportQueue, createSwfMemo, frameHash, stoppedBeforeStart, type ExportJob, type FromExportWorker, type GateState, type ToExportWorker } from '../core/exportJob';
-import { gifMovieOf } from '../core/gifExport';
+import { createExportQueue, createSwfMemo, frameHash, jobVideosLeftOut, slideMovieOfJob, stoppedBeforeStart, type ExportJob, type FromExportWorker, type GateState, type ToExportWorker } from '../core/exportJob';
+import { exportGif, gifMovieOf } from '../core/gifExport';
+import { documentHasVideo } from '../core/embeddedVideo';
+import { createExportVideoFeed } from './exportVideoFeed';
+import { reportVideoFailure, videoStats } from './videoCache';
 import type { HatchConversionReport } from '../core/hatchConvert';
 import type { SoundReplacement } from '../core/swfSoundPlan';
 import { exportHtml, type HtmlExportReport } from '../core/htmlCanvas/exportHtml';
@@ -17,7 +20,7 @@ import type { RgbaImage } from '../core/png';
 import { swfStepsTotal } from '../core/swfExport';
 import type { FontFaceInfo } from '../core/text/sfnt';
 import { videoMovieOf } from '../core/videoExport';
-import { exportBytes } from './exportImage';
+import { exportBytes, movieFrames } from './exportImage';
 import { ensureBitmaps } from './bitmapCache';
 import { ensureFonts, exportFontPayload } from './fontCache';
 import { htmlBitmapData } from './htmlCanvas/bitmapData';
@@ -43,6 +46,8 @@ export interface ExportRunResult {
   readonly sounds?: readonly SoundReplacement[];
   /** O vídeo pedido com som que saiu sem ele: o Output diz. */
   readonly soundLost?: VideoSoundLoss;
+  /** SWF, HTML Canvas e SVG: quantos vídeos embutidos o arquivo não leva (o Output diz). */
+  readonly videoLeftOut?: number;
   /** Onde o desenho e o encoder rodaram: o Worker ou a janela (a sonda do e2e desliga o Worker; o vídeo sem VideoEncoder no Worker cai na janela). */
   readonly path: 'worker' | 'main';
 }
@@ -181,10 +186,34 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
     return state === 'stop' ? 'stop' : 'go';
   };
 
+  /** As imagens de vídeo decodificadas para esta exportação (a sonda do e2e): as do feed do Worker ou as do caminho da janela. */
+  let videoDecodes = 0;
+
   const onMain = async (): Promise<Outcome> => {
+    if (job.kind === 'gif' && documentHasVideo(job.doc)) {
+      // Com vídeo o desenho espera os quadros: o passo a passo, e não o gifBytes síncrono.
+      const slides = slideMovieOfJob(job);
+      const movie = gifMovieOf(job.doc, job.options, slides);
+      const frames = movieFrames(job.doc, slides, movie.plan, movie.frameCount);
+      try {
+        return await exportGif(movie, {
+          render: (k) => {
+            const image = frames.render(k);
+            onFrame?.(image);
+            return image;
+          },
+          gate,
+          progress: onProgress,
+          ...(frames.prepare ? { prepare: frames.prepare } : {}),
+        });
+      } finally {
+        frames.close();
+      }
+    }
     if (job.kind === 'gif') {
-      const made = gifBytes(job.doc, job.options, onFrame);
-      return { bytes: made.bytes, frames: gifMovieOf(job.doc, job.options).frameCount, complete: true };
+      const slides = slideMovieOfJob(job);
+      const made = gifBytes(job.doc, job.options, onFrame, slides);
+      return { bytes: made.bytes, frames: gifMovieOf(job.doc, job.options, slides).frameCount, complete: true };
     }
     let hatch: HatchConversionReport | undefined;
     const onHatch = (report: HatchConversionReport): void => {
@@ -208,7 +237,9 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
       const made = await exportHtml(job.doc, job.options, { fonts: env, payload, bitmap: htmlBitmapData, player: job.player, gate, progress: onProgress, onHatch, wavSounds: await wavSoundsOf(job) });
       return { bytes: made.bytes, frames: made.report.movieFrames, complete: made.bytes !== null, html: made.report, ...(hatch ? { hatch } : {}) };
     }
-    return encodeVideo(job.doc, videoMovieOf(job.doc, job.format, job.size, job.quality), { gate, progress: onProgress, sound: job.sound, audio: exportAudioOn(), ...(onFrame ? { onFrame } : {}) });
+    const slides = slideMovieOfJob(job);
+    const movie = videoMovieOf(job.doc, job.format, job.size, job.quality, slides);
+    return encodeVideo(job.doc, movie, { slides, gate, progress: onProgress, sound: job.sound, audio: exportAudioOn(), ...(onFrame ? { onFrame } : {}) });
   };
 
   /** null = o Worker não tem VideoEncoder: o chamador exporta pela janela. */
@@ -244,9 +275,13 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
       let lastFlush = -Infinity;
       let latest: readonly [number, number] | null = null;
       let closed = false;
+      /** Os vídeos desta exportação, com um decodificador à parte do do palco (nasce no primeiro pedido do Worker). */
+      const video = createExportVideoFeed(job.doc.media ?? [], (message, transfer) => w.postMessage(message, transfer), reportVideoFailure);
       const close = (): void => {
         if (closed) return;
         closed = true;
+        videoDecodes = video.decodes();
+        video.close();
         if (frame) cancelAnimationFrame(frame);
         if (timer !== null) clearTimeout(timer);
         w.terminate();
@@ -285,6 +320,8 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
           const sounds = m.sounds ?? knownSounds;
           if (job.kind === 'swf' && m.complete && m.bytes) swfMemo.store(job, fonts, { bytes: m.bytes, frames: m.frames, ...(m.deviceFaces ? { deviceFaces: m.deviceFaces } : {}), ...(hatch ? { hatch } : {}), ...(sounds ? { sounds } : {}) });
           resolve({ bytes: m.bytes, frames: m.frames, complete: m.complete, frameHashes: m.frameHashes ?? [], ...(m.deviceFaces ? { deviceFaces: m.deviceFaces } : {}), ...(m.html ? { html: m.html } : {}), ...(hatch ? { hatch } : {}), ...(sounds ? { sounds } : {}), ...(m.soundLost ? { soundLost: m.soundLost } : {}) });
+        } else if (m.type === 'video') {
+          video.wanted(m.wants, m.seen);
         } else if (m.type === 'unsupported') {
           close();
           resolve(null);
@@ -306,9 +343,11 @@ export function runExportJob(job: ExportJob, onProgress: (done: number, total: n
 
   const queued = exportQueue(async (): Promise<ExportRunResult> => {
     marks.begun = epochNow();
+    const decodesBefore = videoStats().decodes;
     const note = (path: 'worker' | 'main', done: Outcome, frameHashes: readonly string[]): ExportRunResult => {
-      noteExportRun({ path, kind, origin, frames: done.frames, complete: done.complete, bytes: done.bytes?.length ?? 0, frameHashes, marks: { ...marks, done: marks.done ?? epochNow() } });
-      return { bytes: done.bytes, frames: done.frames, complete: done.complete, path, ...(done.deviceFaces ? { deviceFaces: done.deviceFaces } : {}), ...(done.html ? { html: done.html } : {}), ...(done.hatch ? { hatch: done.hatch } : {}), ...(done.sounds ? { sounds: done.sounds } : {}), ...(done.soundLost ? { soundLost: done.soundLost } : {}) };
+      noteExportRun({ ...(documentHasVideo(job.doc) ? { videoDecodes: path === 'worker' ? videoDecodes : videoStats().decodes - decodesBefore } : {}), path, kind, origin, frames: done.frames, complete: done.complete, bytes: done.bytes?.length ?? 0, frameHashes, marks: { ...marks, done: marks.done ?? epochNow() } });
+      const left = jobVideosLeftOut(job);
+      return { bytes: done.bytes, frames: done.frames, complete: done.complete, path, ...(left ? { videoLeftOut: left } : {}), ...(done.deviceFaces ? { deviceFaces: done.deviceFaces } : {}), ...(done.html ? { html: done.html } : {}), ...(done.hatch ? { hatch: done.hatch } : {}), ...(done.sounds ? { sounds: done.sounds } : {}), ...(done.soundLost ? { soundLost: done.soundLost } : {}) };
     };
     // Um Yes dado antes da vez (a janela já fechou, ver `send`): nem as fontes (IPC) nem o Worker, que nasceria só para parar no 1º gate.
     if (state === 'stop') return note(pathOf(), stoppedBeforeStart(job), []);

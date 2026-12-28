@@ -10,6 +10,8 @@ import { encodeJpeg } from './jpeg';
 import { assemblePng, pngParts, type RgbaImage } from './png';
 import { rectangleShape } from './shape';
 import { exportSvg } from './svgExport';
+import { screensDocument } from './screensScenario';
+import { slideSource } from './slideshow';
 import type { FontEnvironment } from './text/fonts';
 
 const NO_FONTS: FontEnvironment = { catalog: [], files: new Map(), mapping: [], defaultFont: '_sans' };
@@ -157,5 +159,25 @@ describe('exportImageFile', () => {
     const before = JSON.stringify(s);
     await exportImageFile(s, png(), depsOf().deps);
     expect(JSON.stringify(s)).toBe(before);
+  });
+});
+
+describe('um slide de apresentação', () => {
+  it('um slide sai em PNG e JPEG com o plano da caixa dele e o fundo do documento', async () => {
+    const slides = screensDocument();
+    const slide = slideSource(slides, slides.screens!.screens[1]!.id, 0)!;
+    for (const include of ['minimum', 'full'] as const) {
+      const plan = exportPlan(slide, include, 72);
+      for (const [request, background] of [
+        [png({ include, colors: 'bit24' }), slides.backgroundColor],
+        [png({ include, colors: 'bit24alpha' }), null],
+        [{ format: 'jpeg', options: { ...jpegOptions, include } } as ExportRequest, slides.backgroundColor],
+      ] as const) {
+        const seen: [ExportPlan, string | null][] = [];
+        const { deps } = depsOf({ render: (p, b) => (seen.push([p, b]), fakeImage(p, b)) });
+        expect(await exportImageFile(slide, request, deps)).not.toBeNull();
+        expect(seen).toEqual([[plan, background]]);
+      }
+    }
   });
 });

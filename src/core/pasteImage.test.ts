@@ -124,6 +124,15 @@ describe('classifyPastedImage', () => {
   });
 });
 
+describe('classifyPastedImage: o lado', () => {
+  it('classifyPastedImage: lado acima de 65 535 px é unreadable sem decodificar; com 65 535 entra', () => {
+    expect(classifyPastedImage(pngHeader(65535, 1))).toEqual({ kind: 'image', width: 65535, height: 1 });
+    expect(classifyPastedImage(pngHeader(1, 65535))).toEqual({ kind: 'image', width: 1, height: 65535 });
+    expect(classifyPastedImage(pngHeader(65536, 1)).kind).toBe('unreadable');
+    expect(classifyPastedImage(pngHeader(1, 65536)).kind).toBe('unreadable');
+  });
+});
+
 const ovalScene = () => buildSymbolScene([['oval', [50, 50, 150, 120], '#ff0000', '#000000'], ['click', [100, 85]]]);
 
 describe('planPasteImage', () => {

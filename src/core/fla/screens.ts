@@ -3,7 +3,7 @@
 // tela no fim. A matriz já está no ponto de registro da tela. Ler VALIDA: forma fora do que foi visto é FlaReadError.
 import type { Matrix } from '../affine';
 import type { Screen, ScreenParam, ScreenType, Timeline } from '../document';
-import { MAX_SCREEN_DEPTH } from '../screenTree';
+import { MAX_SCREEN_DEPTH, withScreenHidden } from '../screenTree';
 import { ArchiveReader, FlaReadError } from './archive';
 import { flaMatrix } from './matrices';
 import { type FlaElement, readSymbolPart, skipInstanceBlock } from './elements';
@@ -18,6 +18,8 @@ export interface FlaScreenRecord {
   readonly instanceName: string;
   readonly params: readonly ScreenParam[];
   readonly componentXml: string;
+  /** A marca Hide Screen. */
+  readonly hidden: boolean;
   readonly script: string;
   /** O nome que fecha o registro. */
   readonly name: string;
@@ -72,9 +74,12 @@ export function readScreenRecord(r: ArchiveReader): FlaScreenRecord {
   for (let i = 0; i < n; i++) params.push(readParam(r));
   r.skip(17);
   const componentXml = r.cstring();
-  r.skip(13);
+  // Treze bytes depois do XML: o segundo é a marca Hide Screen.
+  r.skip(1);
+  const hidden = r.u8() !== 0;
+  r.skip(11);
   const name = r.cstring();
-  return { matrix: flaMatrix(part.matrix), page: part.libraryItem, instanceName, params, componentXml, script, name };
+  return { hidden, matrix: flaMatrix(part.matrix), page: part.libraryItem, instanceName, params, componentXml, script, name };
 }
 
 /**
@@ -182,7 +187,7 @@ export function screensFromFlaTree(tree: FlaTree, buildTimeline: (page: FlaPage,
       rootView = { layer: Math.max(0, stripped.layers.findIndex((l) => l.current)), frame: Math.max(0, Math.min(stripped.currentFrame, last)) };
     }
     const type = screenTypeOf(record.params);
-    screens.push({
+    const screen: Screen = {
       id,
       // O nome da tela é o da instância: o que fecha o registro é o da tela de onde ela foi copiada (Slide_I02_copy fecha com Slide_I02).
       name,
@@ -193,7 +198,8 @@ export function screensFromFlaTree(tree: FlaTree, buildTimeline: (page: FlaPage,
       ...(record.componentXml ? { componentXml: record.componentXml } : {}),
       ...(record.script ? { script: record.script } : {}),
       ...(parent === null ? {} : { timeline }),
-    });
+    };
+    screens.push(withScreenHidden(screen, record.hidden));
     for (let i = children.length - 1; i >= 0; i--) stack.push({ record: children[i]!, parent: id, depth: depth + 1 });
   }
   return { sceneName: scene.name, screens, root: rootTimeline!, droppedScenes: tree.scenes.length - 1, view: rootView };

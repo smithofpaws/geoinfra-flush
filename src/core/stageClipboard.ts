@@ -6,13 +6,14 @@
 import { bitmapElement, nextMediaId } from './bitmap';
 import { isInterpolatedFrame, keyframeAt, frameContentAt, setFrameContent, type Doc, type FrameElement, type LibraryFolder, type MediaItem, type SymbolItem, type Timeline } from './document';
 import type { Box, Point } from './geometry';
-import { groupBounds, groupsOnly, hasShapeParts, placeFrameSelection, translateGroup } from './group';
+import { bottomLooseLayer, groupBounds, groupsOnly, hasShapeParts, placeFrameSelection, translateGroup } from './group';
 import type { StepAction } from './historyPanel';
 import type { ReplayOp } from './replayOp';
+import type { ScreenClipboard } from './screenClipboard';
 import { isFolder } from './layers';
 import { findLibraryEntry, isInsideFolder, libraryDependencies, libraryFoldersOf, mediaItemsOf, nextLibraryId, repointInstances, suggestedCopyName } from './library';
-import { commitStageSelection, deleteStageSelection } from './multiLayer';
-import { floatingAtOffset, isMultiFrame, isMultiLayer, pastedSelection, placeStageSelection, stageParts, type PlacedSelection } from './selection';
+import { commitStageSelection, deleteStageSelection, type StageEdit } from './multiLayer';
+import { floatingAtOffset, isMultiFrame, pastedSelection, placeStageSelection, stagePartFrame, stageParts, stagePartsBottomUp, type PlacedSelection, type StagePart } from './selection';
 import { bitmapFillIds, cleanupShape, hatchFillIds, mapFillIds, mergeShapes, shapeBounds, translateShape, type Shape } from './shape';
 import { findSymbol, libraryOf, nextSymbolId, resolveInstances } from './symbol';
 import { libraryInstanceElement, placeLibraryItem, symbolDependsOn, type PlaceResult } from './symbolEdit';
@@ -53,8 +54,13 @@ export interface StepsClipboard {
   /** O documento de onde saiu (docSerial do App). */
   readonly source: number;
 }
-export type AnyClipboard = StageClipboard | StepsClipboard;
+export type AnyClipboard = StageClipboard | StepsClipboard | ScreenClipboard;
+/** A tela copiada no Screen Outline. */
+export const isScreenClipboard = (c: AnyClipboard | null): c is ScreenClipboard => !!c && 'stageMatrices' in c;
 export const isStepsClipboard = (c: AnyClipboard | null): c is StepsClipboard => !!c && 'steps' in c;
+
+/** O Copy ou o Cut de quadros tem área de transferência própria: a tela copiada sai da do palco (o Paste seguinte não a cola). */
+export const afterFramesCopied = (c: AnyClipboard | null): AnyClipboard | null => (isScreenClipboard(c) ? null : c);
 
 /** A cópia vazia do Ctrl+C com a Subselection ativa: o Paste seguinte não cola nada. */
 export const emptyClipboard = (source: number): StageClipboard => ({ shape: null, elements: [], symbols: [], media: [], source });
@@ -97,16 +103,16 @@ function dependencies(view: Doc, elements: readonly FrameElement[], loose: Shape
   return { symbols: libraryOf(view).filter((i) => seen.has(i.id)), media: (view.media ?? []).filter((m) => seenMedia.has(m.id)) };
 }
 
-/** Copy: as partes de stageParts(sel) da camada de baixo para a de cima. Não muda nada. */
+/** Copy: cada parte lida no próprio keyframe, na ordem da pilha (stagePartsBottomUp): é a ordem em que se cola. Não muda nada. */
 export function copyStage(view: Doc, sel: PlacedSelection, source: number): StageClipboard {
   let shape: Shape | null = null;
   const elements: FrameElement[] = [];
-  for (const part of [...stageParts(sel)].reverse()) {
+  for (const part of stagePartsBottomUp(sel)) {
     if (hasShapeParts(part.selection)) {
       const piece = cleanupShape(floatingAtOffset(part.selection.lifted));
       shape = shape ? mergeShapes(shape, piece) : piece;
     }
-    const content = frameContentAt(view, part.layer, sel.frame);
+    const content = frameContentAt(view, part.layer, stagePartFrame(sel, part));
     for (const i of part.selection.groups) if (content?.elements[i]) elements.push(content.elements[i]!);
   }
   const deps = dependencies(view, elements, shape);
@@ -153,26 +159,25 @@ export interface StageClipboardMenuInput {
 }
 
 /**
- * Os itens habilitados: seleção no quadro e sem Subselection → Cut, Copy, Clear, Deselect All e (uma camada só) Duplicate; clipboard !== null e
- * pasteTarget → os três Paste.
+ * Os itens habilitados: seleção no quadro e sem Subselection → Cut, Copy, Clear, Deselect All e Duplicate (também em várias camadas e vários
+ * quadros); clipboard !== null e pasteTarget → os três Paste. Passos copiados e imagem de outro programa não colam em vários quadros.
  */
 export function stageClipboardEnabled(input: StageClipboardMenuInput): ReadonlySet<StageClipboardLabel> {
   const out = new Set<StageClipboardLabel>();
   const sel = input.selection;
   if (sel && sel.frame === input.frame && !input.subselection) {
-    out.add('Clear').add('Deselect All');
-    // Com a seleção de vários quadros Cut e Copy também ficam desabilitados.
-    if (!isMultiFrame(sel)) out.add('Cut').add('Copy');
-    // Várias camadas: o Duplicate não foi como o original e fica desabilitado, como Arrange, Transform e Combine.
-    if (!isMultiLayer(sel)) out.add('Duplicate');
+    out.add('Clear').add('Deselect All').add('Cut').add('Copy').add('Duplicate');
   }
   // Com passos copiados só o Paste in Center vale, e sem depender de seleção nem de camada que receba (Ctrl+V sem seleção grava Paste).
   if (isStepsClipboard(input.clipboard)) {
     if (!isMultiFrame(sel)) out.add('Paste in Center');
-  } else if (input.systemImage && input.pasteTarget && !isMultiFrame(sel)) {
+  } else if (isScreenClipboard(input.clipboard) && !input.systemImage) {
+    // A tela copiada cola no Screen Outline: não depende de seleção, de camada que receba nem do quadro.
+    out.add('Paste in Center').add('Paste in Place');
+  } else if (input.systemImage) {
     // A imagem de fora é mais nova que a área interna (a cópia interna limpa o sistema); o Paste in Place fica cinza.
-    out.add('Paste in Center').add('Paste Special...');
-  } else if (input.clipboard && input.pasteTarget && !isMultiFrame(sel)) out.add('Paste in Center').add('Paste in Place').add('Paste Special...');
+    if (input.pasteTarget && !isMultiFrame(sel)) out.add('Paste in Center').add('Paste Special...');
+  } else if (input.clipboard && input.pasteTarget) out.add('Paste in Center').add('Paste in Place').add('Paste Special...');
   return out;
 }
 
@@ -288,7 +293,7 @@ const remapElement = (e: FrameElement, ids: ReadonlyMap<string, string>): FrameE
   const shape = mapFillIds(e.shape, ids);
   return shape !== e.shape || children.some((c, i) => c !== e.elements[i]) ? { ...e, shape, elements: children } : e;
 };
-const remapTimeline = (t: Timeline, ids: ReadonlyMap<string, string>): Timeline => ({
+export const remapTimeline = (t: Timeline, ids: ReadonlyMap<string, string>): Timeline => ({
   ...t,
   layers: t.layers.map((l) => ({
     ...l,
@@ -411,16 +416,18 @@ export type PasteOutcome = { kind: 'pasted'; doc: Doc; selection: PlacedSelectio
  * destino e a forma deslocada, levantada: não corta o de baixo até soltar) e os elementos (instância com o id do mapa, translateGroup) vão
  * para o topo da pilha de `at`. Seleção: só a cópia, sem `pivot` nem `box`. O deslocamento sai da caixa do clipboard como copiado.
  * null = clipboard vazio ou camada que não recebe (pasteTargetOk). `host` (símbolo editado) → 'cycle' se alguma instância colada depende dele.
+ * Tudo entra num keyframe só: `at.keyFrame` (quando o cursor está no meio de um tween) ou `at.frame`, o cursor em que a seleção fica.
  */
 export function pasteStage(
   view: Doc,
   sel: PlacedSelection | null,
   clip: StageClipboard,
-  at: { layer: number; frame: number },
+  at: { layer: number; frame: number; keyFrame?: number },
   placement: PastePlacement,
   opts: { sameDocument: boolean; choice: LibraryConflictChoice; host: string | null },
 ): PasteOutcome | null {
-  if (isEmptyClipboard(clip) || !pasteTargetOk(view, at.layer, at.frame)) return null;
+  const target = at.keyFrame ?? at.frame;
+  if (isEmptyClipboard(clip) || !pasteTargetOk(view, at.layer, target)) return null;
   const box = clipboardBox(clip);
   if (!box) return null;
   let [dx, dy]: Point = placement.kind === 'center' ? pasteOffset(box, placement.center) : placement.kind === 'offset' ? placement.by : [0, 0];
@@ -436,17 +443,17 @@ export function pasteStage(
     const inside = (list: readonly FrameElement[]): boolean => list.some((e) => (e.instance ? symbolDependsOn(base, ids.get(e.instance.symbolId) ?? e.instance.symbolId, opts.host!) : inside(e.elements)));
     if (inside(clip.elements)) return { kind: 'cycle' };
   }
-  const content = frameContentAt(base, at.layer, at.frame)!;
+  const content = frameContentAt(base, at.layer, target)!;
   let remapped = clip.elements.map((e) => remapElement(e, ids));
   if (clip.library) {
     // O Paste in Center de um Copy da Library centra a caixa como ela fica no destino (depois do Don't replace e do Replace).
     let trial: Doc;
     try {
-      trial = resolveInstances(setFrameContent(base, at.layer, at.frame, { shape: content.shape, elements: [...content.elements, ...remapped] }));
+      trial = resolveInstances(setFrameContent(base, at.layer, target, { shape: content.shape, elements: [...content.elements, ...remapped] }));
     } catch {
       return { kind: 'cycle' };
     }
-    remapped = frameContentAt(trial, at.layer, at.frame)!.elements.slice(content.elements.length);
+    remapped = frameContentAt(trial, at.layer, target)!.elements.slice(content.elements.length);
     if (placement.kind === 'center') {
       let landed: Box | null = null;
       for (const e of remapped) {
@@ -462,7 +469,7 @@ export function pasteStage(
   const piece = clip.shape && clip.shape.edges.length ? translateShape(mapFillIds(clip.shape, ids), dx, dy) : null;
   let doc: Doc;
   try {
-    doc = resolveInstances(setFrameContent(base, at.layer, at.frame, { shape: content.shape, elements }));
+    doc = resolveInstances(setFrameContent(base, at.layer, target, { shape: content.shape, elements }));
   } catch {
     return { kind: 'cycle' };
   }
@@ -470,17 +477,38 @@ export function pasteStage(
   return { kind: 'pasted', doc, selection: placeFrameSelection(at, { lifted, groups }) };
 }
 
-/** Duplicate: copyStage + pasteStage na camada e no quadro da seleção com { kind: 'offset', by: [10, 10] }. null sem seleção ou com várias camadas. */
-export function duplicateStage(view: Doc, sel: PlacedSelection): { doc: Doc; selection: PlacedSelection } | null {
-  if (isMultiLayer(sel)) return null;
-  const clip = copyStage(view, sel, 0);
-  const out = pasteStage(view, sel, clip, { layer: sel.layer, frame: sel.frame }, { kind: 'offset', by: [10, 10] }, { sameDocument: true, choice: 'keep', host: null });
-  return out && out.kind === 'pasted' ? { doc: out.doc, selection: out.selection } : null;
+/**
+ * A cópia de cada parte na camada e no keyframe dela, no topo da pilha (forma solta levantada), deslocada como `placement` diz; só as cópias
+ * ficam selecionadas. Com várias partes a atual vai para a mais de baixo com forma solta. null se alguma parte não recebe a cópia.
+ */
+export function duplicateStageParts(view: Doc, sel: PlacedSelection, placement: PastePlacement): (StageEdit & { selection: PlacedSelection }) | null {
+  const parts = stageParts(sel);
+  // As cópias saem antes de soltar a seleção (copyStage lê a parte solta no lugar em que ela está).
+  const clips = parts.map((part) => copyStage(view, placeStageSelection(sel.frame, [part], part.layer)!, 0));
+  let out = view;
+  const placed: StagePart[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    // A primeira colagem solta a seleção inteira (pasteStage); as outras já partem do documento solto.
+    const at = { layer: part.layer, frame: sel.frame, keyFrame: stagePartFrame(sel, part) };
+    const pasted = pasteStage(out, i === 0 ? sel : null, clips[i]!, at, placement, { sameDocument: true, choice: 'keep', host: null });
+    if (!pasted || pasted.kind !== 'pasted') return null;
+    out = pasted.doc;
+    placed.push(...stageParts(pasted.selection));
+  }
+  const current = parts.length > 1 ? bottomLooseLayer(sel) : null;
+  const selection = placeStageSelection(sel.frame, placed, current ?? sel.layer);
+  return selection && { doc: out, selection, current };
+}
+
+/** Duplicate: a cópia a 10 px para a direita e para baixo (duplicateStageParts). */
+export function duplicateStage(view: Doc, sel: PlacedSelection): (StageEdit & { selection: PlacedSelection }) | null {
+  return duplicateStageParts(view, sel, { kind: 'offset', by: [10, 10] });
 }
 
 // ---- O comando inteiro ----
 
-export type StageClipboardCommand = 'cut' | 'copy' | 'pasteInCenter' | 'pasteInPlace' | 'clear' | 'duplicate';
+export type StageClipboardCommand = 'cut' | 'copy' | 'pasteInCenter' | 'pasteInPlace' | 'pasteSpecial' | 'clear' | 'duplicate';
 export interface StageClipboardState {
   /** O documento das ferramentas: o focado na edição no lugar, a vista na edição de símbolo. */
   view: Doc;
@@ -488,6 +516,8 @@ export interface StageClipboardState {
   /** A camada atual do palco (stageLayer(scope, layers.current)) e o quadro atual. */
   layer: number;
   frame: number;
+  /** O keyframe em que o Paste grava (pasteKeyFrame); ausente = `frame`. */
+  keyFrame?: number;
   /** Na edição no lugar de um grupo a camada atual não muda. */
   inScope: boolean;
 }
@@ -512,13 +542,16 @@ export type StageClipboardPlan =
   /** O aviso de ciclo; nada muda, sem passo. */
   | { kind: 'cycle' }
   /** Ctrl+V com passos copiados: o App repete `steps` na seleção (runReplay) numa linha Paste. */
-  | { kind: 'replaySteps'; steps: readonly ReplayOp[] };
+  | { kind: 'replaySteps'; steps: readonly ReplayOp[] }
+  /** Paste com uma tela copiada: o App cola no Screen Outline (planScreenPaste). */
+  | { kind: 'pasteScreens'; clip: ScreenClipboard };
 
 const LABELS: Readonly<Record<StageClipboardCommand, StageClipboardLabel>> = {
   cut: 'Cut',
   copy: 'Copy',
   pasteInCenter: 'Paste in Center',
   pasteInPlace: 'Paste in Place',
+  pasteSpecial: 'Paste Special...',
   clear: 'Clear',
   duplicate: 'Duplicate',
 };
@@ -527,22 +560,23 @@ const ACTIONS: Readonly<Record<StageClipboardCommand, StepAction>> = {
   copy: 'edit.copy',
   pasteInCenter: 'edit.pasteInCenter',
   pasteInPlace: 'edit.pasteInPlace',
+  pasteSpecial: 'edit.pasteSpecial',
   clear: 'edit.clear',
   duplicate: 'edit.duplicate',
 };
 
 /**
  * null = nada (desabilitado, clipboard vazio, sem seleção), sem passo.
- * - copy: 'edit.copy'; doc e seleção iguais (com várias camadas e !inScope, a seleção é recolocada com a principal na camada nova e current = a
- *   de maior índice com parte); clipboard = copyStage, ou emptyClipboard com subselection && via 'key'.
- * - cut: 'edit.cut'; doc = deleteStageSelection; selection null; current null; clipboard = copyStage.
+ * - copy: 'edit.copy'; doc igual (com várias partes, !inScope e forma solta, a principal vai para a mais de baixo com forma solta, que vira a
+ *   atual; só grupos, objetos ou instâncias não mudam a atual); clipboard = copyStage, ou emptyClipboard com subselection && via 'key'.
+ * - cut: 'edit.cut'; doc = deleteStageSelection; selection null; current como no copy; clipboard = copyStage.
  * - clear: 'edit.clear'; doc = deleteStageSelection; selection null; clipboard ausente.
- * - pasteInCenter / pasteInPlace: pasteStage em (layer, frame); clipboard ausente.
+ * - pasteInCenter / pasteInPlace / pasteSpecial (como o pasteInCenter): pasteStage em (layer, keyFrame ou frame); clipboard ausente.
  * - duplicate: duplicateStage; clipboard ausente.
  */
 export function planStageClipboard(state: StageClipboardState, command: StageClipboardCommand, clipboard: AnyClipboard | null, opts: StageClipboardOptions): StageClipboardPlan | null {
   const { view, selection } = state;
-  const enabled = stageClipboardEnabled({ selection, frame: state.frame, subselection: opts.subselection, clipboard, pasteTarget: pasteTargetOk(view, state.layer, state.frame), ...(opts.systemImage ? { systemImage: true } : {}) });
+  const enabled = stageClipboardEnabled({ selection, frame: state.frame, subselection: opts.subselection, clipboard, pasteTarget: pasteTargetOk(view, state.layer, state.keyFrame ?? state.frame), ...(opts.systemImage ? { systemImage: true } : {}) });
   // Subselection: o menu fica desabilitado, mas o Ctrl+C grava a linha Copy e deixa uma cópia vazia.
   if (command === 'copy' && opts.subselection && opts.via === 'key') {
     if (!selection || selection.frame !== state.frame) return null;
@@ -550,37 +584,37 @@ export function planStageClipboard(state: StageClipboardState, command: StageCli
   }
   if (!enabled.has(LABELS[command])) return null;
   if (isStepsClipboard(clipboard) && (command === 'pasteInCenter' || command === 'pasteInPlace')) return command === 'pasteInCenter' ? { kind: 'replaySteps', steps: clipboard.steps } : null;
+  if (isScreenClipboard(clipboard) && (command === 'pasteInCenter' || command === 'pasteInPlace')) return opts.systemImage ? null : { kind: 'pasteScreens', clip: clipboard };
   const action = ACTIONS[command];
+  // Copy e Cut de várias partes levam a atual à mais de baixo com forma solta, fora da edição de grupo.
+  const lowest = selection && !state.inScope && stageParts(selection).length > 1 ? bottomLooseLayer(selection) : null;
   switch (command) {
     case 'copy': {
       const clip = copyStage(view, selection!, opts.source);
-      const parts = stageParts(selection);
-      if (parts.length > 1 && !state.inScope) {
-        const lowest = Math.max(...parts.map((p) => p.layer));
-        const again = placeStageSelection(selection!.frame, parts, lowest);
-        return { kind: 'step', action, doc: view, selection: again, current: lowest, clipboard: clip };
-      }
-      return { kind: 'step', action, doc: view, selection, current: null, clipboard: clip };
+      const again = lowest === null ? selection : placeStageSelection(selection!.frame, stageParts(selection), lowest);
+      return { kind: 'step', action, doc: view, selection: again, current: lowest, clipboard: clip };
     }
     case 'cut':
-      return { kind: 'step', action, doc: deleteStageSelection(view, selection!), selection: null, current: null, clipboard: copyStage(view, selection!, opts.source) };
+      return { kind: 'step', action, doc: deleteStageSelection(view, selection!), selection: null, current: lowest, clipboard: copyStage(view, selection!, opts.source) };
     case 'clear':
       return { kind: 'step', action, doc: deleteStageSelection(view, selection!), selection: null, current: null };
     case 'duplicate': {
       const out = duplicateStage(view, selection!);
-      return out ? { kind: 'step', action, doc: out.doc, selection: out.selection, current: null } : null;
+      return out ? { kind: 'step', action, doc: out.doc, selection: out.selection, current: state.inScope ? null : out.current } : null;
     }
     case 'pasteInCenter':
+    case 'pasteSpecial':
     case 'pasteInPlace': {
-      if (!clipboard || isStepsClipboard(clipboard) || isEmptyClipboard(clipboard)) return null;
-      if (command === 'pasteInCenter' && !opts.center) return null;
+      if (!clipboard || isStepsClipboard(clipboard) || isScreenClipboard(clipboard) || isEmptyClipboard(clipboard)) return null;
+      if (command !== 'pasteInPlace' && !opts.center) return null;
       const sameDocument = clipboard.source === opts.source;
       if (!opts.choice) {
         const names = libraryPasteConflicts(view, clipboard, sameDocument, 'paste');
         if (names.length) return { kind: 'conflict', names };
       }
-      const placement: PastePlacement = command === 'pasteInCenter' ? { kind: 'center', center: opts.center! } : { kind: 'place' };
-      const out = pasteStage(view, selection, clipboard, { layer: state.layer, frame: state.frame }, placement, { sameDocument, choice: opts.choice ?? 'keep', host: opts.host });
+      const placement: PastePlacement = command === 'pasteInPlace' ? { kind: 'place' } : { kind: 'center', center: opts.center! };
+      const at = { layer: state.layer, frame: state.frame, ...(state.keyFrame !== undefined ? { keyFrame: state.keyFrame } : {}) };
+      const out = pasteStage(view, selection, clipboard, at, placement, { sameDocument, choice: opts.choice ?? 'keep', host: opts.host });
       if (!out) return null;
       return out.kind === 'cycle' ? { kind: 'cycle' } : { kind: 'step', action, doc: out.doc, selection: out.selection, current: null };
     }
@@ -655,10 +689,10 @@ export function planLibraryClipboard(
     return command === 'copy' ? { kind: 'clipboard', clipboard: clip } : { kind: 'cut', clipboard: clip, ids: selected.filter((id) => findLibraryEntry(doc, id)) };
   }
   if (!clipboard || !clipboard.library) return null;
-  if (command === 'paste' && opts.stage && clipboard.elements.length > 0 && pasteTargetOk(opts.stage.view, opts.stage.layer, opts.stage.frame)) {
+  if (command === 'paste' && opts.stage && clipboard.elements.length > 0 && pasteTargetOk(opts.stage.view, opts.stage.layer, opts.stage.keyFrame ?? opts.stage.frame)) {
     const plan = planStageClipboard(opts.stage, 'pasteInCenter', clipboard, { source: opts.target, center: opts.center, subselection: opts.subselection, via: 'menu', ...(opts.choice ? { choice: opts.choice } : {}), host: opts.host });
-    // Cópia de objetos da Library: nunca é a de passos.
-    return plan?.kind === 'replaySteps' ? null : plan;
+    // Cópia de objetos da Library: nunca é a de passos nem a de tela.
+    return plan?.kind === 'replaySteps' || plan?.kind === 'pasteScreens' ? null : plan;
   }
   const sameDocument = clipboard.source === opts.target;
   if (!opts.choice) {

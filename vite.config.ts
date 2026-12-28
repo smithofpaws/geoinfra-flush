@@ -92,7 +92,7 @@ const packageText = readFileSync(fileURLToPath(new URL('./package.json', import.
 const versionDefine = { __APP_VERSION__: JSON.stringify(packageVersion(packageText)), __APP_AUTHOR__: JSON.stringify(packageAuthor(packageText)) };
 
 /** Os testes que medem tempo ou processos: disputando a máquina com a suíte inteira eles passam do limite sem defeito nenhum. */
-const TIMED_TESTS = ['src/**/{clipSoundsHostile,dxfHostile,hostileLines,publicoPublicar,soundPlay,soundPlay.*,svgImport}.test.ts'];
+const TIMED_TESTS = ['src/**/{clipSoundsHostile,dxfHostile,hostileLines,looping,photoDeblock,publicoPublicar,screenClipboard,slideMovieSoundTime,soundPlay,soundPlay.*,svgImport}.test.ts'];
 
 export default defineConfig({
   root: rendererRoot,
@@ -108,6 +108,7 @@ export default defineConfig({
         main: fileURLToPath(new URL('./src/renderer/index.html', import.meta.url)),
         compare: fileURLToPath(new URL('./src/renderer/compare.html', import.meta.url)),
         testmovie: fileURLToPath(new URL('./src/renderer/testmovie.html', import.meta.url)),
+        videodecoder: fileURLToPath(new URL('./src/renderer/videodecoder.html', import.meta.url)),
       },
     },
   },
@@ -130,7 +131,8 @@ export default defineConfig({
           sequence: { groupOrder: 0 },
         },
       },
-      { extends: true, test: { name: 'tempo', include: TIMED_TESTS, benchmark: { include: [] }, sequence: { groupOrder: 1 } } },
+      // Três arquivos de cada vez: com todos juntos eles disputam a CPU entre si e a medida dobra (2,6 s sozinho, 5,1 s em 8 núcleos); o grupo leva o mesmo, pelo arquivo mais longo.
+      { extends: true, test: { name: 'tempo', include: TIMED_TESTS, benchmark: { include: [] }, maxWorkers: 3, sequence: { groupOrder: 1 } } },
     ],
   },
 });

@@ -3,8 +3,8 @@ import { IDENTITY } from './affine';
 import { translation } from './affine';
 import { videoAt, videoDoc, videoItem } from './embeddedVideoScenario';
 import { MISSING_BITMAP_FILL_COLOR } from './bitmapFill';
-import { createDocument, frameContentAt, setFrameContent, type Doc, type FrameElement, type GroupElement, type MediaItem, type SymbolItem } from './document';
-import { bitmapFill, hatchFill, mergeShapes, rectangleShape, type Fill, type Shape } from './shape';
+import { createDocument, FACTORY_FRAME_SOUND, frameContentAt, setFrameContent, type Doc, type FrameElement, type GroupElement, type MediaItem, type SymbolItem } from './document';
+import { bitmapFill, emptyShape, hatchFill, mergeShapes, rectangleShape, type Fill, type Shape } from './shape';
 import {
   LIBRARY_COLUMNS,
   checkLibraryName,
@@ -17,6 +17,7 @@ import {
   isInsideFolder,
   libraryCommands,
   libraryDependencies,
+  timelineDependencies,
   libraryFoldersOf,
   selectUnusedPlan,
   unusedLibraryItems,
@@ -846,5 +847,24 @@ describe('Play do preview', () => {
     expect(libraryCommands(doc, ['media-1', idOf(doc, 'Alfa')]).has('play')).toBe(false);
     expect(libraryCommands(doc, [idOf(doc, 'Alfa')]).has('play')).toBe(false);
     expect(libraryCommands(doc, ['media-1'], { readOnly: true }).has('play')).toBe(false);
+  });
+});
+
+describe('timelineDependencies', () => {
+  it('leva símbolos aninhados, bitmaps, hachuras, fontes e o som dos keyframes', () => {
+    const base = createDocument('x');
+    const symbol = (id: string, elements: GroupElement[], shape: Shape = emptyShape()): SymbolItem => ({ id, name: id, symbolType: 'graphic', timeline: { name: id, layers: [{ ...base.timelines[0]!.layers[0]!, keyframes: [{ ...base.timelines[0]!.layers[0]!.keyframes[0]!, shape, elements }] }] } }) as unknown as SymbolItem;
+    const instance = (symbolId: string): GroupElement => ({ kind: 'group', shape: emptyShape(), elements: [], instance: { symbolId, type: 'graphic' } });
+    const inner = symbol('sym-2', [], rectangleShape({ left: 0, top: 0, right: 5, bottom: 5 }, bitmapFill({ mediaId: 'media-1', matrix: IDENTITY }), null));
+    const hatched = symbol('sym-3', []);
+    const outer = symbol('sym-1', [instance('sym-2')]);
+    const unused = symbol('sym-4', []);
+    const media = ['media-1', 'media-2', 'media-3'].map((id) => ({ kind: id === 'media-2' ? 'sound' : 'bitmap', id, name: id, width: 4, height: 4 })) as unknown as MediaItem[];
+    const layer = outer.timeline.layers[0]!;
+    const keyframe = { ...layer.keyframes[0]!, sound: { ...FACTORY_FRAME_SOUND, mediaId: 'media-2' }, elements: [instance('sym-1')], shape: rectangleShape({ left: 0, top: 0, right: 5, bottom: 5 }, hatchFill({ source: { symbolId: 'sym-3' }, matrix: IDENTITY }), null) };
+    const doc: Doc = { ...base, library: [outer, inner, hatched, unused], media };
+    const deps = timelineDependencies(doc, [{ name: 't', layers: [{ ...layer, keyframes: [keyframe] }] }]);
+    expect(deps.symbols.map((s) => s.id)).toEqual(['sym-1', 'sym-2', 'sym-3']);
+    expect(deps.media.map((m) => m.id)).toEqual(['media-1', 'media-2']);
   });
 });

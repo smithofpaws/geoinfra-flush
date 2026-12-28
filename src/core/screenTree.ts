@@ -2,7 +2,7 @@
 // documento (símbolos, Library, camadas, texto) a importam sem puxar o desenho do palco, que mora em screens.ts.
 import { compose, IDENTITY, type Matrix } from './affine';
 import type { ScreenChain } from './bitmapSampling';
-import type { Doc, Screen, Timeline } from './document';
+import type { Doc, Screen, ScreenTree, Timeline } from './document';
 
 export const SCREEN_ID_PREFIX = 'screen-';
 /** O mesmo teto do aninhamento de símbolos (checkDocument.MAX_NESTING_DEPTH). */
@@ -122,6 +122,96 @@ export function screensKind(doc: Doc): 'presentation' | 'application' | null {
   return root.screenType === 'Form' ? 'application' : 'presentation';
 }
 
+// ---- Hide Screen ----
+
+/** A marca Hide Screen de uma tela: a gravada, senão a de nascença do tipo (Slide marcada, as outras não). */
+export function isScreenHidden(screen: Pick<Screen, 'hidden' | 'screenType'>): boolean {
+  return screen.hidden ?? screen.screenType === 'Slide';
+}
+
+/** A tela com a marca `hidden`; o campo some quando a marca é a de nascença do tipo. O mesmo objeto se nada muda. */
+export function withScreenHidden(screen: Screen, hidden: boolean): Screen {
+  const stored = hidden === (screen.screenType === 'Slide') ? undefined : hidden;
+  if (stored === screen.hidden) return screen;
+  const { hidden: _old, ...bare } = screen;
+  return stored === undefined ? bare : { ...bare, hidden: stored };
+}
+
+// ---- O índice da árvore ----
+
+/** Posições de uma árvore, numa passada só sobre a pré-ordem. */
+export interface ScreenTreeIndex {
+  /** id -> índice em screens. */
+  readonly at: ReadonlyMap<string, number>;
+  /** Índice da mãe; -1 na raiz. */
+  readonly parent: readonly number[];
+  /** Índice depois da última descendente. */
+  readonly end: readonly number[];
+  /** Coordenadas da tela -> palco (igual a screenMatrix). */
+  readonly matrix: readonly Matrix[];
+}
+
+// A árvore é imutável: o índice vale enquanto ela existir.
+const indexes = new WeakMap<ScreenTree, ScreenTreeIndex>();
+
+export function screenTreeIndex(tree: ScreenTree): ScreenTreeIndex {
+  const known = indexes.get(tree);
+  if (known) return known;
+  const at = new Map<string, number>();
+  const parent: number[] = [];
+  const end: number[] = [];
+  const matrix: Matrix[] = [];
+  tree.screens.forEach((s, i) => {
+    at.set(s.id, i);
+    const p = s.parent === null ? -1 : (at.get(s.parent) ?? -1);
+    parent[i] = p;
+    end[i] = i + 1;
+    matrix[i] = compose(p < 0 ? IDENTITY : matrix[p]!, s.matrix);
+  });
+  for (let i = tree.screens.length - 1; i > 0; i--) {
+    const p = parent[i]!;
+    if (p >= 0 && end[i]! > end[p]!) end[p] = end[i]!;
+  }
+  const index = { at, parent, end, matrix };
+  indexes.set(tree, index);
+  return index;
+}
+
+// ---- A escolha do Screen Outline ----
+
+/**
+ * As telas escolhidas no painel. null = só a atual (o de sempre). Um conjunto = exatamente essas: a atual pode ficar de fora.
+ * É sessão: fora do documento e do arquivo; o passo do Desfazer a guarda, como a seleção do palco.
+ */
+export type ScreenChoice = ReadonlySet<string> | null;
+
+/** A escolha com `ids`: null quando fica vazia ou só com a atual. */
+export function screenChoiceOf(current: string, ids: Iterable<string>): ScreenChoice {
+  const set = new Set(ids);
+  return set.size === 0 || (set.size === 1 && set.has(current)) ? null : set;
+}
+
+/** As escolhidas que existem, em pré-ordem; sem nenhuma, a atual. [] sem telas. */
+export function chosenScreens(doc: Doc, choice: ScreenChoice): readonly string[] {
+  const screens = doc.screens?.screens;
+  if (!screens) return [];
+  const out = choice ? screens.filter((s) => choice.has(s.id)).map((s) => s.id) : [];
+  if (out.length > 0) return out;
+  const current = currentScreen(doc);
+  return current ? [current.id] : [];
+}
+
+/** Todas têm a marca Hide Screen (o visto do menu). false com a lista vazia. */
+export function areScreensHidden(doc: Doc, ids: readonly string[]): boolean {
+  const tree = doc.screens;
+  if (!tree || ids.length === 0) return false;
+  const { at } = screenTreeIndex(tree);
+  return ids.every((id) => {
+    const i = at.get(id);
+    return i !== undefined && isScreenHidden(tree.screens[i]!);
+  });
+}
+
 // ---- As linhas do Screen Outline ----
 
 /** Uma linha do Screen Outline. */
@@ -136,10 +226,14 @@ export interface ScreenOutlineRow {
   readonly current: boolean;
   /** Última filha da mãe: a linha pontilhada termina nela. */
   readonly last: boolean;
+  /** A marca Hide Screen da tela. */
+  readonly hidden: boolean;
+  /** Está na escolha do painel; a atual pode ficar de fora. */
+  readonly chosen: boolean;
 }
 
 /** As linhas visíveis em pré-ordem: as filhas de uma tela recolhida não entram. */
-export function screenOutlineRows(doc: Doc, collapsed: ReadonlySet<string>): readonly ScreenOutlineRow[] {
+export function screenOutlineRows(doc: Doc, collapsed: ReadonlySet<string>, choice: ScreenChoice = null): readonly ScreenOutlineRow[] {
   const screens = doc.screens?.screens;
   if (!screens) return [];
   const children = new Map<string | null, Screen[]>();
@@ -158,7 +252,7 @@ export function screenOutlineRows(doc: Doc, collapsed: ReadonlySet<string>): rea
     const { screen, depth, last } = stack.pop()!;
     const kids = children.get(screen.id) ?? [];
     const open = kids.length > 0 && !collapsed.has(screen.id);
-    rows.push({ id: screen.id, name: screen.name, depth, hasChildren: kids.length > 0, open, current: screen.id === current, last });
+    rows.push({ id: screen.id, name: screen.name, depth, hasChildren: kids.length > 0, open, current: screen.id === current, last, hidden: isScreenHidden(screen), chosen: choice ? choice.has(screen.id) : screen.id === current });
     if (open) for (let i = kids.length - 1; i >= 0; i--) stack.push({ screen: kids[i]!, depth: depth + 1, last: i === kids.length - 1 });
   }
   return rows;

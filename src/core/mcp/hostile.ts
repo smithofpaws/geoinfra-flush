@@ -1,14 +1,18 @@
 // Argumentos hostis do MCP: os valores, o começo, uma chamada que dá certo para cada ferramenta, a matriz por ferramenta e o sorteio das sequências com
 // semente. Só os testes (`hostile.test.ts`) e a rodada longa (`npm run mcp-fuzz`) usam este módulo. Puro: o sorteio só usa o `rand` que recebe.
-import { createDocument } from '../document';
+import { createDocument, FACTORY_DOCUMENT_DEFAULTS } from '../document';
 import type { DocumentEditorState } from '../openDocuments';
 import type { FontEnvironment } from '../text/fonts';
 import type { McpBusy } from './edit';
 import type { McpToolName } from './editTools';
+import { bytesToBase64 } from '../base64';
+import { gifOf, jpegOf, pngOf } from './imageFixtures';
 import { createMcpHarness } from './harness';
 import { editorOf } from './mcpFixtures';
 import type { JsonSchemaProperty, McpToolDefinition } from './protocol';
 import { runReadTool } from './read';
+import { newPresentation } from '../screenEdit';
+import { isSlideTool } from './slideTools';
 import type { McpWorld } from './world';
 
 export interface HostileValue {
@@ -100,7 +104,60 @@ const DXF_TEXTS = [SAMPLE_DXF, SAMPLE_DXF.replace('$EXTMAX', '$X'), '0\nSECTION\
 /** Os SVG do sorteio: bom, com o que não é lido (as notas), malformado, sem nada e com o viewBox que desliga o desenho. */
 const SVG_TEXTS = [SAMPLE_SVG, '<svg><text>a</text><rect width="5" height="5" stroke="red" stroke-dasharray="2"/></svg>', '<svg><g></svg>', '<svg/>', '<svg viewBox="0 0 0 0"><rect width="1" height="1"/></svg>'];
 
-/** Uma chamada que dá certo no começo, para cada uma das 53 (o Record obriga ferramenta nova a entrar). */
+/** As imagens do sorteio do import_image: PNG, JPEG, GIF de dois quadros, nome trocado, cortada, base64 inválido, vazia e caminhos. */
+const IMAGE_ARGS: readonly Readonly<Record<string, unknown>>[] = [
+  { data: bytesToBase64(pngOf(4, 3)), name: 'sample.png' },
+  { data: bytesToBase64(jpegOf(8, 6)), name: 'sample.jpg' },
+  { data: bytesToBase64(gifOf(4, 4, 2)), name: 'sample.gif' },
+  { data: bytesToBase64(jpegOf(8, 6)), name: 'sample.png' },
+  { data: bytesToBase64(pngOf(4, 3).subarray(0, 40)), name: 'cut.png' },
+  { data: 'abc', name: 'bad.png' },
+  { data: '', name: 'empty.png' },
+  { path: 'C:\\flush-hostile\\b.png' },
+  { path: 'relative.png' },
+  { path: 'C:\\flush-hostile\\CON.png' },
+];
+
+/**
+ * O começo dos slides: presentation > first (> child), second (deslocado) e um símbolo e um som na Library, com um retângulo em "first", que é o atual. O mesmo editor para
+ * o mesmo `fonts`.
+ */
+const slideStarts = new WeakMap<FontEnvironment, DocumentEditorState>();
+export function hostileSlidesStart(fonts: FontEnvironment): DocumentEditorState {
+  const known = slideStarts.get(fonts);
+  if (known) return known;
+  const base = newPresentation('Untitled-1', FACTORY_DOCUMENT_DEFAULTS);
+  const sound = { kind: 'sound', id: 'media-1', name: 'beep.wav', rate: 2, bits: 16, stereo: false, sampleCount: 4, samples: new Uint8Array(8) } as const;
+  const h = createMcpHarness(editorOf({ ...base, media: [sound] }), { fonts });
+  const steps: readonly (readonly [string, Record<string, unknown>])[] = [
+    ['rename_slide', { name: 'first' }],
+    ['draw_rectangle', { x: 20, y: 20, width: 100, height: 60, fill: FILL('#ff0000'), stroke: null }],
+    ['insert_slide', { name: 'second' }],
+    ['draw_oval', { x: 40, y: 40, width: 80, height: 60, fill: FILL('#00aa00'), stroke: null }],
+    ['select_all', {}],
+    ['convert_to_symbol', { name: 'Ball', type: 'graphic' }],
+    ['select_slide', { slide: 'first' }],
+    ['insert_slide', { into: 'first', name: 'child' }],
+    ['select_slide', { slide: 'first' }],
+    ['insert_frames', { frame: 2, endFrame: 5 }],
+    ['deselect', {}],
+  ];
+  for (const [name, args] of steps) {
+    const { result } = h.call(name, args);
+    if (result.isError) throw new Error(`hostileSlidesStart: ${name} falhou: ${result.content[0]?.type === 'text' ? result.content[0].text : ''}`);
+  }
+  const editor = h.editor();
+  const tree = editor.real.screens!;
+  const screens = tree.screens.map((s) => (s.name === 'second' ? { ...s, matrix: { ...s.matrix, tx: 100, ty: 50 } } : s));
+  const start = { ...editor, real: { ...editor.real, screens: { ...tree, screens } } };
+  slideStarts.set(fonts, start);
+  return start;
+}
+
+/** O começo de cada ferramenta: as de slides pedem uma apresentação. */
+export const startFor = (tool: McpToolName, fonts: FontEnvironment): DocumentEditorState => (isSlideTool(tool) ? hostileSlidesStart(fonts) : hostileStart(fonts));
+
+/** Uma chamada que dá certo no começo, para cada uma das 61 (o Record obriga ferramenta nova a entrar). */
 export const MCP_VALID_ARGS: Readonly<Record<McpToolName, Readonly<Record<string, unknown>>>> = {
   list_documents: {},
   get_document: {},
@@ -130,6 +187,7 @@ export const MCP_VALID_ARGS: Readonly<Record<McpToolName, Readonly<Record<string
   convert_to_symbol: { name: 'Sym', type: 'graphic' },
   import_svg: { svg: SAMPLE_SVG },
   import_dxf: { dxf: SAMPLE_DXF },
+  import_image: { data: bytesToBase64(pngOf(4, 3)), name: 'sample.png' },
   insert_layer: { name: 'New' },
   delete_layer: { layer: 'Bottom' },
   set_layer: { layer: 0, name: 'Renamed' },
@@ -157,6 +215,12 @@ export const MCP_VALID_ARGS: Readonly<Record<McpToolName, Readonly<Record<string
   export_html: { path: `${DIR}\\a.html` },
   list_fonts: {},
   load_font: { path: `${DIR}\\a.ttf` },
+  list_slides: {},
+  insert_slide: { name: 'added' },
+  select_slide: { slide: 'second' },
+  rename_slide: { name: 'renamed' },
+  move_slide: { slide: 'child', before: 'second' },
+  delete_slide: { slide: 'second' },
 };
 
 /**
@@ -295,6 +359,7 @@ const WEIGHTS: Readonly<Record<McpToolName, number>> = {
   convert_to_symbol: 3,
   import_svg: 2,
   import_dxf: 2,
+  import_image: 2,
   insert_layer: 3,
   delete_layer: 2,
   set_layer: 4,
@@ -321,6 +386,12 @@ const WEIGHTS: Readonly<Record<McpToolName, number>> = {
   export_html: 1,
   list_fonts: 1,
   load_font: 1,
+  list_slides: 1,
+  insert_slide: 3,
+  select_slide: 4,
+  rename_slide: 2,
+  move_slide: 2,
+  delete_slide: 2,
 };
 const TOOL_NAMES = Object.keys(WEIGHTS) as McpToolName[];
 const TOTAL_WEIGHT = TOOL_NAMES.reduce((sum, name) => sum + WEIGHTS[name], 0);
@@ -356,6 +427,8 @@ interface WorldFacts {
   readonly names: readonly string[];
   /** Os ids de objeto do quadro atual (get_frame_objects). */
   readonly ids: readonly string[];
+  /** Os nomes dos slides; vazio num documento sem slides. */
+  readonly slides: readonly string[];
 }
 
 function factsOf(world: McpWorld): WorldFacts {
@@ -364,7 +437,8 @@ function factsOf(world: McpWorld): WorldFacts {
   const objects = runReadTool(world, 'get_frame_objects', {});
   const ids: string[] = [];
   if (objects?.ok) for (const layer of (objects.value as { layers?: { objects?: { id: string | null }[] }[] }).layers ?? []) for (const o of layer.objects ?? []) if (o.id) ids.push(o.id);
-  return { rows: Math.max(1, layers.length), names: layers.map((l) => l.name), ids };
+  const front = world.documents.find((d) => d.id === world.front);
+  return { rows: Math.max(1, layers.length), names: layers.map((l) => l.name), ids, slides: front?.editor.real.screens?.screens.map((s) => s.name) ?? [] };
 }
 
 const coord = (d: Dice): number => d.int(-50, 600) + (d.chance(0.3) ? d.int(0, 19) / 20 : 0);
@@ -401,6 +475,10 @@ function pathArgs(d: Dice): Record<string, unknown> {
   const closed = d.chance(0.5);
   return { start: point(d), segments, closed, ...(closed && d.chance(0.6) ? { fill: fillArg(d) ?? { color: color(d) } } : {}), ...(d.chance(0.5) ? { stroke: strokeArg(d) } : {}), ...(d.chance(0.2) ? { objectDrawing: d.chance(0.5) } : {}) };
 }
+
+/** Os nomes de slide do sorteio: bons, repetidos sem maiúsculas, com acento e inválidos. */
+const SLIDE_NAMES = ['intro', 'First', 'first', 'second', 'ação', 'slide1', 'has space', '1st'];
+const slideRef = (d: Dice, f: WorldFacts): string => (f.slides.length > 0 && d.chance(0.9) ? d.pick(f.slides) : d.pick(SLIDE_NAMES));
 
 type Generator = (d: Dice, f: WorldFacts) => Record<string, unknown>;
 
@@ -467,6 +545,7 @@ const GENERATORS: Readonly<Record<McpToolName, Generator>> = {
   convert_to_symbol: (d) => ({ name: `Sym ${d.int(1, 6)}`, ...(d.chance(0.5) ? { type: d.pick(['movieClip', 'button', 'graphic']) } : {}), ...(d.chance(0.3) ? { registration: d.pick(['top-left', 'center', 'bottom-right']) } : {}) }),
   import_dxf: (d, f) => ({ ...(d.chance(0.8) ? { dxf: d.pick(DXF_TEXTS) } : { path: d.pick(PATHS) }), ...(d.chance(0.3) ? { target: d.pick(['stage', 'library']) } : {}), ...onLayer(d, f) }),
   import_svg: (d, f) => ({ ...(d.chance(0.8) ? { svg: d.pick(SVG_TEXTS) } : { path: d.pick(PATHS) }), ...(d.chance(0.3) ? { target: d.pick(['stage', 'library']) } : {}), ...onLayer(d, f) }),
+  import_image: (d, f) => ({ ...d.pick(IMAGE_ARGS), ...(d.chance(0.3) ? { x: coord(d), y: coord(d) } : {}), ...(d.chance(0.3) ? { width: size(d) } : {}), ...(d.chance(0.2) ? { height: size(d) } : {}), ...(d.chance(0.3) ? { target: d.pick(['stage', 'library']) } : {}), ...onLayer(d, f) }),
   insert_layer: (d, f) => ({ ...(d.chance(0.5) ? { index: d.int(0, f.rows) } : {}), ...(d.chance(0.2) ? { type: d.pick(['layer', 'folder']) } : {}), ...(d.chance(0.5) ? { name: d.pick(NAMES) } : {}) }),
   delete_layer: (d, f) => ({ layer: layerRef(d, f), ...(d.chance(0.3) ? { confirm: true } : {}) }),
   set_layer: (d, f) => {
@@ -519,6 +598,12 @@ const GENERATORS: Readonly<Record<McpToolName, Generator>> = {
   export_html: (d) => ({ path: d.pick(PATHS), ...(d.chance(0.2) ? { overwrite: true } : {}), ...(d.chance(0.3) ? { fitToWindow: d.chance(0.5) } : {}), ...(d.chance(0.3) ? { includeSound: d.chance(0.5) } : {}) }),
   list_fonts: (d) => (d.chance(0.5) ? { source: d.pick(['installed', 'loaded', 'device']) } : {}),
   load_font: (d) => ({ path: d.pick(FONT_PATHS) }),
+  list_slides: () => ({}),
+  insert_slide: (d, f) => ({ ...(d.chance(0.5) ? (d.chance(0.5) ? { after: slideRef(d, f) } : { into: slideRef(d, f) }) : {}), ...(d.chance(0.4) ? { name: d.pick(SLIDE_NAMES) } : {}) }),
+  select_slide: (d, f) => ({ slide: slideRef(d, f) }),
+  rename_slide: (d, f) => ({ ...(d.chance(0.5) ? { slide: slideRef(d, f) } : {}), name: d.pick(SLIDE_NAMES) }),
+  move_slide: (d, f) => ({ slide: slideRef(d, f), [d.pick(['before', 'after', 'into'])]: slideRef(d, f) }),
+  delete_slide: (d, f) => ({ slide: slideRef(d, f) }),
 };
 
 /** Troca um argumento por um valor hostil: um do nível de cima, um campo aninhado de objeto, o 1º item de uma lista, ou uma chave de nome de propriedade. */

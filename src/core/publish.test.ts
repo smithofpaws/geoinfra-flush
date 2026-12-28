@@ -2,28 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDocument } from './document';
 import { rememberMovieTarget, FACTORY_EXPORT_PREFS } from './exportDialog';
 import { parseDocument, serializeDocument } from './nfl';
-import {
-  ALL_MOVIE_FORMATS,
-  docBaseName,
-  proposedMovieFormat,
-  FACTORY_PUBLISH,
-  swfFileNameOf,
-  htmlFileNameOf,
-  keepPublishSettings,
-  parsePublishInteger,
-  publishFileName,
-  publishSettingsOf,
-  publishSettingsToJson,
-  publishTabs,
-  readPublishSettings,
-  resolveMoviePath,
-  exportMovieFilters,
-  EXPORT_MOVIE_TYPES,
-  proposedMoviePath,
-  setPublishSettings,
-  testScenePath,
-  type PublishSettings,
-} from './publish';
+import { ALL_MOVIE_FORMATS, docBaseName, proposedMovieFormat, FACTORY_PUBLISH, swfFileNameOf, htmlFileNameOf, keepPublishSettings, parsePublishInteger, publishFileName, publishSettingsOf, publishSettingsToJson, publishTabs, readPublishSettings, resolveMoviePath, exportMovieFilters, EXPORT_MOVIE_TYPES, proposedMoviePath, setPublishSettings, testScenePath, type PublishSettings, movieFormatsFor, slidesSwfAlert } from './publish';
 
 const noCompress: PublishSettings = { ...FACTORY_PUBLISH, compress: false };
 
@@ -363,5 +342,19 @@ describe('escolhas de som', () => {
     expect(setPublishSettings(doc, { ...FACTORY_PUBLISH, audioEvent: { ...FACTORY_PUBLISH.audioEvent, rate: 0 } })).toBe(doc);
     const saved = setPublishSettings(doc, chosen);
     expect(setPublishSettings(saved, { ...chosen, audioStream: { ...chosen.audioStream } })).toBe(saved);
+  });
+});
+
+describe('o Export Movie de uma apresentação', () => {
+  it('os tipos não têm swf, o proposto é o primeiro disponível e o .swf digitado dá o aviso', () => {
+    expect(movieFormatsFor(true, ['mp4', 'webm'])).toEqual(['mp4', 'webm', 'gif']);
+    expect(movieFormatsFor(true, [])).toEqual(['gif']);
+    expect(movieFormatsFor(false, ['webm'])).toEqual(['swf', 'webm', 'gif']);
+    expect(proposedMovieFormat('swf', ['mp4', 'webm', 'gif'])).toBe('mp4');
+    expect(proposedMovieFormat('gif', ['mp4', 'gif'])).toBe('gif');
+    expect(proposedMovieFormat('mp4', ['gif'])).toBe('gif');
+    expect(exportMovieFilters('swf', ['webm', 'gif']).map((f) => f.extensions[0])).toEqual(['webm', 'gif']);
+    expect(slidesSwfAlert('/a/b.SWF')).toContain('Export HTML Canvas');
+    expect(slidesSwfAlert('/a/b.mp4')).toBeNull();
   });
 });

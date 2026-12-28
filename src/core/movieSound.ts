@@ -2,6 +2,8 @@
 // só é cortada nos extremos no fim, como o original. Puro: o único estado é o cursor de quem lê.
 
 import type { Doc } from './document';
+import type { SlideMovie } from './slideMovie';
+import { slideMovieCues } from './slideMovieSound';
 import { SOUND_RATE_HZ, soundCuePcm } from './sound';
 import { cueUntil, movieCues, type SoundCue } from './soundPlay';
 
@@ -17,9 +19,10 @@ export interface MovieSound {
   readonly fps: number;
 }
 
-/** Todas as cenas, a mídia e o fps do documento. Sem som: cues []. Mute Sounds e as Publish Settings não contam, como no original. */
-export function movieSoundOf(doc: Doc, channels: MixChannels): MovieSound {
-  return { channels, cues: movieCues({ timelines: doc.timelines, media: doc.media ?? [], fps: doc.frameRate, owner: 0 }), fps: doc.frameRate };
+/** Todas as cenas, a mídia e o fps do documento; com `slides`, a agenda da apresentação gravada. Sem som: cues []. Mute Sounds e as Publish Settings não contam, como no original. */
+export function movieSoundOf(doc: Doc, channels: MixChannels, slides?: SlideMovie | null): MovieSound {
+  const cues = slides ? slideMovieCues(doc, slides) : movieCues({ timelines: doc.timelines, media: doc.media ?? [], fps: doc.frameRate, owner: 0 });
+  return { channels, cues, fps: doc.frameRate };
 }
 
 /** Um cue na mistura: a primeira amostra do filme e a que vem depois da última (Infinity em Loop). */

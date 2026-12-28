@@ -9,6 +9,7 @@ import { groupBounds, placedElement, strokePad } from '../core/group';
 import type { RgbaImage } from '../core/png';
 import { context2d, newCanvas, readsFrequently, type ScratchCanvas } from './canvasFactory';
 import { drawElements, drawShape, drawTextAlpha, samplingKey, withRasterShift } from './contentDraw';
+import { beginVideoDraw } from './videoStore';
 
 interface Cached {
   readonly key: string;
@@ -86,12 +87,15 @@ export function drawRasterElement(ctx: CanvasRenderingContext2D, element: GroupE
   const key = `${t.a},${t.b},${t.c},${t.d},${t.e},${t.f}|${x0},${y0},${w},${h}|${insideLayer ? 1 : 0}|${frequent ? 1 : 0}${samplingKey()}`;
   let hit = cache.get(element);
   if (!hit || hit.key !== key) {
+    const drawn = beginVideoDraw();
     const raw = paintContent(element, t, x0, y0, w, h, pixel, insideLayer);
+    const { missing } = drawn();
     const image = renderRaster(readImage(raw), plan, scale);
     const canvas = newCanvas(w, h);
     writeImage(canvas, image, frequent);
     hit = { key, x: x0, y: y0, image, canvas };
-    cache.set(element, hit);
+    // Com um quadro de vídeo ainda por chegar o raster é provisório: não é guardado.
+    if (!missing) cache.set(element, hit);
   }
 
   if (plan.blend === 'normal' || plan.blend === 'layer') {

@@ -1,10 +1,11 @@
 // Os pixels dos bitmaps do documento (o estado sem React, que a página do Export HTML Canvas também leva — bitmapCache.ts põe o hook por cima): decodifica cada mídia uma vez (zlib pelo DecompressionStream, JPEG pelo createImageBitmap) e
 // guarda uma tela por item e por recolorir (Color Effect e esmaecido, só para desenhar). Nada vai para o documento nem para o Desfazer.
-// O que o palco mostra de um Photo é o JPEG que vai no SWF (bitmapLook: o JPEG do core decodificado pelo Chromium); os previews da Library e da
-// janela seguem com os pixels guardados (bitmapStoredImage).
+// O que o palco mostra de um Photo é o JPEG que vai no SWF (bitmapLook: o JPEG do core decodificado pelo Chromium; com o deblocking, os coeficientes
+// decodificados e filtrados pelo core); a miniatura da Library segue com os pixels guardados (bitmapStoredImage).
 import { bitmapPixels, recolorPixels } from '../core/bitmap';
-import { bitmapEncoderPixels, bitmapLook, photoShownPixels, type BitmapLook } from '../core/bitmapCompression';
+import { bitmapEncoderPixels, bitmapLook, photoShownPixels, type BitmapLook, type DocumentJpeg } from '../core/bitmapCompression';
 import type { BitmapItem, BitmapRecolor, Doc } from '../core/document';
+import { filteredPhotoPixels } from '../core/photoDeblock';
 import { encodePhotoJpeg } from '../core/photoJpeg';
 import type { RgbaImage } from '../core/png';
 import { FACTORY_PUBLISH, publishSettingsOf } from '../core/publish';
@@ -28,8 +29,16 @@ const shown = new WeakMap<BitmapItem, Map<string, Decoded>>();
 const shownPending = new WeakMap<BitmapItem, Map<string, Promise<void>>>();
 /** A última imagem pronta de cada mídia: o palco a desenha enquanto a nova comprime (sem piscar depois do OK). */
 const lastShown = new Map<string, Decoded>();
-/** A JPEG Quality das Publish Settings do documento (os Photo sem Custom de itens sem perda a usam). */
-let documentQuality = FACTORY_PUBLISH.jpegQuality;
+/** A JPEG Quality e o Enable JPEG deblocking das Publish Settings do documento (os Photo sem Custom de itens sem perda os usam). */
+let documentJpeg: DocumentJpeg = FACTORY_PUBLISH;
+
+export type PhotoFilter = (source: RgbaImage, quality: number) => Promise<RgbaImage>;
+let photoFilter: PhotoFilter = async (source, quality) => filteredPhotoPixels(source, quality);
+
+/** A janela troca o filtro síncrono do core pelo Worker; a página exportada, o Worker de exportação e o compare ficam com o síncrono. */
+export function installPhotoFilter(filter: PhotoFilter): void {
+  photoFilter = filter;
+}
 /** Os bitmaps do documento na tela (o desenho só tem o id da mídia). */
 let active = new Map<string, BitmapItem>();
 const listeners = new Set<() => void>();
@@ -126,7 +135,14 @@ function encoderSource(item: BitmapItem, base: Decoded): RgbaImage {
   return bitmapEncoderPixels(item, () => base.stored!) ?? base.rgba;
 }
 
-/** Comprime o item no look (JPEG do original, decodificado pelo Chromium, cor dividida pelo alfa) e guarda; resolve quando pronto. */
+/** Os pixels de um look JPEG, com a cor dividida pelo alfa: o filtrado parte dos coeficientes; o sem filtro é o JPEG decodificado pelo Chromium. */
+async function lookPixels(source: RgbaImage, look: Extract<BitmapLook, { kind: 'jpeg' }>): Promise<RgbaImage> {
+  if (look.deblocking) return photoFilter(source, look.quality);
+  const jpeg = await decodeJpeg(encodePhotoJpeg(source, look.quality, false));
+  return photoShownPixels(jpeg.rgba, source);
+}
+
+/** Comprime o item no look e guarda; resolve quando pronto. */
 function startLook(item: BitmapItem, look: Extract<BitmapLook, { kind: 'jpeg' }>, base: Decoded): Promise<void> {
   const key = lookKey(look);
   let pend = shownPending.get(item);
@@ -136,9 +152,7 @@ function startLook(item: BitmapItem, look: Extract<BitmapLook, { kind: 'jpeg' }>
     const pending = pend;
     p = (async () => {
       try {
-        const source = encoderSource(item, base);
-        const jpeg = await decodeJpeg(encodePhotoJpeg(source, look.quality, look.deblocking));
-        const rgba = photoShownPixels(jpeg.rgba, source);
+        const rgba = await lookPixels(encoderSource(item, base), look);
         const entry: Decoded = { canvas: canvasOf(rgba), rgba };
         let map = shown.get(item);
         if (!map) shown.set(item, (map = new Map()));
@@ -164,7 +178,7 @@ function displayed(item: BitmapItem): Decoded | null {
     // Um item novo da mesma mídia (depois do OK, do Update, do Desfazer): a última imagem pronta fica na tela até a nova decodificar.
     return lastShown.get(item.id) ?? null;
   }
-  const look = bitmapLook(item, documentQuality);
+  const look = bitmapLook(item, documentJpeg);
   if (look.kind === 'stored') {
     lastShown.set(item.id, base);
     return base;
@@ -187,15 +201,15 @@ export async function ensureBitmaps(doc: Doc, onScreen = false): Promise<void> {
   const items = (doc.media ?? []).filter((m): m is BitmapItem => m.kind === 'bitmap');
   const replaced = onScreen && (items.length !== active.size || items.some((m) => active.get(m.id) !== m));
   active = new Map(items.map((m) => [m.id, m]));
-  const quality = publishSettingsOf(doc).jpegQuality;
-  const changed = quality !== documentQuality;
-  documentQuality = quality;
+  const { jpegQuality, jpegDeblocking } = publishSettingsOf(doc);
+  const changed = jpegQuality !== documentJpeg.jpegQuality || jpegDeblocking !== documentJpeg.jpegDeblocking;
+  documentJpeg = { jpegQuality, jpegDeblocking };
   if (replaced) notify();
   await Promise.all(items.filter((i) => !decoded.has(i) && !failed.has(i)).map(start));
   await Promise.all(
     items.map((i) => {
       const base = decoded.get(i);
-      const look = bitmapLook(i, documentQuality);
+      const look = bitmapLook(i, documentJpeg);
       if (!base || look.kind === 'stored' || shown.get(i)?.has(lookKey(look))) return undefined;
       return startLook(i, look, base);
     }),
@@ -269,7 +283,7 @@ export function bitmapImage(item: BitmapItem, recolor?: BitmapRecolor, frequent 
   return out;
 }
 
-/** Os pixels guardados do item (os previews da Library e da janela mostram o bitmap sem a compressão; o comprimido do original na Library não foi conferido). */
+/** Os pixels guardados do item: a miniatura da Library mostra o bitmap sem a compressão nem o filtro, como o original. */
 export function bitmapStoredImage(item: BitmapItem): CanvasImageSource | null {
   const base = decoded.get(item);
   if (!base) {
@@ -299,11 +313,9 @@ export async function bitmapSourcePixels(item: BitmapItem): Promise<RgbaImage> {
   return encoderSource(item, base);
 }
 
-/** O JPEG do original do item como o palco o mostra (o preview comprimido do Test): decodificado pelo Chromium, com o alfa de volta. */
-export async function bitmapCompressedImage(item: BitmapItem, quality: number, deblocking: boolean): Promise<CanvasImageSource> {
-  const source = await bitmapSourcePixels(item);
-  const jpeg = await decodeJpeg(encodePhotoJpeg(source, quality, deblocking));
-  return canvasOf(photoShownPixels(jpeg.rgba, source));
+/** O item num look JPEG como o palco o mostraria (o preview da janela), com o alfa de volta. */
+export async function bitmapCompressedImage(item: BitmapItem, look: Extract<BitmapLook, { kind: 'jpeg' }>): Promise<CanvasImageSource> {
+  return canvasOf(await lookPixels(await bitmapSourcePixels(item), look));
 }
 
 /**

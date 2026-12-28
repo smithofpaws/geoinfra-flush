@@ -1,17 +1,18 @@
 // A fiação do painel Transform, da janela Scale and Rotate e do cadeado do W/H com o App: guarda o Constrain (estado do programa, desligado de partida),
 // a memória do painel (o que os campos mostram e o que o Duplicate repete, chaveada pela identidade da seleção), o rádio e a memória da janela (só da sessão,
 // sem disco: o original não grava os valores ao sair) e entrega ao App o resultado pronto do core. Nenhuma regra mora aqui: o que cada campo e botão faz está em
-// é testado em core/transformPanel.test.ts. Precedente: alignActions.ts.
+// é testado no core. Precedente: alignActions.ts.
 import { useRef, useState } from 'react';
 import type { Doc } from '../core/document';
 import type { StepAction } from '../core/historyPanel';
 import type { StageEdit } from '../core/multiLayer';
-import { isMultiFrame, type PlacedSelection } from '../core/selection';
+import type { PlacedSelection } from '../core/selection';
 import {
   FACTORY_SCALE_ROTATE,
   INITIAL_PANEL_MEMORY,
   memoryAfterDuplicate,
   memoryAfterEdit,
+  settledPanelValues,
   nextPanelMemory,
   parseTransformField,
   readScaleRotateFields,
@@ -87,8 +88,8 @@ export function useTransformPanel(args: Args): TransformPanelActions {
   latest.current = args;
 
   const { view: doc, selection, frame } = args.state;
-  // O painel só age na seleção do quadro atual (a de vários quadros é: o painel fica como "nada selecionado").
-  const sel = selection && selection.frame === frame && !isMultiFrame(selection) ? selection : null;
+  // O painel só age na seleção do quadro atual (com vários quadros ela é do cursor, com o keyframe de cada parte).
+  const sel = selection && selection.frame === frame ? selection : null;
   const view = transformPanelView(doc, sel);
   memoryRef.current = nextPanelMemory(memoryRef.current, sel, view);
   const memory = memoryRef.current;
@@ -96,7 +97,7 @@ export function useTransformPanel(args: Args): TransformPanelActions {
 
   const now = () => {
     const { state, apply, live, gate, endNudge } = latest.current;
-    const s = state.selection && state.selection.frame === state.frame && !isMultiFrame(state.selection) ? state.selection : null;
+    const s = state.selection && state.selection.frame === state.frame ? state.selection : null;
     return { doc: state.view, sel: s, apply, live, gate, endNudge, view: transformPanelView(state.view, s) };
   };
   const shownOf = (v: TransformPanelView): TransformValues | null => (v.kind === 'none' ? null : (memoryRef.current.shown ?? v.values));
@@ -113,7 +114,7 @@ export function useTransformPanel(args: Args): TransformPanelActions {
       return;
     }
     n.endNudge();
-    memoryRef.current = memoryAfterEdit(memoryRef.current, edit.selection, target);
+    memoryRef.current = memoryAfterEdit(memoryRef.current, edit.selection, settledPanelValues(edit.selection, target));
     n.apply('transformPanel.edit', edit);
   };
 
@@ -151,7 +152,7 @@ export function useTransformPanel(args: Args): TransformPanelActions {
       return;
     }
     n.endNudge();
-    memoryRef.current = memoryAfterEdit(base.memory, edit.selection, target);
+    memoryRef.current = memoryAfterEdit(base.memory, edit.selection, settledPanelValues(edit.selection, target));
     n.apply('transformPanel.edit', edit, { doc: base.doc, selection: base.selection });
   };
 
@@ -162,7 +163,7 @@ export function useTransformPanel(args: Args): TransformPanelActions {
     const edit = transformPanelReset(n.doc, n.sel, shown);
     if (!edit) return;
     n.endNudge();
-    memoryRef.current = memoryAfterEdit(memoryRef.current, edit.selection, { ...shown, width: 100, height: 100 });
+    memoryRef.current = memoryAfterEdit(memoryRef.current, edit.selection, settledPanelValues(edit.selection, { ...shown, width: 100, height: 100 }));
     n.apply('transformPanel.reset', edit);
   };
 

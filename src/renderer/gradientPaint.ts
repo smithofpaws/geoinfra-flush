@@ -95,9 +95,9 @@ function paintInGradientSpace(ctx: CanvasRenderingContext2D, g: Gradient, box: B
 }
 
 /** Preenche `path` com um radial em elipse: recorte pelo caminho e o gradiente no espaço dele. */
-export function fillEllipse(ctx: CanvasRenderingContext2D, path: Path2D, g: Gradient, box: Box): void {
+export function fillEllipse(ctx: CanvasRenderingContext2D, path: Path2D, g: Gradient, box: Box, rule: CanvasFillRule = 'nonzero'): void {
   ctx.save();
-  ctx.clip(path, 'nonzero');
+  ctx.clip(path, rule);
   paintInGradientSpace(ctx, g, box);
   ctx.restore();
 }

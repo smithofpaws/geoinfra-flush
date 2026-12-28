@@ -6,8 +6,8 @@ import { emptyShape } from '../shape';
 import { cueUntil, SILENT } from '../soundPlay';
 import { resolveInstances } from '../symbol';
 import { buildHtmlMovie } from './build';
-import { advanceClipSounds, clipFramesOf, seatClipHead, type HeldButton } from './clipSounds';
-import { at, instance, key, layer, pageMovie, rect, symbol, timeline } from './htmlScenario';
+import { advanceClipSounds, clipFramesOf, joinClipHead, seatClipHead, type HeldButton } from './clipSounds';
+import { at, deckDocument, instance, key, layer, pageMovie, rect, symbol, timeline } from './htmlScenario';
 import type { HtmlMovie } from './movie';
 import { initialPlayerState, openHtmlMovie, playerPointer, playerTick } from './player';
 import { htmlSoundPlan, openHtmlSounds, type OpenedSounds, type SoundHead } from './sounds';
@@ -168,5 +168,45 @@ describe('a entrega à frente da imagem', () => {
     const seated = seatClipHead(m.opened.clips!, head, state);
     expect([seated.next, [...clipFramesOf(seated).values()]]).toEqual([7, [2]]);
     expect(seated.sounding).toBe(head.sounding);
+  });
+});
+
+describe('o som das telas com a saída abrindo', () => {
+  it('a saída que abre leva a espera das telas para o relógio dela', () => {
+    const slide = (name: string, parent: string | null, t: Timeline) => ({ name, parent, timeline: t });
+    const quiet = (name: string) => timeline(name, layer(1, [key(0, 1)]));
+    const sounds = timeline('slide1', layer(1, [key(0, 4), sounded(key(4, 26, emptyShape()), 'a')]));
+    const doc = resolveInstances({
+      ...deckDocument([slide('presentation', null, quiet('presentation')), slide('slide1', 'presentation', sounds)], [item('a', 3)]),
+      frameRate: 10,
+    });
+    const built = buildHtmlMovie(doc, true);
+    const plan = htmlSoundPlan(doc, built.movie.elements, new Set());
+    const items = plan.items.map(({ item: s }) => ({ rate: s.rate, bits: s.bits, stereo: s.stereo, count: s.sampleCount, uri: '' }));
+    const page: HtmlMovie = { ...pageMovie(built.movie), sound: { items, keys: [], buttons: {}, screens: plan.screenKeys! } };
+    const player = openHtmlMovie(page);
+    let state = initialPlayerState(player);
+    const clips = openHtmlSounds(page)!.clips!;
+    const advance = (head: SoundHead, tick: number, clockAt: number, lead: number): SoundHead =>
+      advanceClipSounds(clips, head, { tick, frame: 0, at: clockAt }, 0, clockAt + 0.05, { held: UP, from: clockAt + lead, lead, state });
+    // Antes de a saída abrir os instantes são do performance.now, perto de 1000 s; o contexto abre perto de 1 s.
+    let head = advance({ sounding: SILENT, next: 0 }, 0, 1000, 0.2);
+    head = joinClipHead(head, -999, 1);
+    for (let tick = 1; tick <= 4; tick++) {
+      state = playerTick(player, state);
+      head = advance(head, tick, 1 + tick / 10, 0);
+    }
+    expect(head.sounding.cues.map((c) => +c.at.toFixed(6))).toEqual([1.4]);
+    // Aberta numa saída rápida, a espera acaba: o quadro 4 sai no instante dele.
+    const fast = (): SoundHead => {
+      state = initialPlayerState(player);
+      let h = joinClipHead(advance({ sounding: SILENT, next: 0 }, 0, 1000, 0.2), -999, 1.5, Infinity, 0.05);
+      for (let tick = 1; tick <= 4; tick++) {
+        state = playerTick(player, state);
+        h = advance(h, tick, 1 + tick / 10, 0);
+      }
+      return h;
+    };
+    expect(fast().sounding.cues.map((c) => +c.at.toFixed(6))).toEqual([1.4]);
   });
 });

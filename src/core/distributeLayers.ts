@@ -15,13 +15,13 @@ import { applyTimelineEdit, insertLayerBelow, isFolder, singleLayer } from './la
 import { stageSelectionCells, type FramesStageState } from './frames';
 import { hasShapeParts, selectAllContent } from './group';
 import type { StepAction } from './historyPanel';
-import { floatingAtOffset, placeStageSelection, stageParts, type PlacedSelection, type StagePart } from './selection';
+import { floatingAtOffset, placeStageSelection, stagePartFrame, stagePartsBottomUp, type PlacedSelection, type StagePart } from './selection';
 import { cleanupShape, emptyShape, shapeBounds, type Shape } from './shape';
 import { textOf } from './text/field';
 import { convertEnabled, findSymbol } from './symbol';
 
 /**
- * Habilitado com qualquer seleção no palco do quadro atual (como o Convert to Symbol), fora do Edit Multiple Frames e fora da edição no lugar
+ * Habilitado com qualquer seleção no palco do quadro atual (como o Convert to Symbol), também com a seleção de vários quadros, e fora da edição no lugar
  * de um grupo: lá o original cria camadas vazias na cena e não tira nada do grupo, defeito que o Flush não copia (desabilita).
  */
 export function distributeEnabled(sel: PlacedSelection | null, frame: number, scope: EditScope | null): boolean {
@@ -87,7 +87,8 @@ function itemName(doc: Doc, e: FrameElement): string | undefined {
 }
 
 /**
- * Distribute to Layers. Para cada parte da seleção (camadas de cima para baixo) os elementos selecionados, do de cima da pilha para o de baixo, e por
+ * Distribute to Layers. Para cada parte da seleção, na pilha ao contrário (camadas de cima para baixo e, na camada, o keyframe mais tarde
+ * primeiro), os elementos selecionados, do de cima da pilha para o de baixo, e por
  * último as partes ligadas da forma solta selecionada (`looseParts`), cada um vira uma camada nova de um keyframe só, do quadro 1 ao fim da linha do tempo
  * (qualquer que fosse o keyframe de origem), com o elemento como estava (nenhuma matriz refeita). As camadas entram logo abaixo da camada atual, no nível
  * dela (insertLayerBelow: mesma pasta, mascarada pela mesma máscara, guiada pela mesma guia), na ordem acima; instância e bitmap dão o nome do item, todas
@@ -104,9 +105,10 @@ export function distributeToLayers(state: FramesStageState): FramesStageState | 
   // 1. O que sai de cada camada de origem e a lista de camadas a criar.
   const items: Item[] = [];
   let source = doc;
-  const parts: StagePart[] = stageParts(selection);
+  const parts: StagePart[] = stagePartsBottomUp(selection).reverse();
   for (const part of parts) {
-    const content = frameContentAt(doc, part.layer, frame);
+    const at = stagePartFrame(selection, part);
+    const content = frameContentAt(source, part.layer, at);
     if (!content) continue;
     const f = part.selection;
     const has = hasShapeParts(f);
@@ -118,7 +120,7 @@ export function distributeToLayers(state: FramesStageState): FramesStageState | 
     }
     if (has) for (const piece of looseParts(cleanupShape(floatingAtOffset(f.lifted)))) items.push({ shape: piece, elements: [] });
     const gone = new Set(picked);
-    source = setFrameContent(source, part.layer, frame, {
+    source = setFrameContent(source, part.layer, at, {
       shape: has ? f.lifted.rest : content.shape,
       elements: content.elements.filter((_, i) => !gone.has(i)),
     });

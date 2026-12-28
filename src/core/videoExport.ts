@@ -8,6 +8,7 @@ import type { ExportPlan } from './exportImage';
 import { MIX_HZ, movieMixer, movieSampleAt, type MovieSound } from './movieSound';
 import { muxMp4 } from './mp4';
 import { sceneLengths } from './scenePlay';
+import type { SlideMovie } from './slideMovie';
 import type { RgbaImage } from './png';
 import type { VideoColor } from './videoFile';
 import { encodedSoundOf, SOUND_PADDING, type SoundEncoderOutput } from './videoSound';
@@ -63,15 +64,15 @@ export interface VideoMovie {
   readonly quality: number;
 }
 
-/** Assume `size` já conferido (checkVideoFields). Não muta. */
-export function videoMovieOf(doc: Doc, format: VideoFormat, size: VideoSize, quality: number): VideoMovie {
+/** Assume `size` já conferido (checkVideoFields). Numa apresentação `slides` dá os quadros. Não muta. */
+export function videoMovieOf(doc: Doc, format: VideoFormat, size: VideoSize, quality: number, slides?: SlideMovie | null): VideoMovie {
   const coded = encodedVideoSize(format, size);
   return {
     format,
     width: coded.width,
     height: coded.height,
     plan: videoPlan(doc, coded),
-    frameCount: sceneLengths(doc).reduce((a, b) => a + b, 0),
+    frameCount: slides ? slides.frameCount : sceneLengths(doc).reduce((a, b) => a + b, 0),
     fps: doc.frameRate,
     quality,
   };
@@ -147,6 +148,8 @@ export interface VideoExportDeps {
   finish(): Promise<VideoEncoderOutput>;
   /** Antes de cada quadro: 'go' segue, 'stop' fecha com os quadros feitos. Pendente = a pergunta do Cancel aberta: nada anda. */
   gate(): 'go' | 'stop' | Promise<'go' | 'stop'>;
+  /** Antes de desenhar o quadro, depois do gate (os quadros de vídeo que ele mostra). Ausente = nada a esperar. */
+  prepare?(frame: number): void | Promise<void>;
   /** Depois de cada quadro entregue (1..total). */
   progress(done: number, total: number): void;
   /** Ausente = vídeo sem faixa de som. */
@@ -177,6 +180,7 @@ export async function exportVideo(movie: VideoMovie, deps: VideoExportDeps): Pro
   const silence = (count: number) => Array.from({ length: sound!.sound.channels }, () => new Float32Array(count));
   for (let k = 0; k < movie.frameCount; k++) {
     if ((await deps.gate()) === 'stop') break;
+    if (deps.prepare) await deps.prepare(k);
     const image = deps.render(k);
     if (image.width !== movie.width || image.height !== movie.height) throw new Error(`Quadro ${k + 1} do vídeo com ${image.width}x${image.height} (esperado ${movie.width}x${movie.height})`);
     await deps.encode(image, k, isVideoKeyFrame(k));

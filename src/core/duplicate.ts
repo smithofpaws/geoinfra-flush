@@ -6,7 +6,7 @@ import type { Point } from './geometry';
 import { quantize } from './geometry';
 import { bottomLooseLayer, hasShapeParts, translateGroup, type FrameEdit, type FrameSelection } from './group';
 import type { StageEdit } from './multiLayer';
-import { commitSelection, isMultiFrame, lift, noParts, partOn, placeStageSelection, stageParts, type PlacedSelection, type StagePart } from './selection';
+import { commitSelection, lift, noParts, partOn, placeStageSelection, stagePartFrame, stageParts, type PlacedSelection, type StagePart } from './selection';
 import { mergeShapes, mergeTracked, translateShape, type Shape } from './shape';
 
 /** Modificadores de um evento do mouse que a Selection consulta. */
@@ -90,18 +90,18 @@ export function copyPreview(content: FrameContent, sel: FrameSelection, dx: numb
 
 /**
  * Alt ou Ctrl+arrastar com a seleção do palco: duplicateFrameSelection em cada parte, na própria camada; só as cópias ficam selecionadas;
- * current = a mais de baixo com forma solta (null = a atual não muda). null = deslocamento zero ou vários quadros.
+ * current = a mais de baixo com forma solta (null = a atual não muda). Com vários quadros, cada cópia no keyframe da parte. null = deslocamento zero.
  */
 export function duplicateStageSelection(doc: Doc, sel: PlacedSelection, dx: number, dy: number): StageEdit | null {
-  if (isMultiFrame(sel)) return null;
   let out = doc;
   const parts: StagePart[] = [];
   for (const part of stageParts(sel)) {
-    const content = frameContentAt(out, part.layer, sel.frame);
+    const at = stagePartFrame(sel, part);
+    const content = frameContentAt(out, part.layer, at);
     const edit = content && duplicateFrameSelection(content, part.selection, dx, dy);
     if (!edit) continue;
-    out = setFrameContent(out, part.layer, sel.frame, edit.content);
-    parts.push({ layer: part.layer, selection: edit.selection! });
+    out = setFrameContent(out, part.layer, at, edit.content);
+    parts.push({ layer: part.layer, ...(part.frame !== undefined ? { frame: part.frame } : {}), selection: edit.selection! });
   }
   if (parts.length === 0) return null;
   const current = bottomLooseLayer(sel);

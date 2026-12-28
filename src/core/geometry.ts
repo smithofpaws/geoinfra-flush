@@ -82,16 +82,25 @@ export interface Piece {
   t1: number;
 }
 
-/** Divide nos parâmetros dados (em qualquer ordem), usando os pontos dados para as junções. */
-export function splitMany(s: Segment, cuts: { t: number; point: Point }[]): Piece[] {
+/** A curva que sai de um ponto e volta a ele: vai e volta pela mesma reta, sem área. Só conta com o controle a mais de dois twips (a ponta da dobra a mais de um). */
+export const isSpike = (s: Segment): boolean => !s.line && samePoint(s.a, s.b) && Math.hypot(s.c[0] - s.a[0], s.c[1] - s.a[1]) > 2 * TWIP;
+
+/**
+ * Divide nos parâmetros dados (em qualquer ordem), usando os pontos dados para as junções. O corte no ponto em que o pedaço começa ou termina não faz outro pedaço, menos com
+ * `spikes`: a curva que dobra passa duas vezes pelo mesmo ponto da grade, e o trecho entre as duas passagens é um pedaço (`isSpike`).
+ */
+export function splitMany(s: Segment, cuts: { t: number; point: Point }[], spikes = false): Piece[] {
   const sorted = [...cuts].sort((x, y) => x.t - y.t);
   const out: Piece[] = [];
   let rest = s;
   let consumed = 0;
   for (const cut of sorted) {
     const local = (cut.t - consumed) / (1 - consumed);
-    if (local <= 1e-9 || local >= 1 - 1e-9 || samePoint(cut.point, rest.a) || samePoint(cut.point, rest.b)) continue;
+    if (local <= 1e-9 || local >= 1 - 1e-9) continue;
+    const [atStart, atEnd] = [samePoint(cut.point, rest.a), samePoint(cut.point, rest.b)];
+    if ((atStart || atEnd) && !spikes) continue;
     const [head, tail] = splitAt(rest, local, cut.point);
+    if ((atStart && !isSpike(head)) || (atEnd && !isSpike(tail))) continue;
     out.push({ seg: head, t0: consumed, t1: cut.t });
     rest = tail;
     consumed = cut.t;
@@ -209,8 +218,44 @@ function collinearOverlap(s1: Segment, s2: Segment, r: Point, q: Point, w: Point
 }
 
 /**
+ * A curva que dobra passa duas vezes perto de `p`: o parâmetro do ponto mais perto em cada ramo e o da volta entre eles (o máximo da distância). `null` numa reta ou quando a
+ * distância tem um mínimo só, que é quase sempre. Os extremos são as raízes de (B(t) - p)·B'(t), uma cúbica: dois mínimos só com três raízes reais, o que o valor dela nos
+ * dois pontos críticos decide antes de qualquer bisseção. O mínimo que cai fora de [0, 1] vale na ponta.
+ */
+export function foldedMinima(s: Segment, p: Point): { first: number; turn: number; second: number } | null {
+  if (s.line) return null;
+  const [ax, ay] = [s.a[0] - 2 * s.c[0] + s.b[0], s.a[1] - 2 * s.c[1] + s.b[1]];
+  const [bx, by] = [s.c[0] - s.a[0], s.c[1] - s.a[1]];
+  const [cx, cy] = [s.a[0] - p[0], s.a[1] - p[1]];
+  const k3 = ax * ax + ay * ay;
+  const k2 = 3 * (ax * bx + ay * by);
+  const k1 = 2 * (bx * bx + by * by) + ax * cx + ay * cy;
+  const k0 = bx * cx + by * cy;
+  const d = k2 * k2 - 3 * k3 * k1;
+  if (k3 === 0 || d <= 0) return null;
+  const g = (t: number): number => ((k3 * t + k2) * t + k1) * t + k0;
+  const root = Math.sqrt(d);
+  const [peak, dip] = [(-k2 - root) / (3 * k3), (-k2 + root) / (3 * k3)];
+  // A cúbica sobe até `peak`, desce até `dip` e sobe: três raízes só se ela é positiva em `peak` e negativa em `dip`, e a do meio é a volta.
+  if (dip <= 0 || peak >= 1 || g(peak) <= 0 || g(dip) >= 0) return null;
+  const zero = (from: number, to: number, rising: boolean): number => {
+    let [lo, hi] = [from, to];
+    for (let i = 0; i < 60 && hi - lo > 1e-14; i++) {
+      const m = (lo + hi) / 2;
+      if (g(m) < 0 === rising) lo = m;
+      else hi = m;
+    }
+    return (lo + hi) / 2;
+  };
+  const turn = zero(peak, dip, false);
+  if (turn <= 0 || turn >= 1) return null;
+  return { first: g(0) >= 0 ? 0 : zero(0, peak, true), turn, second: g(1) <= 0 ? 1 : zero(dip, 1, true) };
+}
+
+/**
  * Ponto de `s` mais próximo de `p`, o parâmetro dele e a distância. Reta: projeção limitada ao trecho. Curva: amostragem
- * seguida de refinamento; quando o mais próximo é uma ponta, `t` volta exatamente 0 ou 1 (e o ponto é a própria ponta).
+ * seguida de refinamento; quando o mais próximo é uma ponta, `t` volta exatamente 0 ou 1 (e o ponto é a própria ponta). Na curva que dobra, vale o ramo que passa mais perto
+ * (`foldedMinima`).
  */
 export function closestPoint(s: Segment, p: Point): { t: number; point: Point; distance: number } {
   if (s.line) {
@@ -240,6 +285,12 @@ export function closestPoint(s: Segment, p: Point): { t: number; point: Point; d
   const found = (lo + hi) / 2;
   // A busca ternária para a ~1e-12 da ponta, não nela: quem pergunta "é um vértice?" precisa do t exato.
   const t = found < 1e-9 ? 0 : found > 1 - 1e-9 ? 1 : found;
+  // Com os ramos a centésimos de px, a melhor amostra pode ser do outro: vale o que passa mais perto.
+  const fold = foldedMinima(s, p);
+  if (fold) {
+    const other = found <= fold.turn ? fold.second : fold.first;
+    if (dist(other) < dist(found) - 1e-9) return { t: other, point: pointAt(s, other), distance: dist(other) };
+  }
   return { t, point: t === found ? pointAt(s, t) : t === 0 ? s.a : s.b, distance: dist(found) };
 }
 
@@ -572,6 +623,7 @@ function hugs(s: Segment, ta: number, tb: number, other: Segment, snap: number):
  *   para o vizinho desse canto.
  * - O cruzamento exato junto da ponta é o mesmo corte que o encontro em T nela: fica só o encontro da ponta, e a aresta que corre rente à outra da ponta até o cruzamento (ângulo raso,
  *   o cruzamento 0,05 px adiante) também. Só as pontas de `s1` mandam: as da forma nova são vértices dela e sempre cortam.
+ * - A curva nova que dobra cruza `s1` uma vez em cada ramo: o cruzamento só é o mesmo corte da ponta se o trecho dela entre os dois também corre junto de `s1` (até 2 × `snap`).
  * - Se as duas pontas de `s1` correm por cima de `s2` (`runsAlong`: um pedaço de antes, já arredondado, sobre a aresta de que saiu), os cruzamentos de dentro somem: a
  *   aresta e o pedaço quase coincidem, o cruzamento entre eles é ruído de arredondamento, e cortar nele faria um vértice a mais a cada fusão.
  */
@@ -609,7 +661,7 @@ export function snappedIntersect(s1: Segment, s2: Segment, snap: number = SNAP):
   // 0,02 px da reta cruza com ela 0,05 px adiante): o pedaço já arredondado gira em torno do vértice e o cruzamento anda ao longo da outra reta. Fica o encontro da ponta. As pontas
   // da forma nova nunca somem: são vértices dela, e a aresta de baixo que corre por cima da aresta nova tem de ser cortada ali (trecho comum).
   const atEnd = (p: Point): boolean => samePoint(p, s2.a, 1e-6) || samePoint(p, s2.b, 1e-6);
-  const hugged = (h: Hit): boolean => !atEnd(h.point) && !contacts.some((c) => c.hit === h) && contacts.some((c) => !samePoint(c.hit.point, h.point, 1e-6) && hugs(s1, c.t, h.t1, s2, snap));
+  const hugged = (h: Hit): boolean => !atEnd(h.point) && !contacts.some((c) => c.hit === h) && contacts.some((c) => !samePoint(c.hit.point, h.point, 1e-6) && hugs(s1, c.t, h.t1, s2, snap) && (s2.line || hugs(s2, c.hit.t2, h.t2, s1, 2 * snap)));
   const all = [...hits, ...added].filter((h) => !hugged(h));
   const ends = (p: Point): boolean => samePoint(p, s1.a, 1e-6) || samePoint(p, s1.b, 1e-6) || samePoint(p, s2.a, 1e-6) || samePoint(p, s2.b, 1e-6);
   // Só há o que descartar se algum encontro cai no meio das arestas: com todos nas pontas, `runsAlong` (até cinco buscas do ponto mais perto) não muda nada.

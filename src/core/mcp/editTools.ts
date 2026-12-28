@@ -6,15 +6,16 @@ import { MCP_READ_TOOLS, type McpReadToolName } from './tools';
 import { MCP_TIMELINE_TOOLS, type McpTimelineToolName } from './timelineTools';
 import { MCP_FILE_TOOLS, type McpFileToolName } from './fileTools';
 import { MCP_FONT_TOOLS, type McpFontToolName } from './fontTools';
+import { MCP_SLIDE_TOOLS, type McpSlideToolName } from './slideTools';
 
 export type McpEditToolName =
   | 'draw_rectangle' | 'draw_oval' | 'draw_line' | 'draw_path' | 'add_text'
   | 'select_objects' | 'select_rect' | 'select_all' | 'deselect'
   | 'set_fill' | 'set_stroke' | 'move_selection' | 'transform_selection' | 'delete_selection'
-  | 'group_selection' | 'ungroup_selection' | 'break_apart' | 'convert_to_symbol' | 'import_svg' | 'import_dxf';
+  | 'group_selection' | 'ungroup_selection' | 'break_apart' | 'convert_to_symbol' | 'import_svg' | 'import_dxf' | 'import_image';
 
-/** As 53 ferramentas (import_svg e import_dxf; export_html; list_fonts e load_font), a união das cinco famílias (as tabelas que querem uma entrada por ferramenta usam `Record<McpToolName, …>`). */
-export type McpToolName = McpReadToolName | McpEditToolName | McpTimelineToolName | McpFileToolName | McpFontToolName;
+/** As 61 ferramentas, a união das seis famílias (as tabelas que querem uma entrada por ferramenta usam `Record<McpToolName, …>`). */
+export type McpToolName = McpReadToolName | McpEditToolName | McpTimelineToolName | McpFileToolName | McpFontToolName | McpSlideToolName;
 
 const DOCUMENT: JsonSchemaProperty = { type: 'integer', description: 'Document id from list_documents. Only the front document can be edited. Default: the front document.' };
 const LAYER: JsonSchemaProperty = { type: ['integer', 'string'], description: 'Layer to act on (Timeline index, 0 = top, or name). Default: the current layer.' };
@@ -97,7 +98,10 @@ export const MCP_SVG_TEXT_LIMIT = 4_000_000;
 /** O maior texto DXF do import_dxf, em caracteres (o corpo HTTP já para em 4 MiB). Limite do MCP. */
 export const MCP_DXF_TEXT_LIMIT = 4_000_000;
 
-/** As 20, nesta ordem. */
+/** O maior `data` (base64) do import_image, em caracteres: ~3 MB de arquivo (o corpo HTTP já para em 4 MiB). Limite do MCP. */
+export const MCP_IMAGE_DATA_LIMIT = 4_000_000;
+
+/** As 21, nesta ordem. */
 export const MCP_EDIT_TOOLS: readonly McpToolDefinition[] = [
   tool(
     'draw_rectangle',
@@ -276,10 +280,28 @@ export const MCP_EDIT_TOOLS: readonly McpToolDefinition[] = [
       layer: LAYER,
     },
   ),
+  tool(
+    'import_image',
+    'Import an image',
+    'Imports a PNG, JPEG, GIF or BMP image like File > Import > Import to Stage (target "stage", the default) or Import to Library (target "library"). Give the absolute path of the file in path, or its bytes in base64 in data together with name; no URL is ever opened. On the stage the image goes at the center of the stage at its natural size, selected; x and y give its top left corner, width and height its size (only one of them keeps the proportion). Inside a symbol, give x and y. An animated GIF adds one keyframe per frame from the current frame, with nothing selected (on the Library, a movie clip). A name already in the Library becomes "<name> copy". The result brings item with the Library item and the width and height of the image in pixels, to choose the size. One Undo step (Import or Import to Library).',
+    DRAWS,
+    {
+      document: DOCUMENT,
+      path: { type: 'string', description: 'Absolute path of a .png, .jpg, .jpeg, .gif, .bmp or .dib file. Not together with data.' },
+      data: { type: 'string', maxLength: MCP_IMAGE_DATA_LIMIT, description: `The bytes of the image file in base64, up to ${MCP_IMAGE_DATA_LIMIT} characters (about 3 MB); use path for a larger file. Not together with path.` },
+      name: { type: 'string', maxLength: 255, description: 'File name of the image in data, such as photo.png. Only with data.' },
+      x: coord('Left edge, in stage pixels. Default: centered.'),
+      y: coord('Top edge, in stage pixels. Default: centered.'),
+      width: size('Width on the stage in pixels. Default: the natural size.'),
+      height: size('Height on the stage in pixels. Default: the natural size.'),
+      target: { type: 'string', enum: ['stage', 'library'], description: 'Import to Stage or Import to Library (only the bitmap item). Default: stage.' },
+      layer: LAYER,
+    },
+  ),
 ];
 
-/** O que o main anuncia: as de leitura, as de edição, as da Timeline, as de arquivos e as de fontes. */
-export const MCP_TOOLS: readonly McpToolDefinition[] = [...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS, ...MCP_FILE_TOOLS, ...MCP_FONT_TOOLS];
+/** O que o main anuncia: as de leitura, as de edição, as da Timeline, as de arquivos, as de fontes e as de slides. */
+export const MCP_TOOLS: readonly McpToolDefinition[] = [...MCP_READ_TOOLS, ...MCP_EDIT_TOOLS, ...MCP_TIMELINE_TOOLS, ...MCP_FILE_TOOLS, ...MCP_FONT_TOOLS, ...MCP_SLIDE_TOOLS];
 
 const EDIT_NAMES: ReadonlySet<string> = new Set(MCP_EDIT_TOOLS.map((t) => t.name));
 export const isEditTool = (name: string): name is McpEditToolName => EDIT_NAMES.has(name);

@@ -12,6 +12,13 @@ describe('teclas da apresentação', () => {
     expect([...ORIGINAL_SLIDE_KEYS].sort()).toEqual(['ArrowLeft', 'ArrowRight', ' '].sort());
   });
 
+  it('Page Down avança e Page Up volta: são as teclas que os controles sem fio de apresentação mandam', () => {
+    expect(press('PageDown')).toBe('next');
+    expect(press('PageUp')).toBe('previous');
+    expect(ORIGINAL_SLIDE_KEYS).not.toContain('PageDown');
+    expect(ORIGINAL_SLIDE_KEYS).not.toContain('PageUp');
+  });
+
   it('Home e End vão ao primeiro e ao último', () => {
     expect(press('Home')).toBe('first');
     expect(press('End')).toBe('last');
@@ -34,8 +41,8 @@ describe('teclas da apresentação', () => {
     expect(slideKeyAction({ key: 'ArrowRight', ctrlKey: false, altKey: false, metaKey: false, shiftKey: true } as never)).toBe('next');
   });
 
-  it('Enter, Esc, Down, Up, Page Down, Page Up, Tab e Backspace não fazem nada', () => {
-    for (const key of ['Enter', 'Escape', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Tab', 'Backspace', 'a', '', 'constructor', '__proto__', 'toString']) expect(press(key), key).toBeNull();
+  it('Enter, Esc, Down, Up, Tab e Backspace não fazem nada', () => {
+    for (const key of ['Enter', 'Escape', 'ArrowDown', 'ArrowUp', 'Tab', 'Backspace', 'a', '', 'constructor', '__proto__', 'toString']) expect(press(key), key).toBeNull();
   });
 });
 

@@ -11,6 +11,7 @@ import {
   advancedStageSelection,
   breakApartStageSelection,
   groupStageSelection,
+  resizePartSelection,
   resizeStageSelection,
   stageStepExtras,
   ungroupStageSelection,
@@ -43,6 +44,8 @@ import {
   stageSelectionChanged,
   stageSelectionHit,
 } from './multiLayer';
+import { emptyHistory, record, redo as historyRedo, undo } from './history';
+import { type PlacedSelection } from './selection';
 import { expandFrameSelection } from './expandSoften';
 import { repaintFrameSelection } from './repaint';
 import { commitSelection, lift, moveSelection, noParts, partOn, placeStageSelection, selectAll, stageParts } from './selection';
@@ -486,6 +489,7 @@ import { frameContentAt as contentAt0062 } from './document';
 import { buildFrameScene as scene0062 } from './frameScenario';
 import { stageParts as parts0062, isMultiFrame as isMulti0062 } from './selection';
 import { shapeBounds as bounds0062 } from './shape';
+import { keyContent, multiFrameScene, onlyKeys } from './multiFrameScenario';
 
 describe('keys', () => {
   // Layer 1 (única): cinco keyframes de um quadrado verde, vermelho... em x = 10, 100, 190, 280, 370; Layer 2 vazia em cima.
@@ -763,7 +767,6 @@ describe('breakApartStageSelection', () => {
     // só forma solta em todas: nada
     const r1 = lift(frameContentAt(doc, 1, 0)!.shape, selectAll(frameContentAt(doc, 1, 0)!.shape).parts);
     expect(breakApartStageSelection(doc, pick({ 0: { lifted: r2, groups: [] }, 1: { lifted: r1, groups: [] } }, 0))).toBeNull();
-    expect(breakApartStageSelection(doc, { ...allOf(doc).selection!, keyFrame: 3 })).toBeNull();
   });
 
   it('breakApartStageSelection: forma solta mais só vídeo não muda nada e não lança', () => {
@@ -826,7 +829,6 @@ describe('groupStageSelection', () => {
       expect(partOn(edit.selection, layer, 0)!.groups).toEqual([0]);
     }
     expect(edit.selection!.layer).toBe(0);
-    expect(groupStageSelection(doc, { ...sel, keyFrame: 2 })).toBeNull();
   });
 
   it('groupStageSelection: camada com só um grupo selecionado ganha um grupo em volta dele', () => {
@@ -860,7 +862,6 @@ describe('ungroupStageSelection', () => {
     expect(edit.selection!.layer).toBe(sel.layer);
     // sem grupo nenhum: null
     expect(ungroupStageSelection(edit.doc, edit.selection!, env)).toBeNull();
-    expect(ungroupStageSelection(doc, { ...sel, keyFrame: 4 }, env)).toBeNull();
   });
 });
 
@@ -908,14 +909,13 @@ describe('resizeStageSelection', () => {
     expect(frameContentAt(resizeStageSelection(doc, sel, 'w', half, false)!.doc, 0, 0)!.elements[0]).toBe(text);
   });
 
-  it('resizeStageSelection: zero, negativo, igual ao atual e vários quadros não fazem nada; a atual vai para a mais de baixo com forma solta', () => {
+  it('resizeStageSelection: zero, negativo e igual ao atual não fazem nada; a atual vai para a mais de baixo com forma solta', () => {
     const doc = deepFreeze(scene(TWO));
     const sel = deepFreeze(allOf(doc).selection!);
     const [, , w] = widthOf(doc, sel);
     for (const bad of [0, -5, NaN]) expect(resizeStageSelection(doc, sel, 'w', bad, false)).toBeNull();
     expect(resizeStageSelection(doc, sel, 'w', w, false)).toBeNull();
     expect(resizeStageSelection(doc, sel, 'w', w, true)).toBeNull();
-    expect(resizeStageSelection(doc, { ...sel, keyFrame: 2 }, 'w', 100, false)).toBeNull();
     // só grupos: não muda a atual
     const groups = deepFreeze(pick({ 0: groupsOnly(frameContentAt(doc, 0, 0)!.shape, [0]), 1: groupsOnly(frameContentAt(doc, 1, 0)!.shape, [0]) }, 0));
     expect(resizeStageSelection(doc, groups, 'w', 50, false)!.current).toBeNull();
@@ -998,5 +998,62 @@ describe('stageSelectionHas', () => {
     expect([stageSelectionHas(b.d, b.sel, 'stroke'), stageSelectionHas(b.d, b.sel, 'text')]).toEqual([false, false]);
     const loose = selectAllOnLayers(doc, 0).selection!;
     expect(stageSelectionHas(doc, loose, 'stroke')).toBe(true);
+  });
+});
+
+describe('Modify > Shape com vários keyframes', () => {
+  const TWO: unknown[][] = [
+    ['rect', [100, 100, 180, 180], '#ff0000', '#000000'], ['keyframe', 2], ['selectall'], ['delete'],
+    ['oval', [200, 100, 300, 180], '#00ff00', '#000000'], ['frame', 1],
+  ];
+  const OBJECTS: unknown[][] = [
+    ['on'], ['rect', [100, 100, 180, 180], '#ff0000', null], ['off'], ['keyframe', 2], ['selectall'], ['delete'],
+    ['on'], ['rect', [200, 100, 280, 180], '#00ff00', null], ['off'], ['frame', 1],
+  ];
+  const EXPAND = { distance: 4, inset: false };
+  const SOFTEN = { distance: 8, steps: 4, inset: false };
+
+  it('Smooth, Straighten, Optimize e Convert Lines agem em cada keyframe e não mudam a atual', () => {
+    const { doc, sel } = multiFrameScene(TWO);
+    const lines = convertStageSelection(doc, sel)!;
+    expect(lines.current).toBeNull();
+    for (const at of [0, 1]) expect(keyContent(lines.doc, 0, at, lines.selection).shape.edges.some((e) => e.stroke)).toBe(false);
+    for (const edit of [adjustStageSelection(doc, sel, 'smooth', 1), adjustStageSelection(doc, sel, 'straighten', 1), optimizeStageSelection(doc, sel, 50)?.edit])
+      if (edit) expect(edit.current).toBeNull();
+  });
+  it('Expand e Soften levam a atual à mais de baixo com forma solta, e a deixam com só Drawing Objects', () => {
+    const loose = multiFrameScene(TWO);
+    expect(expandStageSelection(loose.doc, loose.sel, EXPAND)!.current).toBe(0);
+    expect(softenStageSelection(loose.doc, loose.sel, SOFTEN)!.current).toBe(0);
+    const objects = multiFrameScene(OBJECTS);
+    expect(expandStageSelection(objects.doc, objects.sel, EXPAND)!.current).toBeNull();
+    expect(softenStageSelection(objects.doc, objects.sel, SOFTEN)!.current).toBeNull();
+  });
+  it('sem forma em nenhum keyframe os itens ficam desabilitados', () => {
+    const groups = multiFrameScene([['rect', [100, 100, 180, 180], '#ff0000', null], ['selectall'], ['group'], ['keyframe', 2], ['frame', 1]]);
+    expect(stageSelectionHasShape(groups.doc, groups.sel)).toBe(false);
+    const some = multiFrameScene(TWO);
+    expect(stageSelectionHasShape(some.doc, onlyKeys(some.sel, [[0, 1]]))).toBe(true);
+  });
+});
+
+describe('resizePartSelection: W/H numa parte só noutro keyframe', () => {
+  // Cursor no quadro 3, só a forma solta do keyframe 1 selecionada.
+  const scene = () => {
+    const { doc, sel } = multiFrameScene([['rect', [100, 100, 180, 180], '#ff0000', null], ['keyframe', 3], ['frame', 3]], 2);
+    return { doc, sel: onlyKeys(sel, [[0, 0]]) };
+  };
+  const widthOf = (doc: Doc, sel: PlacedSelection) => stageSelectionBox(doc, sel)!.maxX - stageSelectionBox(doc, sel)!.minX;
+
+  it('depois de Desfazer, o Refazer devolve a seleção redimensionada e não a de antes', () => {
+    const { doc, sel } = scene();
+    const edit = resizePartSelection(doc, sel, 'w', 120, false)!;
+    const redo = stageStepExtras(sel, edit, 0).redo!;
+    const before = { doc, selection: sel as PlacedSelection | null };
+    const step = record(emptyHistory<typeof before>(), before, { name: 'size', redoWith: { selection: redo.selection } });
+    const undone = undo(step, { doc: edit.doc, selection: edit.selection })!;
+    expect(widthOf(undone.present.doc, undone.present.selection!)).toBeCloseTo(80, 5);
+    const redone = historyRedo(undone.history, undone.present)!;
+    expect(widthOf(redone.present.doc, redone.present.selection!)).toBeCloseTo(120, 5);
   });
 });

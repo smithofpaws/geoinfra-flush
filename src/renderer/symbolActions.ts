@@ -56,6 +56,7 @@ import {
   type RegistrationPoint,
   type SymbolKind,
 } from '../core/symbol';
+import { stageStepExtras } from '../core/multiLayer';
 import { frameContentAt, type Doc } from '../core/document';
 import { publishSettingsOf } from '../core/publish';
 import { applySoundProperties, soundPropertiesForm } from '../core/soundProperties';
@@ -74,7 +75,7 @@ interface Args {
   checkpoint: (action: StepAction, before?: CheckpointBefore) => void;
   /** Cancel e Esc da janela descartam os passos desfeitos (discardFuture no histórico do App). */
   discardRedo: () => void;
-  /** Troca o documento de cada passo do Desfazer (mapStates no histórico do App): o OK e o Cancel da janela de vários bitmaps. */
+  /** Troca o documento de cada passo do Desfazer (mapStates no histórico do App): o Cancel da janela de vários bitmaps. */
   rewriteHistory: (f: (doc: Doc) => Doc) => void;
   endNudge: () => void;
   /**
@@ -221,10 +222,15 @@ export function useSymbolActions(args: Args): SymbolActions {
     if (!result) return;
     remembered.current = { type: options.type, registration: options.registration };
     a.endNudge();
-    a.checkpoint('symbol.convert');
+    // Fora da edição de grupo o Desfazer devolve a camada atual e a seleção de vários quadros, como nos outros comandos do palco.
+    const x = s.scope ? {} : stageStepExtras(selection, { doc: result.doc, selection: result.selection, current: result.currentLayer }, s.layers.current);
+    a.checkpoint('symbol.convert', {
+      ...(x.restoresLayers ? { restoresLayers: true as const } : {}),
+      ...(x.redo ? { redoWith: { selection: x.redo.selection, layers: singleLayer(x.redo.current ?? s.layers.current) } } : {}),
+    });
     // Na edição no lugar a instância fica dentro do grupo e a edição continua; na cena a camada atual passa a ser a de baixo.
     const doc = s.scope ? unfocusDocument(s.doc, s.scope, result.doc) : result.doc;
-    a.setState({ ...s, doc, selection: result.selection, subselection: null, pen: null, ...(s.scope ? {} : { layers: singleLayer(result.currentLayer) }) });
+    a.setState({ ...s, doc, selection: result.selection, subselection: null, pen: null, ...(s.scope || result.currentLayer === null ? {} : { layers: singleLayer(result.currentLayer) }) });
     setLibrarySelected([result.symbolId]);
   };
 
@@ -313,7 +319,7 @@ export function useSymbolActions(args: Args): SymbolActions {
         cancel: () => setDialog(null),
         update: (form, tell) => updateBitmap(media, form, deps(tell)),
         importFile: (form, tell) => importBitmap(form, deps(tell)),
-        inspect: (form) => inspectBitmap(media, form, documentQuality),
+        inspect: (form) => inspectBitmap(media, form, publishSettingsOf(latest.current.state.doc)),
       };
       setDialog(bitmapDialog);
       return;

@@ -5,10 +5,11 @@
 import { translation, type Matrix } from './affine';
 import type { ScreenChain } from './bitmapSampling';
 import { timelineFrameCount, type Doc, type Screen, type Timeline } from './document';
-import { exportFrameOf } from './exportImage';
+import { documentHasVideo } from './embeddedVideo';
+import { exportFrameOf, exportSource, type ExportSource, type SlideScreenSource } from './exportImage';
 import type { Box } from './geometry';
 import { slideScreenFrame, type SlideExportFrame, type SlideScreenFrame } from './htmlCanvas/slides';
-import { MAX_SCREEN_DEPTH, paramText, screenChain, screenMatrix, screenTimeline, screensKind } from './screenTree';
+import { currentScreen, MAX_SCREEN_DEPTH, paramText, screenChain, screenMatrix, screenTimeline, screensKind } from './screenTree';
 import { textBoxesIn } from './text/element';
 
 export interface SlideShowPlan {
@@ -33,6 +34,13 @@ function ancestorsOf(screens: readonly Screen[], byId: ReadonlyMap<string, numbe
   return out;
 }
 
+/** As telas que aparecem quando `at` é a tela mostrada: ela, as mães e as que não são Slide, sem as escondidas por `visible`. Índices crescentes. */
+function shownWith(screens: readonly Screen[], byId: ReadonlyMap<string, number>, at: number): number[] {
+  const mothers = new Set(ancestorsOf(screens, byId, at));
+  const visible = (i: number): boolean => ancestorsOf(screens, byId, i).every((a) => paramText(screens[a]!, 'visible') !== 'false');
+  return screens.flatMap((s, i) => ((mothers.has(i) || s.screenType !== 'Slide') && visible(i) ? [i] : []));
+}
+
 /**
  * null sem telas e no formulário (raiz Form). Paradas: só as telas Slide sem filha Slide, na pré-ordem (uma mãe nunca é parada; só a raiz: ela é a parada). Cada parada mostra ela e as mães
  * até a raiz, todas inteiras, e toda tela que não é Slide (sem tipo, e a Form de dentro de uma apresentação, que age como sem tipo); as outras Slide ficam escondidas. O parâmetro `visible`
@@ -52,11 +60,7 @@ export function slideShowPlan(doc: Doc): SlideShowPlan | null {
     });
     const stops = screens.flatMap((_, i) => (slide(i) && !hasSlideChild[i] ? [i] : []));
     if (stops.length === 0) stops.push(0);
-    const visible = screens.map((_, i) => ancestorsOf(screens, byId, i).every((a) => paramText(screens[a]!, 'visible') !== 'false'));
-    const shown = stops.map((stop) => {
-      const mothers = new Set(ancestorsOf(screens, byId, stop));
-      return screens.flatMap((_, i) => ((mothers.has(i) || !slide(i)) && visible[i] ? [i] : []));
-    });
+    const shown = stops.map((stop) => shownWith(screens, byId, stop));
     plan = { screens, stops, shown };
   }
   planMemo.set(doc, plan);
@@ -118,27 +122,82 @@ function stopShown(plan: SlideShowPlan, stop: number): readonly number[] {
 }
 
 /**
- * O slide `stop` (índice em plan.stops) no tique `tick`, para o pintor: por tela mostrada, o quadro `tick` mod quadros da timeline dela (exportFrameOf, como o Export Image o monta, com
+ * O slide `stop` (índice em plan.stops) no tique `tick`, para o pintor: por tela mostrada, o quadro `tick` mod quadros da timeline dela (com `first`, o da página para uma tela que só apareceu depois) (exportFrameOf, como o Export Image o monta, com
  * a cadeia de translações da tela para o bitmap sem suavização) e a translação dela no palco. Movie Clips no quadro 0, o estado do Export Image. Os objetos são os memos de exportFrameOf.
  * Lança com uma parada que não existe.
  */
-export function slideExportFrame(doc: Doc, plan: SlideShowPlan, stop: number, tick: number): SlideExportFrame {
+export function slideExportFrame(doc: Doc, plan: SlideShowPlan, stop: number, tick: number, first?: readonly number[]): SlideExportFrame {
+  return screensFrame(doc, plan, stopShown(plan, stop), tick, first);
+}
+
+/** As telas que aparecem com `at` mostrada: as da parada, ou a mesma escolha para uma tela que não é parada. */
+function shownAt(plan: SlideShowPlan, at: number): readonly number[] {
+  const stop = plan.stops.indexOf(at);
+  return stop >= 0 ? plan.shown[stop]! : shownWith(plan.screens, new Map(plan.screens.map((s, i) => [s.id, i])), at);
+}
+
+/** O slide `id` no tique `tick` como a página o mostra. Numa parada, igual a slideExportFrame; noutra tela, ela, as mães e as sem tipo. null: id inexistente. */
+export function slideViewFrame(doc: Doc, plan: SlideShowPlan, id: string, tick: number): SlideExportFrame | null {
+  const at = plan.screens.findIndex((s) => s.id === id);
+  return at < 0 ? null : screensFrame(doc, plan, shownAt(plan, at), tick);
+}
+
+/** A fonte de cada tela mostrada, no quadro dela. `first` = por tela, o tique em que apareceu pela primeira vez (slideScreenFrame); ausente = todas à vista desde o começo. */
+function screenSources(doc: Doc, plan: SlideShowPlan, shown: readonly number[], tick: number, first?: readonly number[]): SlideScreenSource[] {
   const placements = placementsOf(doc, plan);
   const library = doc.library ?? [];
-  const screens = stopShown(plan, stop).map((i): SlideScreenFrame => {
+  return shown.map((i): SlideScreenSource => {
     const timeline = timelineOf(doc, plan.screens[i]!);
-    const frame = exportFrameOf({
+    const source: ExportSource = {
       timeline,
-      frame: slideScreenFrame(Math.max(1, timelineFrameCount(timeline)), tick),
+      frame: slideScreenFrame(Math.max(1, timelineFrameCount(timeline)), tick, first?.[i] ?? 0),
       library,
       width: doc.width,
       height: doc.height,
       background: doc.backgroundColor,
       screens: placements[i]!.chain,
-    });
-    return { frame, matrix: placements[i]!.matrix };
+      ...(documentHasVideo(doc) ? { media: doc.media! } : {}),
+    };
+    return { source, matrix: placements[i]!.matrix };
   });
-  return { screens };
+}
+
+/** As telas de uma fonte de slide como o pintor as recebe (exportFrameOf de cada uma). */
+export function slideFrameOf(slide: readonly SlideScreenSource[]): SlideExportFrame {
+  return { screens: slide.map((part): SlideScreenFrame => ({ frame: exportFrameOf(part.source), matrix: part.matrix })) };
+}
+
+function screensFrame(doc: Doc, plan: SlideShowPlan, shown: readonly number[], tick: number, first?: readonly number[]): SlideExportFrame {
+  return slideFrameOf(screenSources(doc, plan, shown, tick, first));
+}
+
+/** A fonte do slide `id` no quadro `frame` (a partir de 0), como a página o mostra: a parada ou, noutra tela, ela, as mães e as telas sem tipo. null: sem apresentação ou id inexistente. */
+export function slideSource(doc: Doc, id: string, frame: number): ExportSource | null {
+  const plan = slideShowPlan(doc);
+  const at = plan ? plan.screens.findIndex((s) => s.id === id) : -1;
+  if (!plan || at < 0) return null;
+  const slide = screenSources(doc, plan, shownAt(plan, at), Math.max(0, frame));
+  const timeline = timelineOf(doc, plan.screens[at]!);
+  return {
+    timeline,
+    frame: slideScreenFrame(Math.max(1, timelineFrameCount(timeline)), Math.max(0, frame), 0),
+    // Uma Library só: a mesma referência das partes, também no documento sem Library.
+    library: slide[0]?.source.library ?? doc.library ?? [],
+    width: doc.width,
+    height: doc.height,
+    background: doc.backgroundColor,
+    ...(documentHasVideo(doc) ? { media: doc.media! } : {}),
+    slide,
+  };
+}
+
+/**
+ * O que o Export Image do menu exporta: o símbolo em edição; numa apresentação, o slide atual no quadro atual; nos outros, a cena (exportSource). `symbolId` que não existe conta como nenhum.
+ */
+export function exportImageSource(doc: Doc, symbolId: string | null, frame: number, scene?: number): ExportSource {
+  const editing = symbolId !== null && (doc.library ?? []).some((s) => s.id === symbolId);
+  const screen = editing ? null : currentScreen(doc);
+  return (screen ? slideSource(doc, screen.id, frame) : null) ?? exportSource(doc, symbolId, frame, scene);
 }
 
 /**

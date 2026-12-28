@@ -3,6 +3,7 @@
 // entram por parâmetro (a janela e o Worker passam os mesmos), e nada daqui muda o documento nem o Desfazer.
 
 import { planNeedsPixels, swfBitmapPlan, type SwfBitmapData } from './bitmapCompression';
+import { videoLeftOutLines } from './embeddedVideo';
 import { timelineFrameCount, type BitmapItem, type Doc } from './document';
 import { convertHatchDocument, hatchOutputLines, isEmptyHatchReport, type HatchConversionReport } from './hatchConvert';
 import { encodeSoundSteps, type SwfSoundData } from './swfSound';
@@ -38,15 +39,16 @@ const bitmapCountOf = (doc: Doc): number => (doc.media ?? []).filter((m) => m.ki
 /** S: os sons da Library. */
 const soundCountOf = (doc: Doc): number => (doc.media ?? []).filter((m) => m.kind === 'sound').length;
 
-/** As linhas do Output de um filme gravado: a hachura que passou do teto, os sons que saíram em outro formato e o vídeo que saiu sem som. */
+/** As linhas do Output de um filme gravado: a hachura que passou do teto, os sons que saíram em outro formato, o vídeo que saiu sem som e o vídeo embutido que ficou de fora. */
 export function swfOutputLines(
   fileName: string,
-  made: { readonly hatch?: HatchConversionReport; readonly sounds?: readonly SoundReplacement[]; readonly soundLost?: VideoSoundLoss },
+  made: { readonly hatch?: HatchConversionReport; readonly sounds?: readonly SoundReplacement[]; readonly soundLost?: VideoSoundLoss; readonly videoLeftOut?: number },
 ): string[] {
   return [
     ...(made.hatch ? hatchOutputLines(fileName, made.hatch) : []),
     ...(made.sounds ? soundOutputLines(fileName, made.sounds) : []),
     ...(made.soundLost ? videoSoundLines(fileName, made.soundLost) : []),
+    ...videoLeftOutLines(fileName, made.videoLeftOut ?? 0),
   ];
 }
 
@@ -58,7 +60,7 @@ export async function swfBitmapEntry(
   deflate: (raw: Uint8Array) => Promise<Uint8Array>,
 ): Promise<SwfBitmapData> {
   const decoded = planNeedsPixels(item) ? await pixels(item) : null;
-  const plan = swfBitmapPlan(item, s.jpegQuality, () => decoded!);
+  const plan = swfBitmapPlan(item, s, () => decoded!);
   const { toDeflate, ...rest } = plan;
   return toDeflate ? { ...rest, zlib: await deflate(toDeflate) } : rest;
 }

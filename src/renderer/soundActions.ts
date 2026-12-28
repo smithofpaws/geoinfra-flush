@@ -11,7 +11,6 @@ import {
   envelopeSound,
   passKind,
   passSeconds,
-  previewSound,
   resumePass,
   schedulePass,
   SCRUB_REPEAT_FRAMES,
@@ -22,9 +21,9 @@ import {
   type Sounding,
   type SoundSource,
 } from '../core/soundPlay';
-import { soundSeconds } from '../core/sound';
 import type { PanelId } from '../core/workspaceLayout';
-import { createSoundEngine, SOUND_AHEAD, SOUND_LEAD, type SoundChannel, type SoundEngine } from './soundEngine';
+import { createSoundEngine, SOUND_AHEAD, type SoundChannel, type SoundEngine } from './soundEngine';
+import { createPreviewPlayer, type PreviewPlayer, type PreviewPlaying } from './soundPreview';
 import { installSoundProbe } from './soundProbe';
 
 /** O relógio que o laço da reprodução lê: o instante (ms de performance.now) do quadro de partida, refeito a cada quadro. */
@@ -33,7 +32,7 @@ export interface PlaybackClock {
 }
 
 export interface SoundPreview {
-  readonly playing: { readonly panel: PanelId; readonly itemId: string } | null;
+  readonly playing: PreviewPlaying | null;
   /** O ▶ e o ■: toca o item, ou o para se é ele que toca. */
   toggle(panel: PanelId, item: SoundItem): void;
   /** O item que o painel mostra agora: outro item para o que ele tocava. */
@@ -89,15 +88,16 @@ export function useSounds(args: Args): SoundActions {
   latest.current = args;
   const engineRef = useRef<SoundEngine | null>(null);
   const engine = (): SoundEngine => (engineRef.current ??= createSoundEngine());
-  const sounding = useRef<Record<SoundChannel, Sounding>>({ stage: SILENT, library: SILENT, envelope: SILENT });
+  // A Library tem o canal dela em soundPreview.ts.
+  const sounding = useRef<Record<Exclude<SoundChannel, 'library'>, Sounding>>({ stage: SILENT, envelope: SILENT });
   const pass = useRef<Pass | null>(null);
   const loopTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const shiftTimer = useRef<{ frame: number; id: ReturnType<typeof setInterval> } | null>(null);
-  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [playing, setPlaying] = useState<SoundPreview['playing']>(null);
-  const playingRef = useRef<SoundPreview['playing']>(null);
+  const previewRef = useRef<PreviewPlayer | null>(null);
+  const preview = (previewRef.current ??= createPreviewPlayer(engine, setPlaying));
 
-  const put = (channel: SoundChannel, next: Sounding): void => {
+  const put = (channel: keyof typeof sounding.current, next: Sounding): void => {
     if (next === sounding.current[channel]) return;
     sounding.current[channel] = next;
     engine().apply(channel, next.cues);
@@ -191,17 +191,6 @@ export function useSounds(args: Args): SoundActions {
     shiftTimer.current = null;
   };
 
-  const showPlaying = (next: SoundPreview['playing']): void => {
-    if (previewTimer.current) clearTimeout(previewTimer.current);
-    previewTimer.current = null;
-    playingRef.current = next;
-    setPlaying(next);
-  };
-  const stopPreview = (): void => {
-    put('library', silence(sounding.current.library));
-    showPlaying(null);
-  };
-
   const stopEnvelope = (): void => put('envelope', silence(sounding.current.envelope));
 
   const scrubEnter = (frame: number): void => {
@@ -218,10 +207,10 @@ export function useSounds(args: Args): SoundActions {
     return () => {
       stopLoopTimer();
       stopShift();
-      if (previewTimer.current) clearTimeout(previewTimer.current);
+      previewRef.current?.dispose();
       engineRef.current?.dispose();
       engineRef.current = null;
-      sounding.current = { stage: SILENT, library: SILENT, envelope: SILENT };
+      sounding.current = { stage: SILENT, envelope: SILENT };
     };
   }, []);
 
@@ -235,14 +224,14 @@ export function useSounds(args: Args): SoundActions {
     escape() {
       stopShift();
       put('stage', silence(sounding.current.stage));
-      stopPreview();
+      preview.stop();
       stopEnvelope();
     },
     closeDocument(owner) {
       if (pass.current?.src.owner === owner) forgetPass();
       put('stage', silence(sounding.current.stage, owner));
       put('envelope', silence(sounding.current.envelope, owner));
-      if (playingRef.current && sounding.current.library.cues.some((c) => c.owner === owner)) stopPreview();
+      preview.closeDocument(owner);
     },
     setMuted(on) {
       const p = pass.current;
@@ -257,7 +246,7 @@ export function useSounds(args: Args): SoundActions {
       if (!p) return;
       const elapsed = (performance.now() - p.startedMs) / 1000;
       const at = engine().start();
-      if (engine().stamp()) schedule(p, at - SOUND_LEAD - elapsed, at);
+      if (engine().stamp()) schedule(p, at - engine().lead() - elapsed, at);
     },
     stopEnvelope,
     playEnvelope(item, sound) {
@@ -286,18 +275,8 @@ export function useSounds(args: Args): SoundActions {
     },
     preview: {
       playing,
-      toggle(panel, item) {
-        const now = playingRef.current;
-        if (now?.panel === panel && now.itemId === item.id) return stopPreview();
-        const at = engine().start();
-        put('library', previewSound(silence(sounding.current.library), latest.current.owner(), item, at));
-        showPlaying({ panel, itemId: item.id });
-        previewTimer.current = setTimeout(stopPreview, (soundSeconds(item) + at - engine().now()) * 1000);
-      },
-      shown(panel, itemId) {
-        const now = playingRef.current;
-        if (now?.panel === panel && now.itemId !== itemId) stopPreview();
-      },
+      toggle: (panel, item) => preview.toggle(panel, latest.current.owner(), item),
+      shown: preview.shown,
     },
   };
 }

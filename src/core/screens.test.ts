@@ -1,4 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { enterScreen, leaveScreen } from './screens';
+import { fakeEnvironment } from './text/fixtures';
+import { newPresentation } from './screenEdit';
+import { sceneView } from './scenes';
+import { savedDocumentOf } from './openDocuments';
+import { editorFramesState } from './mcp/world';
+import { editorOf } from './mcp/mcpFixtures';
+import { createMcpHarness } from './mcp/harness';
+import { FACTORY_DOCUMENT_DEFAULTS } from './document';
+import { documentDifference } from './documentDiff';
 import { translation } from './affine';
 import { createDocument, type Doc, type Keyframe } from './document';
 import { libraryUseCounts, repointInstances, unusedLibraryItems } from './library';
@@ -17,8 +27,12 @@ import {
   screenChain,
   screenMatrix,
   screenOutlineKey,
+  screenKeyTargets,
+  chosenScreenProperties,
   screenOutlineRows,
+  screenPaintOrder,
   screenPath,
+  screenThumbnail,
   screenProperties,
   screensKind,
   screensMenuState,
@@ -36,6 +50,7 @@ import {
   type ScreenOutlineKey,
 } from './screens';
 import { screensDocument, screenTimeline as screenTimelineOf } from './screensScenario';
+import { setScreensHidden } from './screenEdit';
 import { UNAVAILABLE } from './unavailable';
 
 const names = (rows: ReturnType<typeof screenOutlineRows>) => rows.map((r) => r.name);
@@ -174,7 +189,7 @@ describe('teclado do painel', () => {
   });
   it('Delete e Backspace pedem apagar a atual, F2 pede renomear; na raiz o Delete não faz nada', () => {
     const rows = screenOutlineRows(screensDocument(3), new Set());
-    for (const key of ['Delete', 'Backspace'] as const) expect(screenOutlineKey(rows, key)).toEqual({ kind: 'delete', id: 'screen-3' });
+    for (const key of ['Delete', 'Backspace'] as const) expect(screenOutlineKey(rows, key)).toEqual({ kind: 'delete' });
     expect(screenOutlineKey(rows, 'F2')).toEqual({ kind: 'rename', id: 'screen-3' });
     const root = screenOutlineRows(screensDocument(1), new Set());
     expect(screenOutlineKey(root, 'Delete')).toEqual({ kind: 'none' });
@@ -186,6 +201,35 @@ describe('teclado do painel', () => {
     const doc = screensDocument(1);
     expect(screenOutlineKey(screenOutlineRows(doc, new Set(['screen-1'])), 'ArrowLeft')).toEqual({ kind: 'none' });
     expect(screenOutlineKey(screenOutlineRows(screensDocument(2), new Set()), 'ArrowRight')).toEqual({ kind: 'none' });
+  });
+});
+
+describe('teclado com várias telas', () => {
+  const doc = screensDocument(3);
+  const chosen = (key: ScreenOutlineKey) => {
+    const move = screenOutlineKey(screenOutlineRows(doc, new Set()), key, true);
+    return move.kind === 'choose' ? [...move.choice!] : move.kind;
+  };
+
+  it('Shift com Up e Down escolhe a atual e a vizinha, sem estender; com Home e End, nada', () => {
+    expect(chosen('ArrowDown')).toEqual(['screen-3', 'screen-4']);
+    expect(chosen('ArrowUp')).toEqual(['screen-3', 'screen-2']);
+    const already = screenOutlineRows(doc, new Set(), new Set(['screen-3', 'screen-4']));
+    expect(screenOutlineKey(already, 'ArrowDown', true)).toEqual({ kind: 'choose', choice: new Set(['screen-3', 'screen-4']) });
+    expect([chosen('Home'), chosen('End')]).toEqual(['none', 'none']);
+    expect(screenOutlineKey(screenOutlineRows(screensDocument(1), new Set()), 'ArrowUp', true)).toEqual({ kind: 'none' });
+  });
+  it('com várias, Home e End na própria atual deixam só ela, e o Delete vale se há escolhida fora da raiz', () => {
+    const rows = screenOutlineRows(screensDocument(1), new Set(), new Set(['screen-1', 'screen-2']));
+    expect(screenOutlineKey(rows, 'Home')).toEqual({ kind: 'pick', id: 'screen-1' });
+    expect(screenOutlineKey(rows, 'Delete')).toEqual({ kind: 'delete' });
+  });
+  it('Properties de várias telas: sem nome, Class comum ou ---, Autosnap se todas têm', () => {
+    expect(chosenScreenProperties(doc, ['screen-2', 'screen-3'])).toEqual({ name: '---', instanceName: '', className: 'mx.screens.Slide', autoSnap: true, many: true });
+    const other = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((s) => (s.id === 'screen-2' ? { ...s, className: 'x.Y', screenType: undefined } : s)) } };
+    expect(chosenScreenProperties(other, ['screen-2', 'screen-3'])).toMatchObject({ className: '---', autoSnap: false });
+    expect(chosenScreenProperties(doc, ['screen-2'])).toEqual(screenProperties(doc, 'screen-2'));
+    expect(chosenScreenProperties(doc, [])).toBeNull();
   });
 });
 
@@ -207,8 +251,43 @@ describe('palco da tela', () => {
       const tree = d.screens!;
       return { ...d, screens: { ...tree, screens: tree.screens.map((x) => (x.name === 'slide2a' || x.name === 'slide2b' ? { ...x, screenType: undefined } : x)) } };
     };
-    // Na raiz: slide1 e slide2 são Slide (de fora), slide2a e slide2b sem tipo (no fundo).
-    expect(screenStage(untyped(doc))!.backdrop.below.length).toBeGreaterThan(screenStage(doc)!.backdrop.below.length);
+    // Na raiz: slide1 e slide2 são Slide marcadas (de fora). As sem tipo da slide2 só aparecem quando a mãe é desmarcada, por cima da raiz.
+    const shown = (d: Doc): Doc => ({ ...d, screens: { ...d.screens!, screens: d.screens!.screens.map((x) => (x.name === 'slide2' ? { ...x, hidden: false } : x)) } });
+    expect(screenStage(untyped(doc))!.backdrop.above).toHaveLength(0);
+    expect(screenPaintOrder(shown(untyped(doc)))!.above).toEqual(['screen-3', 'screen-4', 'screen-6']);
+  });
+  it('palco: a tela desmarcada aparece no palco das outras se nenhuma mãe fora do caminho está marcada', () => {
+    const doc = screensDocument(1);
+    const unmarked = (...names: string[]): Doc => ({ ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((x) => (names.includes(x.name) ? { ...x, hidden: false } : x)) } });
+    // slide2a desmarcada dentro da slide2 marcada: de fora.
+    expect(screenPaintOrder(unmarked('slide2a'))!.above).toEqual([]);
+    expect(screenPaintOrder(unmarked('slide2a', 'slide2'))!.above).toEqual(['screen-3', 'screen-4']);
+    // Na slide2a1 a slide2 é mãe (aparece apesar de marcada) e a irmã desmarcada vai por baixo.
+    expect(screenPaintOrder(unmarked('slide2b'), 'screen-5')!.below).toEqual(['screen-1', 'screen-3', 'screen-6', 'screen-4']);
+  });
+  it('palco: a filha do caminho por último entre as irmãs e as descendentes por cima da atual', () => {
+    const doc = screensDocument(1);
+    const all: Doc = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((x) => ({ ...x, hidden: false })) } };
+    expect(screenPaintOrder(all, 'screen-3')).toEqual({ below: ['screen-1', 'screen-2', 'screen-7'], above: ['screen-4', 'screen-5', 'screen-6'] });
+    expect(screenPaintOrder(all, 'screen-4')).toEqual({ below: ['screen-1', 'screen-2', 'screen-7', 'screen-3', 'screen-6'], above: ['screen-5'] });
+    expect(screenPaintOrder(all, 'nope')).toBeNull();
+    expect(screenPaintOrder(createDocument('x'))).toBeNull();
+  });
+  it('miniatura: marcada a 50%, desmarcada cheia, com as filhas à vista e sem as mães', () => {
+    const doc = screensDocument(1);
+    const marked = screenThumbnail(doc, 'screen-3')!;
+    expect([marked.own.length, marked.faded, marked.children.length]).toEqual([1, true, 0]);
+    const off: Doc = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((x) => (x.name === 'slide2' || x.name === 'slide2a' ? { ...x, hidden: false } : x)) } };
+    const shown = screenThumbnail(off, 'screen-3')!;
+    expect([shown.own.length, shown.faded, shown.children.length]).toEqual([1, false, 1]);
+    expect(screenThumbnail(doc, 'nope')).toBeNull();
+  });
+  it('Ctrl+C e Ctrl+X agem na tela atual com o foco no painel e no palco com o foco fora dele', () => {
+    const doc = switchScreen(screensDocument(1), 'screen-2');
+    expect(screenKeyTargets(doc, null, true)).toEqual(['screen-2']);
+    expect(screenKeyTargets(doc, new Set(['screen-3', 'screen-2']), true)).toEqual(['screen-2', 'screen-3']);
+    expect(screenKeyTargets(doc, null, false)).toBeNull();
+    expect(screenKeyTargets(createDocument('x'), null, true)).toBeNull();
   });
   it('o palco de uma tela traz as translações das telas da raiz até ela, por eixo', () => {
     const doc = screensDocument(1);
@@ -286,14 +365,16 @@ describe('propriedades e menus', () => {
     expect(screensMenuState(createDocument('x'), false, false).disabled).toContain('Screens');
     expect(screensMenuState(createDocument('x'), false, false).hidden).toContain('Insert Screen');
   });
-  it('screensMenuState desliga Publish, Publish Preview, Export Image, Export Movie, Print e Play All Scenes; o Test Movie vale na apresentação', () => {
+  it('screensMenuState desliga Publish, Publish Preview, Print e Play All Scenes; o Export Image, o Test Movie e o Export Movie valem na apresentação', () => {
     const state = screensMenuState(screensDocument(1), false, true);
-    for (const label of ['Publish', 'Publish Preview', 'Export Image...', 'Export Movie...', 'Print...', 'Play All Scenes']) {
+    for (const label of ['Publish', 'Publish Preview', 'Print...', 'Play All Scenes']) {
       expect(state.disabled).toContain(label);
     }
     expect(state.disabled).toEqual(SCREENS_DOCUMENT_DISABLED);
     expect(state.disabled).not.toContain('Test Movie');
     expect(state.disabled).not.toContain('Test Scene');
+    expect(state.disabled).not.toContain('Export Movie...');
+    expect(state.disabled).not.toContain('Export Image...');
   });
   it('na apresentação o Test Movie vale; no formulário Test Movie e Test Scene ficam cinza', () => {
     const doc = screensDocument(1);
@@ -301,7 +382,7 @@ describe('propriedades e menus', () => {
     const form = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((s, i) => (i === 0 ? { ...s, screenType: 'Form' as const } : s)) } };
     for (const flush of [false, true]) {
       const state = screensMenuState(form, false, flush);
-      expect(state.disabled).toEqual(expect.arrayContaining(['Test Movie', 'Test Scene', 'Play All Scenes', TEST_FROM_CURRENT_SLIDE_LABEL]));
+      expect(state.disabled).toEqual(expect.arrayContaining(['Export Image...', 'Export Movie...', 'Test Movie', 'Test Scene', 'Play All Scenes', TEST_FROM_CURRENT_SLIDE_LABEL]));
       expect(state.hidden).toEqual(['Insert Scene', 'Test Scene', 'Play All Scenes', TEST_FROM_CURRENT_SLIDE_LABEL]);
     }
   });
@@ -421,38 +502,66 @@ describe('planScreenHistoryStep', () => {
 
 describe('o menu de contexto', () => {
   const none = new Set<ScreenMenuItem>();
-  it('o menu de contexto: Insert Screen, Insert Nested Screen e Delete Screen têm rota; Form desligado; Cut e Delete Screen cinza na raiz; Hide Screen marcado na Slide; Form some com a opção de esconder', () => {
-    expect(SCREEN_MENU_ROUTES).toEqual({ 'Insert Screen': 'insert', 'Insert Nested Screen': 'insertNested', 'Delete Screen': 'delete' });
+  it('o menu de contexto: cada item tem rota, o submenu tem Form cinza e Slide, Cut e Delete Screen cinza na raiz, Paste sempre ligado', () => {
+    expect(SCREEN_MENU_ROUTES).toEqual({ 'Insert Screen': 'insert', 'Insert Nested Screen': 'insertNested', Slide: 'insertType', Cut: 'cut', Copy: 'copy', Paste: 'paste', 'Paste Nested Screen': 'pasteNested', 'Delete Screen': 'delete', 'Hide Screen': 'toggleHidden' });
     const doc = screensDocument(1);
-    const row = screenContextMenu(doc, 'screen-2', none);
+    const child = switchScreen(doc, 'screen-2');
+    const row = screenContextMenu(child, ['screen-2'], none);
     expect(row.items).toEqual(SCREEN_CONTEXT_MENU);
     expect(row.items.filter((e) => e !== 'separator' && typeof e !== 'object')).toEqual(['Insert Screen', 'Insert Nested Screen', 'Cut', 'Copy', 'Paste', 'Paste Nested Screen', 'Delete Screen', 'Hide Screen']);
-    expect([...row.enabled].sort()).toEqual(['Copy', 'Cut', 'Delete Screen', 'Hide Screen', 'Insert Nested Screen', 'Insert Screen', 'Paste', 'Paste Nested Screen', 'Saved Templates...', 'Slide']);
+    expect([...row.enabled].sort()).toEqual(['Copy', 'Cut', 'Delete Screen', 'Hide Screen', 'Insert Nested Screen', 'Insert Screen', 'Paste', 'Paste Nested Screen', 'Slide']);
     expect(row.enabled.has('Form')).toBe(false);
     expect([...row.checked]).toEqual(['Hide Screen']);
     // A raiz: Cut e Delete Screen cinza.
-    const root = screenContextMenu(doc, 'screen-1', none);
+    const root = screenContextMenu(doc, ['screen-1'], none);
     expect(root.enabled.has('Cut')).toBe(false);
     expect(root.enabled.has('Delete Screen')).toBe(false);
     expect(root.enabled.has('Copy')).toBe(true);
+    expect(root.enabled.has('Paste')).toBe(true);
     expect(root.items).toEqual(SCREEN_CONTEXT_MENU);
     // Uma tela sem tipo não tem Hide Screen marcado.
     const plain: Doc = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map(({ screenType, ...s }) => (s.id === 'screen-2' ? s : { ...s, screenType })) } };
-    expect(screenContextMenu(plain, 'screen-2', none).checked.size).toBe(0);
+    expect(screenContextMenu(plain, ['screen-2'], none).checked.size).toBe(0);
     // O formulário: os dois Insert ficam cinza.
     const form = { ...doc, screens: { ...doc.screens!, screens: doc.screens!.screens.map((s, i) => (i === 0 ? { ...s, screenType: 'Form' as const } : s)) } };
-    const inForm = screenContextMenu(form, 'screen-2', none);
+    const inForm = screenContextMenu(switchScreen(form, 'screen-2'), ['screen-2'], none);
     expect(inForm.enabled.has('Insert Screen')).toBe(false);
     expect(inForm.enabled.has('Insert Nested Screen')).toBe(false);
+    expect(inForm.enabled.has('Slide')).toBe(false);
     expect(inForm.enabled.has('Delete Screen')).toBe(true);
     // Com a opção de esconder o que não existe no Flush, o Form some e o resto fica.
-    const hidden = screenContextMenu(doc, 'screen-2', UNAVAILABLE.screenMenuItems);
+    const hidden = screenContextMenu(child, ['screen-2'], UNAVAILABLE.screenMenuItems);
     const submenu = hidden.items.find((e) => typeof e === 'object');
-    expect(submenu).toEqual({ submenu: 'Insert Screen Type', items: ['Slide', 'separator', 'Saved Templates...'] });
+    expect(submenu).toEqual({ submenu: 'Insert Screen Type', items: ['Slide'] });
     // Esconder todos os itens do submenu tira o submenu e o separador que ficou sobrando.
-    const bare = screenContextMenu(doc, 'screen-2', new Set<ScreenMenuItem>(['Form', 'Slide', 'Saved Templates...']));
+    const bare = screenContextMenu(child, ['screen-2'], new Set<ScreenMenuItem>(['Form', 'Slide']));
     expect(bare.items.some((e) => typeof e === 'object')).toBe(false);
     expect(bare.items.slice(0, 3)).toEqual(['Insert Screen', 'Insert Nested Screen', 'separator']);
-    expect(screenContextMenu(doc, 'nope', none).checked.size).toBe(0);
+    expect(screenContextMenu(doc, ['nope'], none).checked.size).toBe(0);
+  });
+  it('o menu com várias: Cut e Delete Screen cinza só com a raiz atual, Hide Screen marcado só se todas', () => {
+    const doc = switchScreen(screensDocument(1), 'screen-2');
+    const view = screenContextMenu(doc, ['screen-1', 'screen-2'], none);
+    expect([view.enabled.has('Cut'), view.enabled.has('Delete Screen'), view.checked.has('Hide Screen')]).toEqual([true, true, true]);
+    const root = screenContextMenu(screensDocument(1), ['screen-1', 'screen-2'], none);
+    expect([root.enabled.has('Cut'), root.enabled.has('Delete Screen')]).toEqual([false, false]);
+    const mixed = setScreensHidden(doc, ['screen-3'], false)!.doc;
+    expect(screenContextMenu(mixed, ['screen-2', 'screen-3'], none).checked.size).toBe(0);
+  });
+});
+
+describe('sair e entrar numa tela', () => {
+  it('sair de uma tela com a forma movida e não solta grava a forma no lugar novo', () => {
+    const h = createMcpHarness(editorOf(newPresentation('p', FACTORY_DOCUMENT_DEFAULTS)), { fonts: fakeEnvironment() });
+    h.call('draw_rectangle', { x: 10, y: 10, width: 50, height: 40, fill: { color: '#ff0000' }, stroke: null });
+    h.call('select_all', {});
+    h.call('move_selection', { dx: 100, dy: 0 });
+    const editor = h.editor();
+    const saved = savedDocumentOf(editor);
+    const root = sceneView(editor.real, 0);
+    const left = leaveScreen({ root, levels: [], state: editorFramesState(editor), memory: new Map() }, editor.scenes, editor.sceneMemory, new Map());
+    expect(documentDifference(left.real, saved, 'exact')).toBeNull();
+    expect(left.memory.get('screen-2')).toEqual({ frame: 0, layerId: saved.timelines[0]!.layers[0]!.id });
+    expect(enterScreen(left.real, editor.scenes, left.memory)).toMatchObject({ frame: 0, selection: null });
   });
 });

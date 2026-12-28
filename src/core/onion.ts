@@ -2,12 +2,12 @@
 // O onion é estado da sessão (fora do documento, do Desfazer e do arquivo): aqui só há a regra, em quadros a partir de 0.
 
 import { parseHex, toHex } from './color';
-import { isInterpolatedFrame, keyframeAt, timelineFrameCount, type FrameContent, type Keyframe, type SymbolItem, type Timeline } from './document';
+import { isInterpolatedFrame, keyframeAt, timelineFrameCount, type FrameContent, type FrameElement, type Keyframe, type SymbolItem, type Timeline } from './document';
 import { loopKeyframe, shownLayerAt } from './looping';
 import { guideLayerOf } from './guidePath';
 import { shownFrameAt, type TweenFrame } from './shapeTween';
 import { outlineDrawColor } from './layers';
-import { maskRoles } from './mask';
+import { currentFrameOnlyRows } from './mask';
 
 // ---- Estado ----
 
@@ -156,6 +156,13 @@ export interface OnionDraw {
   readonly content: FrameContent | TweenFrame;
   readonly frame: number;
   readonly style: OnionStyle;
+  /** Só com vídeo no conteúdo: a opacidade dele, a do quadro mais perto do cursor (onionAlpha, ou 0,26 + 0,50·p/n nos contornos). */
+  readonly videoAlpha?: number;
+}
+
+/** O quadro do documento do keyframe [start, end] mais perto do cursor, dentro do intervalo. */
+export function nearestKeyframeFrame(start: number, end: number, range: OnionRange, frame: number): number {
+  return Math.max(Math.max(start, range.start), Math.min(frame, Math.min(end, range.end)));
 }
 /** O onion de uma camada: o que vai embaixo do quadro atual dela e o que vai por cima, cada lista do primeiro ao último keyframe. */
 export interface OnionLayer {
@@ -175,23 +182,26 @@ export function onionAlpha(p: number, n: number): number {
   return (30 + (65 * p) / n) / 255;
 }
 
-/** Cor do Outlines: a da camada com R e B trocados, clareada para o branco: canal = round(255 − w·(255 − c)), w = 0,26 + 0,50·p/n (ajuste). */
-export function onionOutlineColor(layerColor: string, p: number, n: number): string {
-  const rgb = parseHex(outlineDrawColor(layerColor)) ?? { r: 0, g: 0, b: 0 };
-  const w = 0.26 + (0.5 * p) / n;
+const outlineWeight = (p: number, n: number): number => 0.26 + (0.5 * p) / n;
+
+const hasVideo = (list: readonly FrameElement[]): boolean => list.some((e) => !!e.video || hasVideo(e.elements));
+
+/** Cor do Outlines: a da camada com R e B trocados (no quadro do meio de um tween, `middle`, sem trocar), clareada para o branco: canal = round(255 − w·(255 − c)), w = 0,26 + 0,50·p/n (ajuste). */
+export function onionOutlineColor(layerColor: string, p: number, n: number, middle = false): string {
+  const rgb = parseHex(middle ? layerColor : outlineDrawColor(layerColor)) ?? { r: 0, g: 0, b: 0 };
+  const w = outlineWeight(p, n);
   const lighten = (c: number) => Math.round(255 - w * (255 - c));
   return toHex({ r: lighten(rgb.r), g: lighten(rgb.g), b: lighten(rgb.b) });
 }
 
 /**
  * O que o palco desenha do onion no quadro `frame`, um OnionLayer por linha da Timeline (mesmo índice). Tudo vazio com mode 'off', com
- * onionRange null ou sem `frame` dentro dele (âncora com o cursor fora; cursor além do fim). Por camada: pasta e escondida nada; cada
- * keyframe que cruza o intervalo, menos o que contém `frame`, entra uma vez com o primeiro quadro dele dentro do intervalo; a travada
- * perde o que contém o começo do intervalo. Com máscara (maskRoles): a máscara escondida pelo cadeado não tem fantasma; a mascarada cortada
- * tem fantasmas sempre preenchidos (também em Outlines e em camada em contorno), que o palco corta pela máscara do quadro atual.
- * Com `multiDrawn` (o `drawn` de multiFrameView) o que o Edit Multiple Frames já desenha opaco não entra: na linha i sai todo keyframe k
- * com multiDrawn[i] contendo k.start, ou que cobre `frame` com multiDrawn[i] contendo `frame` (o trecho de tween inteiro); sobra o keyframe que
- * começa antes do intervalo. Nessas linhas `replacesCurrent` e `currentAt` não são postos.
+ * onionRange null ou sem `frame` dentro dele (âncora com o cursor fora; cursor além do fim). Por camada: pasta e escondida nada; a travada e a que
+ * está acima de uma máscara escondida pelo cadeado (currentFrameOnlyRows) nada, mostrando só o quadro atual como com o onion desligado (sem
+ * `replacesCurrent` nem `currentAt`, o palco a desenha opaca, interpolada no meio de um tween e com o Graphic no quadro atual); cada keyframe que
+ * cruza o intervalo, menos o que contém `frame`, entra uma vez com o primeiro quadro dele dentro do intervalo.
+ * Com `multiDrawn` (o `drawn` de multiFrameView) o que o Edit Multiple Frames já desenha opaco não entra: o keyframe sem tween desenhado e, num
+ * trecho com tween, só o keyframe; os quadros do meio dele, o atual também, entram esmaecidos. Nessas linhas `currentAt` não é posto.
  */
 export function onionPlan(timeline: Timeline, frame: number, onion: OnionSkin, library?: readonly SymbolItem[], multiDrawn?: readonly (readonly number[])[]): readonly OnionLayer[] {
   const none = timeline.layers.map(() => NO_ONION_LAYER);
@@ -199,10 +209,9 @@ export function onionPlan(timeline: Timeline, frame: number, onion: OnionSkin, l
   const range = onionRange(onion, frame, timelineFrameCount(timeline));
   if (!range || frame < range.start || frame > range.end) return none;
   const n = range.end - range.start + 1;
-  const roles = maskRoles(timeline);
+  const only = currentFrameOnlyRows(timeline);
   return timeline.layers.map((layer, row) => {
-    if (layer.layerType === 'folder' || !layer.visible || roles[row]!.kind === 'hidden') return NO_ONION_LAYER;
-    const clipped = roles[row]!.kind === 'clipped';
+    if (layer.layerType === 'folder' || !layer.visible || only[row]) return NO_ONION_LAYER;
     // O fantasma de uma guiada segue o caminho da guia.
     const guide = guideLayerOf(timeline, row);
     const below: OnionDraw[] = [];
@@ -212,30 +221,30 @@ export function onionPlan(timeline: Timeline, frame: number, onion: OnionSkin, l
     const mine = multiDrawn?.[row];
     // O trecho que cobre o quadro atual e o próprio quadro atual (ou o começo do keyframe) estão no que o modo desenha.
     const drawnHere = (k: Keyframe): boolean => !!mine && (mine.includes(k.start) || (frame >= k.start && frame < k.start + k.duration && mine.includes(frame)));
-    const inline = !mine && isInterpolatedFrame(layer, frame);
-    const styleAt = (p: number): OnionStyle =>
-      !clipped && (onion.mode === 'outline' || layer.outline) ? { kind: 'outline', color: onionOutlineColor(layer.outlineColor, p, n) } : { kind: 'fill', alpha: onionAlpha(p, n) };
+    const inline = isInterpolatedFrame(layer, frame);
+    const styleAt = (p: number, middle = false): OnionStyle =>
+      onion.mode === 'outline' || layer.outline ? { kind: 'outline', color: onionOutlineColor(layer.outlineColor, p, n, middle) } : { kind: 'fill', alpha: onionAlpha(p, n) };
     for (const k of layer.keyframes) {
       const last = k.start + k.duration - 1;
       if (last < range.start || k.start > range.end) continue;
-      if (drawnHere(k)) continue;
       const first = Math.max(k.start, range.start);
       // Num trecho com Shape ou Classic Tween cada quadro do intervalo é um desenho, com a opacidade da posição dele (o keyframe com o conteúdo
-      // dele, os do meio com o interpolado e os do tween quebrado com nada); a camada travada perde só o primeiro quadro do intervalo.
+      // dele, os do meio com o interpolado e os do tween quebrado com nada).
       if (k.tween !== 'none') {
         for (let at = first; at <= Math.min(last, range.end); at++) {
-          if (layer.locked && at === range.start) continue;
-          if (at === frame && !inline) continue;
+          if ((at === frame && !inline) || (at === k.start && drawnHere(k))) continue;
           const shown = library ? shownLayerAt(layer, at, library, at, guide) : shownFrameAt(layer, at, guide);
-          if (shown) (at <= frame ? below : above).push({ content: shown, frame: at, style: styleAt(at - range.start + 1) });
+          if (shown) (at <= frame ? below : above).push({ content: shown, frame: at, style: styleAt(at - range.start + 1, at > k.start) });
         }
         continue;
       }
-      if (frame >= k.start && frame <= last) continue;
-      if (layer.locked && range.start >= k.start && range.start <= last) continue;
-      // O Graphic de cada keyframe aparece com o quadro do símbolo do primeiro quadro dele no intervalo.
-      const shown = library ? loopKeyframe(k, first - k.start, library) : k;
-      (k.start < frame ? below : above).push({ content: { shape: shown.shape, elements: shown.elements }, frame: first, style: styleAt(first - range.start + 1) });
+      if ((frame >= k.start && frame <= last) || drawnHere(k)) continue;
+      // O Graphic de cada keyframe aparece com o quadro do símbolo do primeiro quadro dele no intervalo; o vídeo, com o do quadro mais perto do cursor.
+      const near = nearestKeyframeFrame(k.start, last, range, frame);
+      const shown = library ? loopKeyframe(k, first - k.start, library, near - k.start) : k;
+      const p = near - range.start + 1;
+      const video = hasVideo(shown.elements) ? { videoAlpha: onion.mode === 'outline' || layer.outline ? outlineWeight(p, n) : onionAlpha(p, n) } : {};
+      (k.start < frame ? below : above).push({ content: { shape: shown.shape, elements: shown.elements }, frame: first, style: styleAt(first - range.start + 1), ...video });
     }
     const cur = library && !inline && !mine ? keyframeAt(layer, frame) : undefined;
     const currentAt = cur && cur.tween === 'none' ? { currentAt: Math.max(cur.start, range.start) } : {};

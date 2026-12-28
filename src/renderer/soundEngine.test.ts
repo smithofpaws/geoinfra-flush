@@ -1,43 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SoundItem } from '../core/document';
 import type { SoundCue } from '../core/soundPlay';
+import { fakeContext, steppedOutput, type SteppedNode } from './audio.fixtures';
 import { createSoundEngine, SOUND_AHEAD } from './soundEngine';
-
-interface Node { start: number; offset: number; stops: number[]; samples: number; rate: number }
-
-function fakeContext() {
-  const nodes: Node[] = [];
-  const buffers: Float32Array[][] = [];
-  const ctx = {
-    currentTime: 10,
-    state: 'running',
-    destination: {},
-    createGain: () => ({ connect: () => undefined }),
-    createBuffer: (channels: number, length: number, rate: number) => {
-      const data = Array.from({ length: channels }, () => new Float32Array(length));
-      buffers.push(data);
-      return { length, sampleRate: rate, getChannelData: (i: number) => data[i]! };
-    },
-    createBufferSource: () => {
-      const node = { start: -1, offset: 0, stops: [] as number[], samples: 0, rate: 0 };
-      const source = {
-        buffer: null as null | { length: number; sampleRate: number },
-        connect: () => undefined,
-        disconnect: () => undefined,
-        start: (at: number, offset: number) => {
-          Object.assign(node, { start: at, offset, samples: source.buffer!.length, rate: source.buffer!.sampleRate });
-          nodes.push(node);
-        },
-        stop: (at: number) => void node.stops.push(at),
-      };
-      return source;
-    },
-    resume: () => Promise.resolve(),
-    suspend: () => Promise.resolve(),
-    close: () => Promise.resolve(),
-  };
-  return { ctx, nodes, buffers, open: () => ctx as unknown as AudioContext };
-}
 
 const item: SoundItem = { kind: 'sound', id: 'a', name: 'a', rate: 2, bits: 16, stereo: false, sampleCount: 22050 * 10, samples: new Uint8Array(0) };
 const cue = (extra: Partial<SoundCue> = {}): SoundCue => ({ id: 1, owner: 1, item, kind: 'event', at: 10, from: 0, end: 20, ...extra });
@@ -108,5 +73,102 @@ describe('o motor do som', () => {
     expect(() => engine.apply('stage', [cue()])).not.toThrow();
     expect(engine.tap()).toBeNull();
     engine.dispose();
+  });
+});
+
+const BLOCK = 128 / 44100;
+/** O que a saída daquele passo declara: a média dos saltos, em amostras. */
+const DECLARED = 1882 / 44100;
+
+/** A saída em passos com o performance.now no relógio dela e os temporizadores falsos junto. */
+function stepped(o: Omit<Parameters<typeof steppedOutput>[0], 'timers'>) {
+  const out = steppedOutput({ ...o, timers: (ms) => void vi.advanceTimersByTime(ms) });
+  vi.spyOn(performance, 'now').mockImplementation(out.now);
+  return out;
+}
+
+/** O que faz o som de `at` não sair inteiro: trecho fora do instante, começado adiante no arquivo ou pedido com menos de um passo de folga. */
+function faults(nodes: readonly SteppedNode[], at: number, step: number): string[] {
+  const out: string[] = [];
+  if (nodes.length === 0) return ['nada tocou'];
+  nodes.forEach((n, i) => {
+    if (Math.abs(n.heard - (at + i)) > 2 / 44100) out.push(`trecho ${i} ${((n.heard - at - i) * 1000).toFixed(1)} ms fora`);
+    if (n.offset > 1e-9) out.push(`trecho ${i} perde ${(n.offset * 1000).toFixed(1)} ms`);
+    if (n.slack < step - 1e-6) out.push(`trecho ${i} com folga de ${(n.slack * 1000).toFixed(1)} ms`);
+  });
+  return out;
+}
+
+describe('o motor numa saída em passos', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('numa saída em passos o som pedido em qualquer ponto do passo sai inteiro, no instante anunciado, com a emenda exata e um passo de folga', () => {
+    const bad: string[] = [];
+    for (const blocks of [14, 15]) {
+      const step = blocks * BLOCK;
+      for (let phase = 0; phase < step; phase += 0.001) {
+        for (const delay of [0, 5, 20, 38]) {
+          const out = stepped({ step, phase, declared: DECLARED, cost: 1 });
+          const engine = createSoundEngine(out.open);
+          const at = engine.start();
+          out.advance(delay);
+          engine.apply('stage', [cue({ at, end: at + 3 })]);
+          out.advance(3000);
+          expect(out.nodes).toHaveLength(3);
+          const found = faults(out.nodes, at, step);
+          if (found.length) bad.push(`passo ${blocks} fase ${(phase * 1000).toFixed(0)} espera ${delay}: ${found.join(', ')}`);
+          engine.dispose();
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('trinta e dois sons no mesmo instante começam todos nele', () => {
+    const step = 15 * BLOCK;
+    const bad: string[] = [];
+    for (let phase = 0; phase < step; phase += 0.001) {
+      const out = stepped({ step, phase, declared: DECLARED, cost: 1 });
+      const engine = createSoundEngine(out.open);
+      const at = engine.start();
+      engine.apply('stage', Array.from({ length: 32 }, (_, i) => cue({ id: i + 1, at, end: at + 3 })));
+      const first = out.nodes.filter((n) => n.when < at + 0.5);
+      expect(first).toHaveLength(32);
+      const wrong = first.filter((n) => faults([n], at, step).length);
+      if (wrong.length) bad.push(`fase ${(phase * 1000).toFixed(0)}: ${wrong.length} errados`);
+      engine.dispose();
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('um pedido a 22 ms, com a saída andando durante o preparo, não salta na emenda', () => {
+    const step = 14 * BLOCK;
+    const out = stepped({ step, phase: step - 0.0005, declared: DECLARED, cost: 1 });
+    const engine = createSoundEngine(out.open);
+    engine.start();
+    const at = engine.now() + 0.0222;
+    engine.apply('stage', [cue({ at, end: at + 3 })]);
+    out.advance(3000);
+    const [first, second] = out.nodes;
+    // Entra atrasado, no ponto certo: o que perde é o começo, e o trecho seguinte continua dele.
+    expect(first!.offset).toBeCloseTo(step - 0.0222, 3);
+    expect(first!.heard - first!.offset).toBeCloseTo(at, 4);
+    expect(second!.heard).toBeCloseTo(at + 1, 4);
+    engine.dispose();
+  });
+
+  it('start() menos lead() é o relógio da saída, na rápida e na lenta', () => {
+    for (const [declared, step, lead] of [[0.003, BLOCK, 0.05], [DECLARED, 15 * BLOCK, 31 * BLOCK]] as const) {
+      const out = stepped({ step, declared });
+      const engine = createSoundEngine(out.open);
+      const at = engine.start();
+      expect(engine.lead()).toBeCloseTo(lead, 9);
+      expect(at - engine.lead()).toBeCloseTo(engine.now(), 4);
+      engine.dispose();
+    }
   });
 });

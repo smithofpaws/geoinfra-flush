@@ -182,6 +182,12 @@ export function stageParts(sel: PlacedSelection | null): StagePart[] {
   return [main, ...rest].sort((a, b) => a.layer - b.layer || stagePartFrame(sel, a) - stagePartFrame(sel, b));
 }
 
+/** As partes na ordem da pilha: a camada de baixo primeiro; na mesma camada, o keyframe mais cedo primeiro. [] sem seleção. */
+export function stagePartsBottomUp(sel: PlacedSelection | null): StagePart[] {
+  if (!sel) return [];
+  return stageParts(sel).sort((a, b) => b.layer - a.layer || stagePartFrame(sel, a) - stagePartFrame(sel, b));
+}
+
 /** A parte da camada `layer` no keyframe identificado por `frame` (principal ou outra), ou null. Com o quadro atual é a de sempre. */
 export function partOn(sel: PlacedSelection | null, layer: number, frame: number): FrameSelection | null {
   if (!sel) return null;
@@ -193,6 +199,8 @@ export const isMultiFrame = (sel: PlacedSelection | null): boolean => !!sel && (
 
 /** A seleção tem mais de uma parte, ou a principal está noutro keyframe: os atalhos de uma parte só (sel.layer, sel.frame) não valem. */
 export const isMultiLayer = (sel: PlacedSelection | null): boolean => !!sel && (!!sel.others?.length || sel.keyFrame !== undefined);
+/** Mais de uma parte (camada ou keyframe). Falso para uma parte só, também a que está noutro keyframe (isMultiLayer é verdade nela). */
+export const hasOtherParts = (sel: PlacedSelection | null): boolean => !!sel?.others?.length;
 
 const emptyPart = (f: FrameSelection): boolean => f.lifted.floating.edges.length === 0 && f.groups.length === 0;
 

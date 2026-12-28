@@ -6,8 +6,15 @@ import { emptyHistory, record, redo, undo } from './history';
 import { STEP_ACTIONS, stepRecord } from './historyPanel';
 import { parseDocument, serializeDocument } from './nfl';
 import { publishSettingsOf } from './publish';
+import { copyScreens, planScreenPaste } from './screenClipboard';
 import {
   canDeleteScreen,
+  canDeleteScreens,
+  cutScreens,
+  deleteScreens,
+  moveScreens,
+  revealScreens,
+  setScreensHidden,
   canInsertScreen,
   deleteScreen,
   INSERT_SCREEN_COMMANDS,
@@ -17,7 +24,6 @@ import {
   nextScreenId,
   nextSlideName,
   renameScreen,
-  revealScreen,
   screenDropAt,
   screenNameMessage,
   screenNameProblem,
@@ -26,7 +32,7 @@ import {
   type ScreenEdit,
   type ScreenNameProblem,
 } from './screenEdit';
-import { currentScreen, MAX_SCREEN_DEPTH, screenById, screenMatrix, screenOutlineRows, screenTimeline } from './screenTree';
+import { areScreensHidden, currentScreen, MAX_SCREEN_DEPTH, screenById, screenMatrix, screenOutlineRows, screenTimeline, switchScreen } from './screenTree';
 import { screenTimeline as screenTimelineOf } from './screensScenario';
 
 /** Congela o objeto inteiro: qualquer escrita nele passa a lançar (os módulos são ES e rodam em modo estrito). */
@@ -169,13 +175,13 @@ describe('inserir', () => {
     const above = tree(chain, `d${MAX_SCREEN_DEPTH - 1}`);
     expect(insertScreen(above, 'nested')).not.toBeNull();
   });
-  it('revealScreen tira das recolhidas as mães da tela e devolve o mesmo conjunto quando nada muda', () => {
+  it('revealScreens tira das recolhidas as mães da tela e devolve o mesmo conjunto quando nada muda', () => {
     const doc = tree(BASE, 'slide2a');
     const collapsed = new Set(['screen-3', 'screen-2']);
-    const open = revealScreen(doc, collapsed, 'screen-4');
+    const open = revealScreens(doc, collapsed, ['screen-4']);
     expect([...open]).toEqual(['screen-2']);
-    expect(revealScreen(doc, open, 'screen-4')).toBe(open);
-    expect(revealScreen(doc, collapsed, 'screen-3')).toBe(collapsed);
+    expect(revealScreens(doc, open, ['screen-4'])).toBe(open);
+    expect(revealScreens(doc, collapsed, ['screen-3'])).toBe(collapsed);
     expect([...collapsed]).toEqual(['screen-3', 'screen-2']);
   });
 });
@@ -284,7 +290,7 @@ describe('soltar e mover', () => {
   const doc = tree(BASE, 'slide2a');
   const rows = screenOutlineRows(doc, new Set());
   const pointer = (row: number, lower: boolean, pastName: boolean) => ({ row, lower, pastName });
-  const drop = (dragged: string, p: ReturnType<typeof pointer>, from: Doc = doc, list = rows) => screenDropAt(from, list, dragged, p);
+  const drop = (dragged: string, p: ReturnType<typeof pointer>, from: Doc = doc, list = rows) => screenDropAt(from, list, [dragged], p);
 
   it('soltar: fronteira pelo meio das linhas, dentro pelo x, a raiz só antes da primeira filha, abaixo de tudo no fim da raiz, com a marca de cada caso', () => {
     // A metade de cima do slide1 (A = a raiz): antes do slide1, com qualquer x.
@@ -297,7 +303,7 @@ describe('soltar e mover', () => {
     expect(drop('screen-4', pointer(1, true, false))).toEqual({ drop: { kind: 'after', target: 'screen-2' }, mark: { row: 1, edge: 'bottom', inside: false } });
     // A metade de cima do slide2: a fronteira slide1|slide2, dentro do slide1 ou antes do slide2.
     expect(drop('screen-4', pointer(2, false, true))).toEqual({ drop: { kind: 'into', target: 'screen-2' }, mark: { row: 1, edge: 'bottom', inside: true } });
-    expect(drop('screen-4', pointer(2, false, false))).toEqual({ drop: { kind: 'before', target: 'screen-3' }, mark: { row: 2, edge: 'top', inside: false } });
+    expect(drop('screen-4', pointer(2, false, false))).toEqual({ drop: { kind: 'after', target: 'screen-2' }, mark: { row: 1, edge: 'bottom', inside: false } });
     // Abaixo de todas as linhas: o fim da raiz, com a marca na borda de baixo da última filha da raiz (a slide2, não a slide2a).
     const flat = tree([['presentation', null], ['slide1', 'presentation'], ['slide2', 'presentation'], ['slide3', 'presentation']], 'slide1');
     const flatRows = screenOutlineRows(flat, new Set());
@@ -389,12 +395,23 @@ describe('soltar e mover', () => {
 
 describe('Desfazer e Refazer', () => {
   const base = tree(BASE, 'slide1');
+  const pasted = (d: Doc, mode: 'sibling' | 'nested'): ScreenEdit => {
+    const plan = planScreenPaste(d, copyScreens(d, ['screen-3'], 1)!, mode, { target: 1 });
+    if (plan?.kind !== 'tree') throw new Error('sem colagem');
+    return plan.edit;
+  };
   const actions: readonly (readonly [string, (d: Doc) => ScreenEdit])[] = [
     ['inserir', (d) => edit(insertScreen(d, 'screen'))],
     ['inserir aninhada', (d) => edit(insertScreen(d, 'nested'))],
     ['apagar', (d) => edit(deleteScreen(d, 'screen-2'))],
     ['renomear', (d) => edit(renameScreen(d, 'screen-2', 'intro'))],
     ['mover', (d) => edit(moveScreen(d, 'screen-4', { kind: 'into', target: 'screen-2' }))],
+    ['inserir pelo tipo', (d) => edit(insertScreen(d, 'type'))],
+    ['copiar', (d) => ({ doc: d, action: 'screen.copy', id: 'screen-3' })],
+    ['cortar', (d) => edit(cutScreens(switchScreen(d, 'screen-3'), ['screen-3']))],
+    ['colar', (d) => pasted(d, 'sibling')],
+    ['colar aninhada', (d) => pasted(d, 'nested')],
+    ['esconder', (d) => edit(setScreensHidden(d, ['screen-2'], false))],
   ];
   it('Ctrl+Z e Ctrl+Y de cada ação devolvem a árvore, o desenho de cada tela e a tela atual', () => {
     for (const [label, run] of actions) {
@@ -417,10 +434,11 @@ describe('Desfazer e Refazer', () => {
     const snapshot = structuredClone(base);
     for (const [label, run] of actions) {
       const out = run(frozen);
-      expect(out.doc, label).not.toBe(frozen);
+      // O Copy grava a linha com o documento igual.
+      if (out.action !== 'screen.copy') expect(out.doc, label).not.toBe(frozen);
       expect(frozen, label).toEqual(snapshot);
     }
-    expect(actions.map(([, run]) => STEP_ACTIONS[run(frozen).action])).toEqual(['Insert Screen', 'Insert Nested Screen', 'Delete Screen', 'Rename Screen', 'Move Screen']);
+    expect(actions.map(([, run]) => STEP_ACTIONS[run(frozen).action])).toEqual(['Insert Screen', 'Insert Nested Screen', 'Delete Screen', 'Rename Screen', 'Move Screen', 'Insert Screen', 'Copy', 'Cut', 'Paste', 'Paste', 'Screen Property']);
   });
 });
 
@@ -457,5 +475,128 @@ describe('comandos do menu Insert', () => {
   it('Insert Screen insere ao lado da atual e Insert Nested Screen dentro dela; só esses dois comandos', () => {
     expect(INSERT_SCREEN_COMMANDS).toEqual({ 'Insert Screen': 'screen', 'Insert Nested Screen': 'nested' });
     expect(Object.keys(INSERT_SCREEN_COMMANDS).map((label) => STEP_ACTIONS[insertScreen(newPresentation('Untitled-1', FACTORY_DOCUMENT_DEFAULTS), INSERT_SCREEN_COMMANDS[label]!)!.action])).toEqual(['Insert Screen', 'Insert Nested Screen']);
+  });
+});
+
+describe('Insert Screen Type e Hide Screen', () => {
+  it('Insert Screen Type > Slide entra onde o Insert Screen entra e se chama Insert Screen também na raiz', () => {
+    const doc = tree(BASE, 'slide2');
+    expect(shape(edit(insertScreen(doc, 'type')).doc)).toEqual(shape(edit(insertScreen(doc, 'screen')).doc));
+    const root = tree(BASE);
+    const out = edit(insertScreen(root, 'type'));
+    expect(out.doc).toEqual(edit(insertScreen(root, 'screen')).doc);
+    expect([out.action, edit(insertScreen(root, 'screen')).action]).toEqual(['screen.insert', 'screen.insertNested']);
+  });
+  it('Hide Screen troca só a marca; a de nascença do tipo não fica gravada', () => {
+    const doc = tree(BASE, 'slide1');
+    const off = edit(setScreensHidden(doc, ['screen-3'], false));
+    expect(off.action).toBe('screen.property');
+    expect(screenById(off.doc, 'screen-3')!.hidden).toBe(false);
+    expect([off.doc.timelines, here(off.doc), shape(off.doc)]).toEqual([doc.timelines, 'slide1', shape(doc)]);
+    expect('hidden' in screenById(edit(setScreensHidden(off.doc, ['screen-3'], true)).doc, 'screen-3')!).toBe(false);
+    expect(setScreensHidden(doc, ['screen-3'], true)).toBeNull();
+    expect(setScreensHidden(doc, ['nope'], false)).toBeNull();
+    // Vale na raiz e na atual.
+    expect(edit(setScreensHidden(doc, ['screen-1'], false)).id).toBe('screen-1');
+    expect(screenById(edit(setScreensHidden(doc, ['screen-2'], false)).doc, 'screen-2')!.hidden).toBe(false);
+  });
+});
+
+describe('várias telas escolhidas', () => {
+  // 1 presentation, 2 slide1, 3 slide1a, 4 slide2, 5 slide2a, 6 slide3.
+  const SPEC: Spec = [['presentation', null], ['slide1', 'presentation'], ['slide1a', 'slide1'], ['slide2', 'presentation'], ['slide2a', 'slide2'], ['slide3', 'presentation']];
+  const id = (n: number) => `screen-${n}`;
+  const ids = (...n: number[]) => n.map(id);
+  const made = (current = 'slide1') => tree(SPEC, current, { presentation: [275, 180], slide1: [-25, 40], slide1a: [10, 10], slide2: [-50, -15], slide3: [5, 0] });
+
+  it('apagar várias tira cada uma com as filhas, poupa a raiz e escolhe a linha que sobra depois da mais alta', () => {
+    const out = edit(deleteScreens(made(), ids(6, 2, 2, 9)));
+    expect(names(out.doc)).toEqual(['presentation', 'slide2', 'slide2a']);
+    expect([here(out.doc), out.id, out.action]).toEqual(['slide2', id(2), 'screen.delete']);
+    // Sem linha depois: a logo antes. A atual de fora da escolha deixa de ser a atual.
+    const tail = edit(deleteScreens(made(), ids(4, 6))).doc;
+    expect([names(tail).join(' '), here(tail)]).toEqual(['presentation slide1 slide1a', 'slide1a']);
+    const withRoot = edit(deleteScreens(made(), ids(1, 4)));
+    expect([names(withRoot.doc).join(' '), here(withRoot.doc)]).toEqual(['presentation slide1 slide1a slide3', 'presentation']);
+    expect(deleteScreens(made(), ids(1))).toBeNull();
+    expect(deleteScreens(made(), [])).toBeNull();
+    expect(edit(cutScreens(made(), ids(2, 6))).action).toBe('screen.cut');
+    expect(checkDocument(out.doc, 10, SAVED_DOCUMENT_RULES)).toEqual([]);
+  });
+  it('todas menos a raiz: fica a raiz', () => {
+    const out = edit(deleteScreens(made(), ids(2, 3, 4, 5, 6))).doc;
+    expect([names(out).join(' '), here(out)]).toEqual(['presentation', 'presentation']);
+  });
+  it('apagar e cortar pedem a atual e uma escolhida fora da raiz', () => {
+    expect(canDeleteScreens(made(), ids(1, 4))).toBe(true);
+    expect(canDeleteScreens(made('presentation'), ids(1, 4))).toBe(false);
+    expect(canDeleteScreens(made(), ids(1))).toBe(false);
+  });
+  it('a marca Hide Screen vai a todas, e o visto pede todas marcadas', () => {
+    const doc = made();
+    const off = edit(setScreensHidden(doc, ids(1, 4), false));
+    expect([areScreensHidden(doc, ids(1, 4)), areScreensHidden(off.doc, ids(1, 4)), areScreensHidden(off.doc, ids(1, 2)), areScreensHidden(doc, [])]).toEqual([true, false, false, false]);
+    expect(setScreensHidden(off.doc, ids(1, 4), false)).toBeNull();
+    expect(off.id).toBe(id(1));
+  });
+  it('mover várias as põe seguidas na ordem do painel, sem trocar a atual e no mesmo lugar do palco', () => {
+    const doc = made('slide2');
+    const out = edit(moveScreens(doc, ids(6, 2), { kind: 'into', target: id(4) }));
+    expect(shape(out.doc)).toEqual([['presentation', null], ['slide2', 'presentation'], ['slide2a', 'slide2'], ['slide1', 'slide2'], ['slide1a', 'slide1'], ['slide3', 'slide2']]);
+    expect([here(out.doc), out.action, out.id]).toEqual(['slide2', 'screen.move', id(2)]);
+    for (const n of ids(2, 3, 6)) expect(screenMatrix(out.doc, n)).toEqual(screenMatrix(doc, n));
+    expect(checkDocument(out.doc, 10, SAVED_DOCUMENT_RULES)).toEqual([]);
+  });
+  it('mãe e filha escolhidas viram irmãs', () => {
+    const doc = made();
+    const out = edit(moveScreens(doc, ids(3, 2), { kind: 'after', target: id(4) })).doc;
+    expect(shape(out)).toEqual([['presentation', null], ['slide2', 'presentation'], ['slide2a', 'slide2'], ['slide1', 'presentation'], ['slide1a', 'presentation'], ['slide3', 'presentation']]);
+    expect(screenMatrix(out, id(3))).toEqual(screenMatrix(doc, id(3)));
+  });
+  it('mover várias recusa a raiz, o destino numa escolhida ou dentro dela, o mesmo lugar e o teto de níveis', () => {
+    const doc = made();
+    expect(moveScreens(doc, ids(1, 2), { kind: 'end' })).toBeNull();
+    expect(moveScreens(doc, ids(2, 6), { kind: 'into', target: id(3) })).toBeNull();
+    expect(moveScreens(doc, ids(2, 6), { kind: 'before', target: id(6) })).toBeNull();
+    expect(moveScreens(doc, ids(4, 6), { kind: 'end' })).toBeNull();
+    expect(moveScreens(doc, [], { kind: 'end' })).toBeNull();
+    const chain: Spec = Array.from({ length: MAX_SCREEN_DEPTH + 1 }, (_, i) => [`s${i}`, i === 0 ? null : `s${i - 1}`] as const);
+    const deep = tree([...chain, ['a', 's0'], ['b', 's0']]);
+    const bottom = `screen-${MAX_SCREEN_DEPTH + 1}`;
+    expect(moveScreens(deep, [`screen-${MAX_SCREEN_DEPTH + 2}`, `screen-${MAX_SCREEN_DEPTH + 3}`], { kind: 'into', target: bottom })).toBeNull();
+  });
+  it('soltar dentro da tela logo acima da arrastada', () => {
+    const doc = made();
+    const rows = screenOutlineRows(doc, new Set());
+    // Metade de cima do slide3, à direita: dentro do slide2 é o mesmo lugar de nada; com o slide3 arrastado, entra depois do slide2a.
+    expect(screenDropAt(doc, rows, ids(6), { row: 5, lower: false, pastName: true })).toEqual({ drop: { kind: 'into', target: id(5) }, mark: { row: 4, edge: 'bottom', inside: true } });
+    const flat = tree([['presentation', null], ['slide1', 'presentation'], ['slide2', 'presentation'], ['slide3', 'presentation']], 'slide1');
+    const flatRows = screenOutlineRows(flat, new Set());
+    expect(screenDropAt(flat, flatRows, ids(4), { row: 3, lower: false, pastName: true })).toEqual({ drop: { kind: 'into', target: id(3) }, mark: { row: 2, edge: 'bottom', inside: true } });
+    // A mesma fronteira à esquerda já é o lugar dela.
+    expect(screenDropAt(flat, flatRows, ids(4), { row: 3, lower: false, pastName: false })).toBeNull();
+  });
+  it('três mil telas escolhidas: apagar, mover, esconder, copiar e o lugar de soltar em tempo linear', () => {
+    const spec: Spec = [['r', null], ...Array.from({ length: 3001 }, (_, i) => [`t${i}`, 'r'] as const)];
+    const doc = tree(spec, 't0');
+    const all = doc.screens!.screens.slice(1, -1).map((s) => s.id);
+    const rows = screenOutlineRows(doc, new Set(), new Set(all));
+    const start = performance.now();
+    const moved = edit(moveScreens(doc, all, { kind: 'end' }));
+    screenDropAt(doc, rows, all, { row: rows.length, lower: false, pastName: false });
+    deleteScreens(doc, all);
+    setScreensHidden(doc, all, false);
+    copyScreens(doc, all, 1);
+    revealScreens(doc, new Set([moved.doc.screens!.screens[0]!.id]), all);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+  it('as ações com várias não mudam o documento recebido', () => {
+    const doc = deepFreeze(made());
+    expect(() => {
+      deleteScreens(doc, ids(2, 4));
+      cutScreens(doc, ids(3));
+      moveScreens(doc, ids(2, 6), { kind: 'into', target: id(4) });
+      setScreensHidden(doc, ids(2, 4), false);
+    }).not.toThrow();
   });
 });

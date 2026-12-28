@@ -1,4 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
+import { documentHasVideo } from '../../core/embeddedVideo';
 import { UnavailableContext } from '../unavailableContext';
 import { PopupMenu } from './PopupMenu';
 import { FrameRateHotText } from './FrameRateHotText';
@@ -839,6 +840,7 @@ export function TimelinePanel({ height = 197, doc, layers, currentFrame, cells, 
                                 index={i}
                                 frame={frame}
                                 library={doc.library ?? []}
+                                media={documentHasVideo(doc) ? doc.media : undefined}
                                 mode={view.size === 'preview' ? 'preview' : 'previewInContext'}
                                 stage={{ width: doc.width, height: doc.height }}
                                 background={doc.backgroundColor}

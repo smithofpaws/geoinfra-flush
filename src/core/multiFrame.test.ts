@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { stageShownOptions, stageSteps } from './multiFrame';
+import { onionPlan, type OnionDraw } from './onion';
 import { frameContentAt, keyframeAt, type Doc, type Timeline } from './document';
 import { buildFrameScene, type FrameSceneStep } from './frameScenario';
 import { INITIAL_ONION_STATE, applyOnionAction, dragOnionMarker, onionMenuCommand, type OnionSkin } from './onion';
 import { commitStageSelection, marqueeOnLayers, moveStageSelection, selectAllOnLayers } from './multiLayer';
-import { MULTI_FRAME_DISABLED_LABELS, currentKeys, enterMultiFrame, keyFrameId, leaveMultiFrame, multiFrameView, placeKeySelection, rebaseToCursor } from './multiFrame';
+import { pasteKeyFrame, MULTI_FRAME_KEEPS_TOOLS, settleMultiFrame, currentKeys, enterMultiFrame, keyFrameId, leaveMultiFrame, multiFrameView, placeKeySelection, rebaseToCursor } from './multiFrame';
 import { isMultiFrame, isMultiLayer, mainKeyFrame, stageParts } from './selection';
 import { lift, partsAt } from './selection';
 import { shapeBounds } from './shape';
+import { toggleColumn, toggleColumnHeader } from './layers';
 import { stageClipboardEnabled } from './stageClipboard';
 import { convertEnabled } from './symbol';
 
@@ -68,7 +71,7 @@ describe('multiFrameView', () => {
 });
 
 describe('drawn', () => {
-  it('drawn: começa no intervalo + o atual, keyframe longo uma vez, ordem dos quadros, escondida vazia, travada sem o do primeiro quadro (salvo o atual), tween mostra a partida', () => {
+  it('drawn: começa no intervalo + o atual, keyframe longo uma vez, ordem dos quadros, escondida vazia, tween mostra a partida', () => {
     const doc = scene();
     const t = doc.timelines[0]!;
     // Quadro 3, intervalo 1-5: a Layer 1 tem os 5 keyframes; a Layer 2 o 1-3 (é o atual) e o 4-5.
@@ -81,23 +84,55 @@ describe('drawn', () => {
     // Escondida: nada.
     const hidden = { ...t, layers: t.layers.map((l, i) => (i === L1 ? { ...l, visible: false } : l)) };
     expect(multiFrameView(hidden, 2, on())!.drawn[L1]).toEqual([]);
-    // Travada perde o keyframe do primeiro quadro, salvo o do atual.
-    const locked1 = { ...t, layers: t.layers.map((l, i) => (i === L1 ? { ...l, locked: true } : l)) };
-    expect(starts(locked1, multiFrameView(locked1, 2, on())!.drawn)[L1]).toEqual([2, 3, 4, 5]);
-    const locked2 = { ...t, layers: t.layers.map((l, i) => (i === L2 ? { ...l, locked: true } : l)) };
-    expect(starts(locked2, multiFrameView(locked2, 2, on())!.drawn)[L2]).toEqual([1, 4]);
     // Tween: o quadro atual no meio de um tween mostra o keyframe de partida (o id é o começo, não o cursor).
     const tween = buildFrameScene([['rect', [10, 100, 60, 150], '#ff0000', null], ['keyframe', 5], ['rect', [400, 100, 450, 150], '#0000ff', null], ['tween', 1], ['frame', 3]]).doc.timelines[0]!;
     const tv = multiFrameView(tween, 2, on())!;
     expect(tv.drawn[0]).toEqual([0, 4]);
   });
 
-  it('keys: camada de cima primeiro e, na camada, do último começo para o primeiro; escondida e travada de fora; inclui o keyframe que começa antes do intervalo', () => {
+  const lock = (t: Timeline, ...rows: number[]): Timeline => ({ ...t, layers: t.layers.map((l, i) => (rows.includes(i) ? { ...l, locked: true } : l)) });
+
+  it('drawn: a camada travada tem só o quadro atual, em qualquer quadro do intervalo, também com o keyframe que começa antes dele e no meio de um tween; sem keyframe no quadro, nada; as outras não mudam', () => {
+    const t = scene().timelines[0]!;
+    for (const frame of [0, 1, 2, 3, 4]) {
+      const free = multiFrameView(t, frame, on())!.drawn;
+      for (const row of [L1, L2]) {
+        const drawn = multiFrameView(lock(t, row), frame, on())!.drawn;
+        expect(drawn[row], `quadro ${frame + 1}, linha ${row}`).toEqual([frame]);
+        expect(drawn[1 - row]).toEqual(free[1 - row]);
+      }
+    }
+    // Quadro 5 com Onion 2: o keyframe 1-3 não entra; no quadro 3 o 1-3 é o atual, e no 2 também (começa antes do intervalo 2-3).
+    expect(multiFrameView(lock(t, L2), 1, { ...on(0, 1) })!.drawn[L2]).toEqual([1]);
+    // Meio de um tween: o quadro atual (o palco desenha o interpolado), não o começo do keyframe.
+    const tween = buildFrameScene([['rect', [10, 100, 60, 150], '#ff0000', null], ['keyframe', 5], ['rect', [400, 100, 450, 150], '#0000ff', null], ['tween', 1], ['frame', 3]]).doc.timelines[0]!;
+    expect(multiFrameView(lock(tween, 0), 2, on())!.drawn[0]).toEqual([2]);
+    // Camada mais curta que o quadro atual: nada.
+    const short: Timeline = { ...t, layers: t.layers.map((l, i) => (i === L2 ? { ...l, locked: true, keyframes: [{ ...l.keyframes[0]!, duration: 2 }] } : l)) };
+    expect(multiFrameView(short, 3, on(3, 1))!.drawn[L2]).toEqual([]);
+    // Máscara escondida pelo cadeado continua sem nada.
+    const masked: Timeline = { ...t, layers: t.layers.map((l, i) => (i === 0 ? { ...l, layerType: 'mask', locked: true } : { ...l, layerType: 'masked', parentId: t.layers[0]!.id, locked: true })) };
+    expect(multiFrameView(masked, 2, on())!.drawn).toEqual([[], [2]]);
+  });
+
+  it('travar e destravar pelo cadeado muda o drawn na hora: igual ao da camada já travada, e destravar devolve o de antes', () => {
+    const t = scene().timelines[0]!;
+    const before = multiFrameView(t, 2, on())!.drawn;
+    const one = toggleColumn(t, L1, 'lock', 'none');
+    expect(multiFrameView(one, 2, on())!.drawn).toEqual(multiFrameView(lock(t, L1), 2, on())!.drawn);
+    expect(multiFrameView(one, 2, on())!.drawn[L1]).toEqual([2]);
+    expect(multiFrameView(toggleColumn(one, L1, 'lock', 'none'), 2, on())!.drawn).toEqual(before);
+    const all = toggleColumnHeader(t, 'lock');
+    expect(multiFrameView(all, 2, on())!.drawn).toEqual([[2], [2]]);
+    expect(multiFrameView(toggleColumnHeader(all, 'lock'), 2, on())!.drawn).toEqual(before);
+  });
+
+  it('keys: camada de cima primeiro e, na camada, do último começo para o primeiro; escondida e travada de fora; inclui, no fim, o keyframe que começa antes do intervalo', () => {
     const doc = scene();
     const t = doc.timelines[0]!;
     const keys = view(doc, 4)!.keys;
     // Quadro 5 (índice 4), intervalo 3-5: Layer 2 tem o 4-5 e o 1-3 (cobre o 3); Layer 1 tem o 3, 4 e 5.
-    expect(keys.map((k) => [k.layer, keyframeAt(t.layers[k.layer]!, k.frame)!.start + 1])).toEqual([[0, 4], [0, 1], [1, 5], [1, 4], [1, 3]]);
+    expect(keys.map((k) => [k.layer, keyframeAt(t.layers[k.layer]!, k.frame)!.start + 1])).toEqual([[0, 4], [1, 5], [1, 4], [1, 3], [0, 1]]);
     const locked = { ...t, layers: t.layers.map((l, i) => (i === L2 ? { ...l, locked: true } : l)) };
     expect(multiFrameView(locked, 4, on())!.keys.every((k) => k.layer === L1)).toBe(true);
     // Fora do modo: as camadas pegáveis, cada uma com o próprio quadro.
@@ -182,11 +217,6 @@ describe('leave e enter', () => {
     expect(rebaseToCursor(inside, 1)).toMatchObject({ frame: 1, keyFrame: 2 });
     expect(rebaseToCursor(here, 1)).toBe(here);
   });
-
-  it('a tabela de itens desabilitados tem as folhas de Edit, Modify, Arrange, Transform e Align e deixa Clear, Select All e Deselect All', () => {
-    for (const label of ['Cut', 'Copy', 'Paste in Center', 'Duplicate', 'Convert to Symbol...', 'Group', 'Break Apart', 'Union', 'Lock', 'Left', 'To Stage']) expect(MULTI_FRAME_DISABLED_LABELS).toContain(label);
-    for (const label of ['Clear', 'Select All', 'Deselect All']) expect(MULTI_FRAME_DISABLED_LABELS).not.toContain(label);
-  });
 });
 
 /** Só a parte da Layer 1 no keyframe 3 (índice 2), pelo retângulo em volta do quadrado dele, com o cursor no quadro 2. */
@@ -194,17 +224,130 @@ function frameOnly(doc: Doc) {
   return marqueeOnLayers(doc, 1, { left: 180, top: 90, right: 250, bottom: 160 }, null, [{ layer: L1, frame: 2 }]).selection!;
 }
 
-describe('comandos desabilitados com a seleção de vários quadros', () => {
-  it('Cut, Copy, Duplicate, Paste e Convert to Symbol ficam desabilitados; Clear e Deselect All continuam', () => {
+describe('pasteKeyFrame', () => {
+  it('devolve o próprio quadro sem o modo', () => {
+    const doc = scene();
+    expect(pasteKeyFrame(doc.timelines[0]!, 0, 1, null)).toBe(1);
+  });
+});
+
+describe('comandos do Edit com a seleção de vários quadros', () => {
+  it('Cut, Copy, Paste, Duplicate e Convert to Symbol habilitados com a seleção de vários quadros', () => {
     const doc = scene();
     const sel = selectAllOnLayers(doc, 1, view(doc, 1)!.keys).selection!;
     const one = selectAllOnLayers(doc, 1).selection!;
     const input = { selection: sel, frame: 1, subselection: false, clipboard: {} as never, pasteTarget: true };
     const enabled = stageClipboardEnabled(input);
-    for (const label of ['Cut', 'Copy', 'Duplicate', 'Paste in Center', 'Paste in Place', 'Paste Special...'] as const) expect(enabled.has(label), label).toBe(false);
+    for (const label of ['Cut', 'Copy', 'Duplicate', 'Paste in Center', 'Paste in Place', 'Paste Special...'] as const) expect(enabled.has(label), label).toBe(true);
     for (const label of ['Clear', 'Deselect All'] as const) expect(enabled.has(label), label).toBe(true);
     expect(stageClipboardEnabled({ ...input, selection: one }).has('Cut')).toBe(true);
-    expect(convertEnabled(sel, 1)).toBe(false);
+    expect(convertEnabled(sel, 1)).toBe(true);
     expect(convertEnabled(one, 1)).toBe(true);
+  });
+});
+
+describe('comandos e Desfazer com o modo de vários quadros', () => {
+  const all = (doc: Doc) => selectAllOnLayers(doc, 1, view(doc, 1)!.keys).selection!;
+  it('Selection, Lasso e Free Transform mantêm a seleção de vários quadros', () => {
+    expect([...MULTI_FRAME_KEEPS_TOOLS].sort()).toEqual(['freeTransform', 'lasso', 'selection']);
+  });
+  it('desfazer com o modo desligado guarda as partes dos outros keyframes e ligar as devolve', () => {
+    const doc = scene();
+    const sel = all(doc);
+    const off = settleMultiFrame(doc, sel, null);
+    expect(stageParts(off.selection!).length).toBeLessThan(stageParts(sel).length);
+    expect(off.stash).not.toBeNull();
+    const back = enterMultiFrame(off.doc, off.selection, off.stash, 1)!;
+    expect(stageParts(back)).toHaveLength(stageParts(sel).length);
+  });
+  it('modo ligado ou seleção de um quadro só: os mesmos objetos', () => {
+    const doc = scene();
+    const sel = all(doc);
+    const on1 = settleMultiFrame(doc, sel, view(doc, 1));
+    expect(on1.doc).toBe(doc);
+    expect(on1.selection).toBe(sel);
+    const one = selectAllOnLayers(doc, 1).selection!;
+    const off = settleMultiFrame(doc, one, null);
+    expect(off.doc).toBe(doc);
+    expect(off.selection).toBe(one);
+  });
+});
+
+describe('a vista de vários quadros: o que se pinta', () => {
+  const five: FrameSceneStep[] = [['rect', [10, 10, 60, 60], '#ff0000', null], ['keyframe', 2], ['keyframe', 3], ['frame', 1]];
+  const stack = (extra: FrameSceneStep[] = []) => buildFrameScene([...five, ...extra]).doc.timelines[0]!;
+
+  it('drawn: a camada acima de uma máscara escondida pelo cadeado tem só o quadro atual, também em pasta e em outro grupo; travar e destravar muda na hora', () => {
+    const t = stack();
+    const base = t.layers[0]!;
+    const of = (over: Partial<typeof base>, i: number) => ({ ...base, id: `l${i}`, ...over });
+    const masked: Timeline = {
+      ...t,
+      layers: [
+        of({ layerType: 'folder', id: 'F', keyframes: [] }, 0),
+        of({ parentId: 'F' }, 1),
+        of({ layerType: 'mask', id: 'N' }, 2),
+        of({ layerType: 'masked', parentId: 'N' }, 3),
+        of({ layerType: 'mask', id: 'M', locked: true }, 4),
+        of({ layerType: 'masked', parentId: 'M', locked: true }, 5),
+        of({}, 6),
+      ],
+    };
+    const drawn = (x: Timeline) => multiFrameView(x, 0, on(5, 5))!.drawn;
+    expect([1, 2, 3, 6].map((i) => drawn(masked)[i])).toEqual([[0], [0], [0], [0, 1, 2]]);
+    const open = toggleColumn(masked, 4, 'lock', 'none');
+    expect([1, 3].map((i) => drawn(open)[i])).toEqual([[0, 1, 2], [0, 1, 2]]);
+    expect(drawn(toggleColumn(open, 4, 'lock', 'none'))).toEqual(drawn(masked));
+  });
+
+  it('drawn: o keyframe de um tween que começa antes do intervalo não aparece, nem com o cursor dentro dele; o sem tween aparece', () => {
+    const t = stack([['keyframe', 8], ['frame', 1]]);
+    const layer = t.layers[0]!;
+    const tweened: Timeline = { ...t, layers: [{ ...layer, keyframes: layer.keyframes.map((k) => (k.start === 2 ? { ...k, tween: 'shape' as const } : k)) }] };
+    // Cursor no quadro de índice 4, intervalo 3-5: o keyframe de 2 (com tween) começa antes; o de 1, sem tween, só cobriria.
+    expect(multiFrameView(tweened, 4, on(1, 1))!.drawn[0]).toEqual([]);
+    expect(multiFrameView(t, 4, on(1, 1))!.drawn[0]).toEqual([4]);
+    expect(multiFrameView(tweened, 4, on(1, 1))!.at.get(0)).toBe(3);
+    // Keyframe vazio com tween: nada quebra e nada é pintado.
+    const empty: Timeline = { ...tweened, layers: [{ ...tweened.layers[0]!, keyframes: tweened.layers[0]!.keyframes.map((k) => ({ ...k, shape: { edges: [] }, elements: [] })) }] };
+    const skin: OnionSkin = { mode: 'fill', before: 1, after: 1, anchor: null, editMultiple: true };
+    const view0 = multiFrameView(empty, 4, skin);
+    expect(onionPlan(empty, 4, skin, undefined, view0!.drawn)[0]!.below.every((d) => !('shape' in d.content) || d.content.shape.edges.length === 0)).toBe(true);
+  });
+
+  it('keys: o que está desenhado vem antes do que não está, em todas as camadas; o não desenhado continua ao alcance', () => {
+    const t = stack();
+    const base = t.layers[0]!;
+    // A de cima de uma máscara escondida pelo cadeado desenha só o keyframe do cursor.
+    const masked: Timeline = {
+      ...t,
+      layers: [base, { ...base, id: 'M', layerType: 'mask', locked: true }],
+    };
+    const view = multiFrameView(masked, 1, on())!;
+    expect(view.drawn[0]).toEqual([1]);
+    expect(view.keys).toEqual([{ layer: 0, frame: 1 }, { layer: 0, frame: 2 }, { layer: 0, frame: 0 }]);
+    // O tween que começa antes do intervalo não se desenha: a camada de baixo passa à frente dele.
+    const long = stack([['keyframe', 8], ['frame', 1]]).layers[0]!;
+    const tweened = { ...long, keyframes: long.keyframes.map((k) => (k.start === 2 ? { ...k, tween: 'shape' as const } : k)) };
+    const two: Timeline = { ...t, layers: [tweened, { ...long, id: 'under' }] };
+    expect(multiFrameView(two, 4, on(1, 1))!.keys).toEqual([{ layer: 1, frame: 4 }, { layer: 0, frame: 2 }]);
+  });
+
+  it('stageSteps: sem a vista, antes, atual e depois; com ela, keyframes e quadros do onion na ordem dos quadros', () => {
+    const ghost = (frame: number) => ({ frame }) as OnionDraw;
+    const plan = [{ below: [ghost(1)], above: [ghost(3)] }];
+    const label = (frame: number, view: Parameters<typeof stageSteps>[3], p = plan) =>
+      stageSteps(0, frame, p, view).map((s) => (s.kind === 'layer' ? `k${s.at}` : `g${s.draw.frame}`));
+    expect(label(2, null)).toEqual(['g1', 'k2', 'g3']);
+    expect(label(2, null, [{ ...plan[0]!, replacesCurrent: true } as (typeof plan)[0]])).toEqual(['g1', 'g3']);
+    const view = { frame: 2, at: new Map(), range: { start: 0, end: 4 }, drawn: [[0, 3, 4]], keys: [] };
+    expect(label(2, view)).toEqual(['k0', 'g1', 'k3', 'g3', 'k4']);
+  });
+
+  it('stageShownOptions: com a vista, o quadro e o intervalo dela; sem, o do plano do onion', () => {
+    const view = multiFrameView(stack(), 1, on(1, 1))!;
+    expect(stageShownOptions(null, view)).toEqual({ at: view.at, range: view.range });
+    expect(stageShownOptions([{ below: [], above: [], currentAt: 3 }], null)).toEqual({ at: new Map([[0, 3]]) });
+    expect(stageShownOptions(null, null)).toEqual({});
   });
 });

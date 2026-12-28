@@ -1075,9 +1075,12 @@ describe('esmaecido com alfa', () => {
 // ---- Edit Multiple Frames ----
 import { buildFrameScene as scene0062 } from './frameScenario';
 import { editBackdrop as backdrop0062, enterScope as enter0062 } from './editInPlace';
+import { multiFrameView } from './multiFrame';
 
-describe('editBackdrop com multiDrawn', () => {
-  it('editBackdrop com multiDrawn: os outros keyframes da camada do grupo antes e depois do caminho, as outras camadas com todos os keyframes', () => {
+const EMF_ALL = { mode: 'off', before: 5, after: 5, anchor: null, editMultiple: true } as const;
+
+describe('editBackdrop com a vista de vários quadros', () => {
+  it('editBackdrop com a vista de vários quadros: os outros keyframes da camada do grupo antes e depois do caminho, as outras camadas com todos os keyframes', () => {
     // Layer 1 (embaixo): keyframes 1, 2 e 3 (um quadrado cada, o 2 num grupo); Layer 2 (em cima): um quadrado só nos quadros 1-3.
     const doc = scene0062([
       ['rect', [10, 100, 60, 150], '#ff0000', null],
@@ -1094,7 +1097,9 @@ describe('editBackdrop com multiDrawn', () => {
     const layers = doc.timelines[0]!.layers;
     const entered = enter0062(doc, null, { layer: 1, frame: 1 }, 0, null)!;
     const plain = backdrop0062(entered.doc, entered.scope);
-    const multi = backdrop0062(entered.doc, entered.scope, [[0], [0, 1, 2]]);
+    const view = multiFrameView(entered.doc.timelines[0]!, 1, EMF_ALL)!;
+    expect(view.drawn).toEqual([[1], [0, 1, 2]]);
+    const multi = backdrop0062(entered.doc, entered.scope, view);
     // O keyframe 1 da camada do grupo vai antes do caminho, o 3 depois e a Layer 2 inteira por cima.
     expect(multi.below.length).toBe(plain.below.length + 1);
     expect(multi.above.length).toBe(plain.above.length + 1);
@@ -1102,5 +1107,37 @@ describe('editBackdrop com multiDrawn', () => {
     expect(multi.above.some((c) => c.shape === layers[1]!.keyframes[2]!.shape)).toBe(true);
     // As camadas de cima ficam por último.
     expect(multi.above.at(-1)!.shape).toBe(layers[0]!.keyframes[0]!.shape);
+  });
+});
+
+describe('editBackdrop com a vista de vários quadros e camada travada', () => {
+  it('editBackdrop com a vista de vários quadros: a camada travada em volta aparece como com o modo desligado, no quadro do cursor, interpolada, também quando o grupo é de outro keyframe', () => {
+    // Layer 1 (embaixo): um grupo no quadro 1 e outro desenho no 2; Layer 2 (em cima, travada): Shape Tween do quadro 1 ao 5.
+    const doc = scene0062([
+      ['rect', [10, 100, 60, 150], '#ff0000', null],
+      ['selectall'],
+      ['group'],
+      ['keyframe', 2],
+      ['frame', 1],
+      ['layer'],
+      ['rect', [10, 200, 60, 250], '#00aa00', null],
+      ['keyframe', 5],
+      ['rect', [400, 200, 450, 250], '#00aa00', null],
+      ['tween', 1],
+      ['frame', 1],
+    ]).doc;
+    const entered = enter0062(doc, null, { layer: 1, frame: 0 }, 0, null)!;
+    const t = entered.doc.timelines[0]!;
+    const locked: Doc = { ...entered.doc, timelines: [{ ...t, layers: t.layers.map((l, i) => (i === 0 ? { ...l, locked: true } : l)) }] };
+    // Cursor no quadro 3 (índice 2): o drawn da travada é o próprio quadro, e o grupo editado é o do quadro 1.
+    const view = multiFrameView(locked.timelines[0]!, 2, EMF_ALL)!;
+    expect(view.drawn[0]).toEqual([2]);
+    const { above } = backdrop0062(locked, entered.scope, view);
+    expect(above.length).toBeGreaterThan(0);
+    const around = above.at(-1)!;
+    const left = shapeBounds(around.shape)!.minX;
+    expect(left).toBeGreaterThan(100);
+    expect(left).toBeLessThan(300);
+    expect(around.shape).toEqual(backdrop0062(locked, { ...entered.scope, frame: 2 }).above.at(-1)!.shape);
   });
 });

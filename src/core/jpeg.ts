@@ -413,6 +413,44 @@ export interface JpegCodingOptions {
   readonly progressive: boolean;
 }
 
+/** Os coeficientes quantizados de um componente: zigue-zague, blocos em ordem de linha, `bw` blocos por linha (múltiplo do MCU), e a tabela com que foram divididos. */
+export interface JpegComponentCoefficients {
+  readonly bw: number;
+  readonly bh: number;
+  readonly coef: Int16Array;
+  readonly table: Uint8Array;
+}
+
+/** Y (2 x 2), Cb e Cr (1 x 1), nesta ordem. */
+export interface JpegCoefficients {
+  readonly width: number;
+  readonly height: number;
+  readonly components: readonly JpegComponentCoefficients[];
+}
+
+/** A primeira metade do codificador: YCbCr 4:2:0, DCT e quantização (sem a entropia). */
+export function jpegCoefficients(image: RgbaImage, tables: JpegCodingOptions['tables']): JpegCoefficients {
+  const { width, height } = image;
+  const p = planes(image);
+  const cw = Math.ceil(width / 2);
+  const ch = Math.ceil(height / 2);
+  const of = (plane: Plane, table: Uint8Array, realBw: number, realBh: number, mcuBlocksWide: number): JpegComponentCoefficients => ({
+    bw: plane.w / 8,
+    bh: plane.h / 8,
+    coef: coefficients(plane, table, realBw, realBh, mcuBlocksWide),
+    table,
+  });
+  return {
+    width,
+    height,
+    components: [
+      of(p.y, tables.luma, Math.ceil(width / 8), Math.ceil(height / 8), 2),
+      of(p.cb, tables.chroma, Math.ceil(cw / 8), Math.ceil(ch / 8), 1),
+      of(p.cr, tables.chroma, Math.ceil(cw / 8), Math.ceil(ch / 8), 1),
+    ],
+  };
+}
+
 /**
  * O arquivo: SOI, APP0 JFIF 1.1, APP14 se houver, DQT (0 luma, 1 croma), SOF0 (ou SOF2) com Y 2×2 e Cb, Cr 1×1, DHT (DC luma, AC luma, DC croma, AC croma),
  * varredura(s), EOI. O alfa é ignorado. O Huffman ótimo só vale no baseline (o progressivo continua com as tabelas padrão).
@@ -420,16 +458,16 @@ export interface JpegCodingOptions {
 export function encodeJpegWith(image: RgbaImage, o: JpegCodingOptions): Uint8Array {
   const { width, height } = image;
   const q = o.tables;
-  const p = planes(image);
+  const [y, cb, cr] = jpegCoefficients(image, q).components as readonly [JpegComponentCoefficients, JpegComponentCoefficients, JpegComponentCoefficients];
   const cw = Math.ceil(width / 2);
   const ch = Math.ceil(height / 2);
   const comps: Component[] = [
-    { id: 1, bw: p.y.w / 8, bh: p.y.h / 8, realW: width, realH: height, dc: 0, ac: 1, td: 0, coef: coefficients(p.y, q.luma, Math.ceil(width / 8), Math.ceil(height / 8), 2) },
-    { id: 2, bw: p.cb.w / 8, bh: p.cb.h / 8, realW: cw, realH: ch, dc: 2, ac: 3, td: 1, coef: coefficients(p.cb, q.chroma, Math.ceil(cw / 8), Math.ceil(ch / 8), 1) },
-    { id: 3, bw: p.cr.w / 8, bh: p.cr.h / 8, realW: cw, realH: ch, dc: 2, ac: 3, td: 1, coef: coefficients(p.cr, q.chroma, Math.ceil(cw / 8), Math.ceil(ch / 8), 1) },
+    { id: 1, bw: y.bw, bh: y.bh, realW: width, realH: height, dc: 0, ac: 1, td: 0, coef: y.coef },
+    { id: 2, bw: cb.bw, bh: cb.bh, realW: cw, realH: ch, dc: 2, ac: 3, td: 1, coef: cb.coef },
+    { id: 3, bw: cr.bw, bh: cr.bh, realW: cw, realH: ch, dc: 2, ac: 3, td: 1, coef: cr.coef },
   ];
-  const mcuCols = p.y.w / 16;
-  const mcuRows = p.y.h / 16;
+  const mcuCols = y.bw / 2;
+  const mcuRows = y.bh / 2;
 
   // Varredura entrelaçada de DC (e, no baseline, de tudo) na ordem do MCU.
   const interleaved = (w: Sink, withAc: boolean): void => {

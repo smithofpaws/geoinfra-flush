@@ -18,9 +18,11 @@ import {
 import { frameContentAt, setFrameContent, type Doc, type FrameContent, type GroupElement } from './document';
 import { buildFrameScene } from './frameScenario';
 import { replayGroupScenario, type GroupUiScenario } from './groupScenario';
-import { groupsOnly, isLocked, type FrameSelection } from './group';
+import { groupBounds, groupsOnly, isLocked, type FrameSelection } from './group';
 import { placeStageSelection, stageParts, marqueeSelect, type PlacedSelection } from './selection';
 import { emptyShape, rectangleShape, type Shape } from './shape';
+import { MULTI_ON, multiFrameScene } from './multiFrameScenario';
+import { multiFrameView } from './multiFrame';
 
 const RED = { color: '#ff0000' };
 const GREEN = { color: '#00ff00' };
@@ -355,7 +357,7 @@ const twoLayers = () => {
 const picked = (layer0: number[], layer1: number[]) => placeStageSelection(0, [{ layer: 0, selection: groupsOnly(loose, layer0) }, { layer: 1, selection: groupsOnly(loose, layer1) }], 0)!;
 
 describe('Arrange com a seleção em várias camadas', () => {
-  it('arrangeStageSelection: cada camada na própria pilha, seleção e camada atual iguais; nenhuma camada mudou → null', () => {
+  it('arrangeStageSelection: cada camada na própria pilha, seleção e camada atual iguais', () => {
     const doc = deepFreeze(twoLayers());
     const edit = arrangeStageSelection(doc, picked([0], [0]), 'front')!;
     for (const layer of [0, 1]) expect(names(frameContentAt(edit.doc, layer, 0)!)).toBe('GBR');
@@ -364,14 +366,54 @@ describe('Arrange com a seleção em várias camadas', () => {
     // Só a camada 1 muda; a 0 continua o mesmo conteúdo.
     const one = arrangeStageSelection(doc, picked([2], [0]), 'front')!;
     expect(frameContentAt(one.doc, 0, 0)).toStrictEqual(frameContentAt(doc, 0, 0));
-    expect(arrangeStageSelection(doc, picked([2], [2]), 'front')).toBeNull();
+    expect(arrangeStageSelection(doc, picked([2], [2]), 'forward')).toBeNull();
   });
 
-  it('arrangeStageEnabled: forma solta em qualquer camada desabilita; vários quadros também', () => {
+  it('Bring to Front e Send to Back sem efeito são um passo vazio; Bring Forward e Send Backward, nenhum', () => {
+    const doc = deepFreeze(twoLayers());
+    for (const [sel, cmd] of [[picked([2], [2]), 'front'], [picked([0], [0]), 'back']] as const) {
+      const edit = arrangeStageSelection(doc, sel, cmd)!;
+      expect(edit.doc).toBe(doc);
+      expect(edit.selection).toBe(sel);
+      expect(edit.current).toBeNull();
+    }
+    expect(arrangeStageSelection(doc, picked([2], [2]), 'forward')).toBeNull();
+    expect(arrangeStageSelection(doc, picked([0], [0]), 'backward')).toBeNull();
+  });
+
+  it('arrangeStageEnabled: forma solta em qualquer camada desabilita; vários quadros não', () => {
     expect(arrangeStageEnabled(picked([0], [1]))).toBe(true);
     const withLoose = placeStageSelection(0, [{ layer: 0, selection: groupsOnly(loose, [0]) }, { layer: 1, selection: { lifted: marqueeSelect(loose, { left: 0, top: 0, right: 100, bottom: 100 }), groups: [] } }], 0)!;
     expect(arrangeStageEnabled(withLoose)).toBe(false);
-    expect(arrangeStageEnabled({ ...picked([0], [1]), keyFrame: 1 })).toBe(false);
+    expect(arrangeStageEnabled({ ...picked([0], [1]), keyFrame: 1 })).toBe(true);
     expect(arrangeStageEnabled(null)).toBe(false);
+  });
+});
+
+describe('Arrange com vários keyframes', () => {
+  // Dois Drawing Objects empilhados em cada um de dois keyframes.
+  const STACKS: unknown[][] = [
+    ['on'], ['rect', [10, 10, 60, 60], '#ff0000', null], ['rect', [70, 10, 120, 60], '#00ff00', null], ['off'],
+    ['keyframe', 2], ['on'], ['rect', [10, 10, 60, 60], '#ff0000', null], ['rect', [70, 10, 120, 60], '#00ff00', null], ['off'],
+    ['frame', 1],
+  ];
+  const lefts = (doc: Doc, at: number) => frameContentAt(doc, 0, at)!.elements.map((e) => groupBounds(e)!.minX);
+
+  it('Arrange com partes em vários keyframes muda cada pilha no lugar', () => {
+    const { doc } = multiFrameScene(STACKS);
+    const firsts = [0, 1].map((frame) => ({ layer: 0, frame, selection: groupsOnly(frameContentAt(doc, 0, frame)!.shape, [0]) }));
+    const sel = placeStageSelection(0, firsts, 0)!;
+    const edit = arrangeStageSelection(doc, sel, 'front')!;
+    for (const at of [0, 1]) expect(lefts(edit.doc, at)).toEqual([70, 10]);
+    expect(edit.current).toBeNull();
+  });
+  it('Unlock All com a lista de keyframes alcança todos; sem ela, só o quadro atual', () => {
+    const { doc, sel } = multiFrameScene(STACKS);
+    const locked = lockStageSelection(doc, sel)!.doc;
+    const keys = multiFrameView(locked.timelines[0]!, 0, MULTI_ON)!.keys;
+    const all = unlockAllOnLayers(locked, 0, keys)!;
+    for (const at of [0, 1]) expect(frameContentAt(all.doc, 0, at)!.elements.some(isLocked)).toBe(false);
+    const one = unlockAllOnLayers(locked, 0)!;
+    expect(frameContentAt(one.doc, 0, 1)!.elements.every(isLocked)).toBe(true);
   });
 });

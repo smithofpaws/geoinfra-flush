@@ -11,6 +11,7 @@ import {
   videoSoundLines,
   videoSoundPlan,
 } from './videoSound';
+import { screensDocument } from './screensScenario';
 
 const item = (id: string, more: Partial<SoundItem> = {}): SoundItem => ({ kind: 'sound', id, name: id, rate: 1, bits: 8, stereo: false, sampleCount: 10, samples: new Uint8Array(10), ...more });
 /** Um documento com uma cena por lista; cada id vira um keyframe numa camada. */
@@ -84,5 +85,24 @@ describe('o plano e o encoder', () => {
   it('erro sem a configuração do encoder ou com pacotes de menos', () => {
     expect(() => encodedSoundOf('mp4', 2, 1000, { packets: packets(9), description: new Uint8Array(0) })).toThrow();
     expect(() => encodedSoundOf('mp4', 2, 88200, { packets: packets(87), description: Uint8Array.of(0x12, 0x10) })).toThrow(/87/);
+  });
+});
+
+describe('a proposta numa apresentação', () => {
+  it('olha as telas que aparecem, qualquer que seja a atual', () => {
+    const doc = screensDocument();
+    const on = (name: string, stereo: boolean): Doc => ({
+      ...doc,
+      media: [item('s', { stereo })],
+      screens: {
+        ...doc.screens!,
+        screens: doc.screens!.screens.map((x) =>
+          x.name === name && x.timeline ? { ...x, timeline: { ...x.timeline, layers: x.timeline.layers.map((l) => ({ ...l, keyframes: l.keyframes.map((k) => ({ ...k, sound: { ...FACTORY_FRAME_SOUND, mediaId: 's' } })) })) } } : x,
+        ),
+      },
+    });
+    expect(proposedVideoSound(on('slide2b', true), 0)).toBe('stereo');
+    expect(proposedVideoSound(on('slide1', false), null)).toBe('mono');
+    expect(proposedVideoSound(doc, 0)).toBe('disable');
   });
 });

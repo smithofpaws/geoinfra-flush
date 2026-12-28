@@ -207,6 +207,13 @@ it('a apresentação anda pelas teclas e pelo clique e repinta no tique seguinte
   expect(slides().stop).toBe(0);
   press('ArrowLeft');
   expect(slides().stop).toBe(0);
+  // Page Down e Page Up, as teclas dos controles sem fio, andam como as setas e não rolam a página.
+  const paged = prevented.n;
+  press('PageDown');
+  expect(slides().stop).toBe(1);
+  press('PageUp');
+  expect(slides().stop).toBe(0);
+  expect(prevented.n).toBe(paged + 2);
   // Duas teclas no mesmo intervalo andam duas paradas; o desenho mostra a última no tique seguinte.
   press('ArrowRight');
   press('ArrowRight');
@@ -215,7 +222,7 @@ it('a apresentação anda pelas teclas e pelo clique e repinta no tique seguinte
   expect(slides()).toMatchObject({ stop: 2, painted: 2 });
   // O que o original não usa, e as teclas com Ctrl, Alt ou Meta, ficam sem efeito e com o navegador (nenhum preventDefault).
   const before = prevented.n;
-  for (const name of ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter', 'Escape', 'Tab', 'Backspace', 'a']) press(name);
+  for (const name of ['ArrowDown', 'ArrowUp', 'Enter', 'Escape', 'Tab', 'Backspace', 'a']) press(name);
   press('ArrowRight', { ctrlKey: true });
   press('ArrowLeft', { altKey: true });
   press('Home', { metaKey: true });

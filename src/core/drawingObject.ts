@@ -17,7 +17,7 @@ import { quantize, type Box, type Point } from './geometry';
 import type { Gradient } from './gradient';
 import { bakeElement, bottomLooseLayer, groupAt, groupsOnly, hasShapeParts, instanceRegistration, isInstance, placeFrameSelection, selectionBox, stageSelectionBox, type FrameEdit, type FrameSelection } from './group';
 import type { StageEdit } from './multiLayer';
-import { commitSelection, cutSelect, floatingAtOffset, isMultiFrame, mainKeyFrame, partOn, placeStageSelection, stagePartFrame, stageParts, withLayerPart, type PlacedSelection, type StagePart } from './selection';
+import { commitSelection, cutSelect, floatingAtOffset, mainKeyFrame, partOn, placeStageSelection, stagePartFrame, stageParts, stagePartsBottomUp, withLayerPart, type PlacedSelection, type StagePart } from './selection';
 import {
   cleanupShape,
   emptyShape,
@@ -633,9 +633,9 @@ export function combineObjects(content: FrameContent, sel: FrameSelection | null
 export function combineStageEnabled(doc: Doc, sel: PlacedSelection | null): Record<CombineCommand, boolean> {
   let objects = 0;
   let loose = false;
-  if (sel && !isMultiFrame(sel)) {
+  if (sel) {
     for (const part of stageParts(sel)) {
-      const content = frameContentAt(doc, part.layer, sel.frame);
+      const content = frameContentAt(doc, part.layer, stagePartFrame(sel, part));
       if (content) objects += selectedObjects(content, part.selection).length;
       loose ||= hasShapeParts(part.selection);
     }
@@ -654,7 +654,7 @@ export function combineStageEnabled(doc: Doc, sel: PlacedSelection | null): Reco
 export function combineStageObjects(doc: Doc, sel: PlacedSelection, cmd: CombineCommand): StageEdit | null {
   if (!combineStageEnabled(doc, sel)[cmd]) return null;
   const list = stageParts(sel).flatMap((part) => {
-    const content = frameContentAt(doc, part.layer, sel.frame);
+    const content = frameContentAt(doc, part.layer, stagePartFrame(sel, part));
     return content ? [{ part, content, objects: selectedObjects(content, part.selection) }] : [];
   });
   const current = bottomLooseLayer(sel);
@@ -662,34 +662,35 @@ export function combineStageObjects(doc: Doc, sel: PlacedSelection, cmd: Combine
     const { part, content } = list[0]!;
     const edit = combineObjects(content, part.selection, cmd);
     if (!edit) return null;
-    const selection = edit.selection && placeFrameSelection({ layer: part.layer, frame: sel.frame }, edit.selection);
-    return { doc: setFrameContent(doc, part.layer, sel.frame, edit.content), selection, current };
+    const keyFrame = stagePartFrame(sel, part);
+    const selection = edit.selection && placeFrameSelection({ layer: part.layer, frame: sel.frame, keyFrame }, edit.selection);
+    return { doc: setFrameContent(doc, part.layer, keyFrame, edit.content), selection, current };
   }
-  // De baixo para cima: a camada de maior índice primeiro.
-  const bottomUp = [...list].reverse();
+  // De baixo para cima: a camada de maior índice primeiro; na mesma camada o keyframe mais tarde por cima (o quadro atual não conta).
+  const bottomUp = stagePartsBottomUp(sel).flatMap((p) => list.filter((l) => l.part.layer === p.layer && l.part.frame === p.frame));
   let out = doc;
   const parts: StagePart[] = [];
   if (cmd === 'union') {
     const pieces: UnionPiece[] = [];
-    const used: number[] = [];
+    const used: StagePart[] = [];
     for (const { part, content, objects } of bottomUp) {
       const loose = hasShapeParts(part.selection);
       if (loose) pieces.push({ shape: cleanupShape(floatingAtOffset(part.selection.lifted)), elements: [] });
       pieces.push(...objects.map((i) => bakeElement(content.elements[i]!)));
-      if (loose || objects.length) used.push(part.layer);
+      if (loose || objects.length) used.push(part);
     }
     if (used.length === 0 || (!list.some((l) => hasShapeParts(l.part.selection)) && pieces.length < 2)) return null;
-    const target = Math.min(...used);
+    const target = used.at(-1)!;
     const merged = unionPieces(emptyShape(), pieces);
     for (const { part, content, objects } of list) {
-      if (!used.includes(part.layer)) continue;
+      if (!used.includes(part)) continue;
       const shape = hasShapeParts(part.selection) ? part.selection.lifted.rest : content.shape;
       const { elements } = rebuild(content.elements, new Set(objects), new Map());
-      if (part.layer === target) {
+      if (part === target) {
         elements.push(merged);
-        parts.push({ layer: part.layer, selection: groupsOnly(shape, [elements.length - 1]) });
+        parts.push({ ...part, selection: groupsOnly(shape, [elements.length - 1]) });
       }
-      out = setFrameContent(out, part.layer, sel.frame, { shape, elements });
+      out = setFrameContent(out, part.layer, stagePartFrame(sel, part), { shape, elements });
     }
   } else {
     const stack = bottomUp.flatMap(({ content, objects }) => objects.map((i) => content.elements[i]!));
@@ -700,8 +701,8 @@ export function combineStageObjects(doc: Doc, sel: PlacedSelection, cmd: Combine
       next += objects.length;
       const { out: rebuilt, survivors } = applyResults(content, objects, mine);
       const edit = finish(content, part.selection, rebuilt, survivors);
-      if (objects.length) out = setFrameContent(out, part.layer, sel.frame, edit.content);
-      if (edit.selection) parts.push({ layer: part.layer, selection: edit.selection });
+      if (objects.length) out = setFrameContent(out, part.layer, stagePartFrame(sel, part), edit.content);
+      if (edit.selection) parts.push({ ...part, selection: edit.selection });
     }
   }
   return { doc: out, selection: placeStageSelection(sel.frame, parts, current ?? sel.layer), current };

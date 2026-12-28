@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { FACTORY_FRAME_SOUND, SOUND_LOOP, type Doc, type FrameSound, type Keyframe, type Layer, type SoundItem, type SoundSync, type Timeline } from './document';
 import { MIX_HZ, movieMixer, movieSampleAt, movieSoundOf, type MixChannels } from './movieSound';
+import { screensDocument } from './screensScenario';
+import { slideMovieOf } from './slideMovie';
 import { cueUntil, MAX_SOUNDING, type SoundCue } from './soundPlay';
 
 /** Som de 44 kHz e 16 bits com todas as amostras iguais a `value` (em estéreo, o direito vale `right`). */
@@ -137,5 +139,24 @@ describe('a mistura', () => {
     for (let f = 0; f < 1000; f++) mixer.next(441);
     // 10 s de filme com até 32 sons juntos: a lista inteira percorrida a cada pedaço passaria muito disto.
     expect(performance.now() - started).toBeLessThan(3000);
+  });
+});
+
+describe('a mistura de uma apresentação', () => {
+  it('silencia no quadro da troca de slide', () => {
+    const base = screensDocument();
+    const doc: Doc = {
+      ...base,
+      media: [sound('s', 20)],
+      screens: {
+        ...base.screens!,
+        screens: base.screens!.screens.map((x) =>
+          x.name === 'slide1' && x.timeline ? { ...x, timeline: { ...x.timeline, layers: x.timeline.layers.map((l) => ({ ...l, keyframes: l.keyframes.map((k) => ({ ...k, sound: { ...FACTORY_FRAME_SOUND, mediaId: 's' } })) })) } } : x,
+        ),
+      },
+    };
+    const slides = slideMovieOf(doc, 1)!;
+    const [left] = movieMixer(movieSoundOf(doc, 1, slides)).next(2 * MIX_HZ);
+    expect([left![0], left![MIX_HZ - 1], left![MIX_HZ], left![2 * MIX_HZ - 1]]).toEqual([0.25, 0.25, 0, 0]);
   });
 });

@@ -172,6 +172,14 @@ function applyOne(g: GroupElement, outer: ColorTransform | undefined): GroupElem
     perBitmap.set(key, out);
     return out;
   }
+  // O vídeo, como o bitmap: a transformação composta chega aos pixels do quadro.
+  if (g.video) {
+    const out: GroupElement = outer ? { ...g, video: { ...g.video, recolor: { ...g.video.recolor, transform: outer } } } : g;
+    let perVideo = appliedElements.get(g);
+    if (!perVideo) appliedElements.set(g, (perVideo = new Map()));
+    perVideo.set(key, out);
+    return out;
+  }
   // O campo de texto leva a transformação composta das instâncias de fora até a cor das letras (só para desenhar).
   if (g.text) {
     const out: GroupElement = outer ? { ...g, text: { ...g.text, recolor: { ...g.text.recolor, transform: outer } } } : g;

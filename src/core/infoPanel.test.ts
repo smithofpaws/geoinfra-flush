@@ -45,6 +45,7 @@ import {
   type InfoTexts,
 } from './infoPanel';
 import type { SymbolLevel } from './symbolEdit';
+import { multiFrameScene } from './multiFrameScenario';
 
 /** Congela um objeto em profundidade: qualquer escrita lança. */
 function deepFreeze<T>(o: T): T {
@@ -556,5 +557,17 @@ describe('a regra vive no core', () => {
     expect(stepRecord('info.position').name).toBe('Move');
     expect(stepRecord('info.size').merge).toBeUndefined();
     expect(stepRecord('info.position').merge).toBeUndefined();
+  });
+});
+
+describe('Info com vários keyframes', () => {
+  it('vários quadros: a caixa de tudo e o canto nos dois modos', () => {
+    const { doc, sel } = multiFrameScene([['rect', [100, 100, 140, 140], '#ff0000', null], ['keyframe', 2], ['selectall'], ['delete'], ['rect', [200, 160, 260, 220], '#00ff00', null], ['frame', 1]]);
+    for (const mode of ['registration', 'pivot'] as const) {
+      const shown = infoTexts(infoSelectionView(doc, sel, mode));
+      expect([shown.w, shown.h]).toEqual(['160.0', '120.0']);
+    }
+    expect(infoTexts(infoSelectionView(doc, sel, 'registration')).x).toBe('100.0');
+    expect(infoTexts(infoSelectionView(doc, sel, 'pivot')).x).toBe('100.0');
   });
 });

@@ -55,7 +55,7 @@ describe('a página só alcança o desenho do palco e o core', () => {
     expect(names).toContain('src/renderer/framePaint.ts');
     expect(names).toContain('src/core/htmlCanvas/player.ts');
     // Nada da interface: nem React, nem componentes, nem o App, nem o que fala com a ponte.
-    for (const forbidden of ['src/renderer/App.tsx', 'src/renderer/drawShape.ts', 'src/renderer/fontCache.ts', 'src/renderer/bitmapCache.ts', 'src/renderer/main.tsx']) expect(names).not.toContain(forbidden);
+    for (const forbidden of ['src/renderer/App.tsx', 'src/renderer/drawShape.ts', 'src/renderer/fontCache.ts', 'src/renderer/bitmapCache.ts', 'src/renderer/photoWorkerClient.ts', 'src/renderer/main.tsx']) expect(names).not.toContain(forbidden);
     expect(names.filter((n) => n.startsWith('src/renderer/components/') || n.endsWith('.tsx'))).toEqual([]);
     expect([...packages].filter((p) => p === 'react' || p.startsWith('react/') || p === 'react-dom' || p.startsWith('react-dom/') || p === 'electron' || p.startsWith('node:'))).toEqual([]);
     // Só renderer (o desenho) e core: nenhum arquivo de src/main, scripts ou tools.
@@ -68,7 +68,7 @@ describe('a página só alcança o desenho do palco e o core', () => {
       expect(body, relative(root, file)).not.toMatch(/\buseSyncExternalStore\b|\bfrom\s+['"]react['"]/);
     }
     // Os estados sem interface que o desenho usa existem e não importam React.
-    for (const store of ['src/renderer/fontStore.ts', 'src/renderer/bitmapStore.ts']) expect(names).toContain(store);
+    for (const store of ['src/renderer/fontStore.ts', 'src/renderer/bitmapStore.ts', 'src/renderer/videoStore.ts']) expect(names).toContain(store);
     // O desenho do conteúdo (contentDraw) também chega à página sem as telas de autoria.
     expect(names).not.toContain('src/renderer/components/StageArea.tsx');
   });

@@ -38,6 +38,7 @@ import {
   type SoundEnvelopePoint,
   FACTORY_FRAME_SOUND,
   SOUND_REPEAT_MAX,
+  BITMAP_SIDE_MAX,
   withFrameSound,
   type Keyframe,
   type Layer,
@@ -77,7 +78,7 @@ import { resolveInstances } from './symbol';
 import type { PlacedSelection } from './selection';
 import { BITMAP_FILL_SAMPLE, bitmapFill, hatchFill, type BitmapFill, type CapType, type CubicRun, type Edge, type Fill, type HatchFill, type JoinType, type Shape, type Stroke, type StrokePattern } from './shape';
 import { HATCH_PRESETS } from './hatch';
-import { screenTimelines } from './screenTree';
+import { withScreenHidden, screenTimelines } from './screenTree';
 import { isRoughItem, ROUGH_LISTS, type RoughKind } from './roughParams';
 import { FACTORY_PUBLISH, publishSettingsToJson, readPublishSettings } from './publish';
 import { FACTORY_PAGE_SETUP, pageSetupToJson, readPageSetup } from './pageSetup';
@@ -435,6 +436,7 @@ function screensToJson(tree: ScreenTree): object {
       params: s.params.map((p) => ({ name: p.name, valueType: p.valueType, value: p.value, ...(p.listIndex !== undefined ? { listIndex: p.listIndex } : {}) })),
       ...(s.componentXml ? { componentXml: s.componentXml } : {}),
       ...(s.script ? { script: s.script } : {}),
+      ...(s.hidden !== undefined ? { hidden: s.hidden } : {}),
       ...(s.timeline ? { timeline: timelineToJson(s.timeline) } : {}),
     })),
   };
@@ -1271,7 +1273,8 @@ function readScreens(root: Obj): ScreenTree | undefined {
       () => [],
     );
     const timeline = x.timeline === undefined ? undefined : readTimeline(x.timeline, `${w}.timeline`, i);
-    return {
+    const hidden = field<boolean | undefined>(x, 'hidden', w, asBool, () => undefined);
+    const screen: Screen = {
       id: asText(x.id, `${w}.id`),
       name: asText(x.name, `${w}.name`),
       parent: x.parent === null ? null : asText(x.parent, `${w}.parent`),
@@ -1284,6 +1287,7 @@ function readScreens(root: Obj): ScreenTree | undefined {
       ...(script ? { script } : {}),
       ...(timeline ? { timeline } : {}),
     };
+    return hidden === undefined ? screen : withScreenHidden(screen, hidden);
   });
   return { sceneName: asText(o.sceneName, 'screens.sceneName'), screens };
 }
@@ -1422,8 +1426,8 @@ function readMedia(root: Obj, folders: readonly LibraryFolder[], library: readon
     }
     if (o.kind === 'video') return { kind: 'video', ...place, stream: asBytes(o.base64, `${w}.base64`) };
     if (o.kind !== 'bitmap') return bad(`${w}.kind`, 'must be bitmap, sound, font or video');
-    const width = wholeNumber(1, 65535)(o.width, `${w}.width`);
-    const height = wholeNumber(1, 65535)(o.height, `${w}.height`);
+    const width = wholeNumber(1, BITMAP_SIDE_MAX)(o.width, `${w}.width`);
+    const height = wholeNumber(1, BITMAP_SIDE_MAX)(o.height, `${w}.height`);
     const compression = o.compression === 'photo' || o.compression === 'lossless' ? o.compression : bad(`${w}.compression`, 'must be photo or lossless');
     const quality = field<number | undefined>(o, 'quality', w, wholeNumber(0, 100), () => undefined);
     const smoothing = field(o, 'smoothing', w, asBool, () => false);

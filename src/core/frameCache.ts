@@ -124,9 +124,11 @@ export class ImageLru<V> {
   private used = 0;
   private clock = 0;
 
+  /** `keep`: a chave que não sai para dar lugar a outra e que entra mesmo sem caber. Ausente = nenhuma. */
   constructor(
     budget: number,
     private readonly release: (value: V, key: string) => void,
+    private readonly keep?: (key: string) => boolean,
   ) {
     this.budget = budget;
   }
@@ -156,27 +158,36 @@ export class ImageLru<V> {
     return this.map.has(key);
   }
 
-  /** Entra (true) tirando as menos usadas que for preciso. Com `since`, só pode tirar as de uso < since; se não basta, não entra (false) e nada sai. Chave que já existe é trocada. bytes > budget → false. */
+  /** Entra (true) tirando as menos usadas que for preciso. Com `since`, só pode tirar as de uso < since; se não basta, não entra (false) e nada sai. Chave que já existe é trocada. bytes > budget → false. A chave de `keep` sempre entra. */
   put(key: string, owner: number, bytes: number, value: V, opts?: { readonly since?: number; readonly kind?: 'frame' | 'below' }): boolean {
-    if (!(bytes <= this.budget)) return false;
+    const kept = this.keep?.(key) ?? false;
+    if (!kept && !(bytes <= this.budget)) return false;
     const old = this.map.get(key);
     let free = this.budget - (this.used - (old?.bytes ?? 0));
     const victims: string[] = [];
     if (free < bytes) {
       for (const [k, e] of this.map) {
-        if (k === key) continue;
+        if (k === key || this.keep?.(k)) continue;
         if (opts?.since !== undefined && e.use >= opts.since) break;
         victims.push(k);
         free += e.bytes;
         if (free >= bytes) break;
       }
-      if (free < bytes) return false;
+      if (free < bytes && !kept) return false;
     }
     if (old) this.remove(key);
     for (const k of victims) this.remove(k);
     this.map.set(key, { owner, bytes, value, kind: opts?.kind ?? 'frame', use: this.clock++ });
     this.used += bytes;
     return true;
+  }
+
+  /** Tira as menos usadas, menos as de `keep`, até caber no limite. */
+  trim(): void {
+    for (const k of [...this.map.keys()]) {
+      if (this.used <= this.budget) return;
+      if (!this.keep?.(k)) this.remove(k);
+    }
   }
 
   /** Tira tudo do dono (release em cada uma). */
